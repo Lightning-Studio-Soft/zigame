@@ -139,6 +139,8 @@ pub const PlayLookResult = struct {
     /// The contact sheet's file, and its columns ("" without one).
     sheet: []const u8 = "",
     sheet_columns: u32 = 0,
+    /// Whether a picture lacks light that the scene asks for (`ScreenshotRequest.lacks_light`).
+    lacks_light: bool = false,
     /// The moment that failed, from 0; null when all ran or nothing did.
     failed: ?usize = null,
     /// Why it failed, or why nothing ran ("" when all went well).

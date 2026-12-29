@@ -306,6 +306,8 @@ pub const ProbeRequest = struct {
     render_width: u32 = 640,
     render_height: u32 = 360,
     camera: CameraChoice = .game,
+    /// As `ScreenshotRequest.lacks_light`.
+    lacks_light: ?*bool = null,
 };
 
 /// Pixel statistics: the "verify by numbers, not by eye" answer.

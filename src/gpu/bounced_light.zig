@@ -95,6 +95,8 @@ pub const BouncedLight = struct {
     turned: u16 = 0,
     /// The light that a window is to show and doesn't yet.
     behind: light_behind.Behind = .{},
+    /// The picture that is read back next has the light that the window shows, and waits for no more (`light_behind.reaches`).
+    as_window: bool = false,
 
     /// After `light_behind.Behind.deinit`, which needs the workers.
     pub fn deinit(self: *BouncedLight) void {
@@ -809,7 +811,7 @@ pub fn begin(renderer: *WorldRenderer, wanted: Wanted) !void {
     renderer.pipeline.light_step = null;
     self.used = null;
     defer renderer.pipeline.useProbes(self.used != null);
-    const shown = if (renderer.capturing or self.use == .photo) light_behind.shownOf(renderer, wanted) else try light_behind.begin(renderer, wanted);
+    const shown = if (renderer.capturing or self.use == .photo or self.as_window) light_behind.shownOf(renderer, wanted) else try light_behind.begin(renderer, wanted);
     const field = try fieldFor(renderer, shown, self.use) orelse return;
     field.idle = 0;
     self.used = field;

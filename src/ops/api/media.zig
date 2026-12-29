@@ -96,10 +96,16 @@ pub const ScreenshotRequest = struct {
     view: DebugView = .none,
     /// Where what the view says goes, when somebody wants to read it.
     seen: ?*DebugViewSeen = null,
+    /// For a caller that would rather have the picture now than hold the editor's window while a graphics driver compiles the
+    /// scene's bounced light: whether it lacks that (`late_light`). Null waits for all of it.
+    lacks_light: ?*bool = null,
     /// Follow light's paths instead of drawing as the game does (`zigame
     /// screenshot --path-traced`): seconds, and as right as the scene is.
     path_traced: ?PathTraced = null,
 };
+
+/// What a tool says of a picture that `lacks_light`.
+pub const late_light = "The graphics driver is still compiling the scene's bounced_light. This picture has only the light that the editor's window shows so far: take it again in a few seconds to see the rest.";
 
 /// A capture (docs/RENDERING.md → "Capture"): one frame at any size, full
 /// resolution and never scaled — or, with `replay`, a recording re-run in a
@@ -134,6 +140,8 @@ pub const CaptureRequest = struct {
     video: bool = true,
     /// Told after each picture of a replay how far it is.
     progress: ?CaptureProgress = null,
+    /// For a still, as `ScreenshotRequest.lacks_light`.
+    lacks_light: ?*bool = null,
 };
 
 /// Who hears how far a capture is (`zigame capture --progress`).

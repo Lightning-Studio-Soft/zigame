@@ -343,6 +343,11 @@ pub fn opProbePixels(ctx: *anyopaque, request: api.ProbeRequest) api.Error!api.P
     if (width > api.max_render_side or height > api.max_render_side) {
         return fail("probe_pixels", "the render is at most 8192 pixels on a side (the GPU's texture limit)", error.InvalidField);
     }
+    self.window_light = .{ .takes = request.lacks_light != null };
+    defer {
+        if (request.lacks_light) |lacks| lacks.* = self.window_light.lacks;
+        self.window_light = .{};
+    }
     const pixels = renderer.renderSession(self.allocator, self, request.camera, width, height) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return fail("probe_pixels: render", @errorName(err), error.RenderFailed),

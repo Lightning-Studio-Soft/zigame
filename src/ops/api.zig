@@ -118,6 +118,7 @@ pub const ReparentRequest = api_world.ReparentRequest;
 // api/media.zig
 pub const CameraChoice = api_media.CameraChoice;
 pub const DebugDraw = api_media.DebugDraw;
+pub const late_light = api_media.late_light;
 pub const DebugDrawLayer = api_media.DebugDrawLayer;
 pub const DebugDrawRequest = api_media.DebugDrawRequest;
 pub const DebugView = api_media.DebugView;

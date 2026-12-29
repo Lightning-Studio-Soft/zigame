@@ -61,6 +61,7 @@ pub fn playLook(ctx: Context, args: Args, out: *Stringify) CallError!void {
         const caption = try std.fmt.allocPrint(ctx.arena, "Every picture in order, {d} to a row, each labelled with its moment and frame: {s}", .{ result.sheet_columns, result.sheet });
         try writePicture(ctx, out, caption, result.sheet);
     }
+    if (result.lacks_light) try tool_args.writeTextBlock(out, api.late_light);
     try out.endArray();
     try out.endObject();
 }

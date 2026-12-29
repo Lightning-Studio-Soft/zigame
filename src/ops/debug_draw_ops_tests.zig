@@ -51,17 +51,22 @@ const Fixture = struct {
 const LayerRecorder = struct {
     seen: std.ArrayList(DebugDraw) = .empty,
     views: std.ArrayList(api.DebugView) = .empty,
+    /// Whether each has the light that a window shows, which lacks some here (`Session.window_light`).
+    takes: std.ArrayList(bool) = .empty,
     /// The next render fails.
     fails: bool = false,
 
     fn deinit(self: *LayerRecorder) void {
         self.seen.deinit(allocator);
         self.views.deinit(allocator);
+        self.takes.deinit(allocator);
     }
 
     fn note(self: *LayerRecorder, session: *Session) !void {
         try self.seen.append(allocator, session.render_debug_draw);
         try self.views.append(allocator, session.render_view);
+        try self.takes.append(allocator, session.window_light.takes);
+        session.window_light.lacks = session.window_light.takes;
         if (session.render_view_seen) |out| out.* = .{ .view = session.render_view, .empty = self.views.items.len };
         if (self.fails) return error.RenderFailed;
     }
@@ -231,6 +236,39 @@ test "a screenshot is of the game unless it names a view, and what it asked for 
     _ = try fixture.ops().probePixels(.{ .render_width = 8, .render_height = 8 });
     try std.testing.expectEqualSlices(api.DebugView, &.{ .none, .shadows, .detail, .hidden, .none }, recorder.views.items);
     try expectEqual(api.DebugView.overdraw, try fixture.ops().debugView(null));
+}
+
+test "a picture has only the light that the window shows for whoever wants to hear of it, and waits for all of it otherwise" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var recorder: LayerRecorder = .{};
+    defer recorder.deinit();
+    const session = fixture.session;
+    session.setRenderer(recorder.renderer());
+    defer session.setRenderer(null);
+    const shot: api.ScreenshotRequest = .{ .path = ".zigame/screenshots/light.png", .width = 8, .height = 8 };
+    var lacks: [4]bool = @splat(false);
+    var asks = shot;
+    asks.lacks_light = &lacks[0];
+    try fixture.ops().screenshot(asks);
+    // A golden picture, a film and the command line take no less than all.
+    try fixture.ops().screenshot(shot);
+    _ = try fixture.ops().probePixels(.{ .render_width = 8, .render_height = 8, .lacks_light = &lacks[1] });
+    _ = try fixture.ops().probePixels(.{ .render_width = 8, .render_height = 8 });
+    const captured = try fixture.ops().capture(allocator, .{ .out = ".zigame/captures/light.png", .width = 8, .height = 8, .video = false, .lacks_light = &lacks[2] });
+    defer {
+        allocator.free(captured.path);
+        allocator.free(captured.video_path);
+    }
+    // Also where the picture fails.
+    recorder.fails = true;
+    asks.lacks_light = &lacks[3];
+    try std.testing.expectError(error.RenderFailed, fixture.ops().screenshot(asks));
+    recorder.fails = false;
+    try fixture.ops().screenshot(shot);
+    try std.testing.expectEqualSlices(bool, &.{ true, false, true, false, true, true, false }, recorder.takes.items);
+    try std.testing.expectEqualSlices(bool, &.{ true, true, true, true }, &lacks);
+    try expect(!session.window_light.takes and !session.window_light.lacks);
 }
 
 test "debug draw crosses threads through the session mailbox" {

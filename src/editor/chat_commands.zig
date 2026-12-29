@@ -137,7 +137,9 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
         .screenshot => blk: {
             const path = self.session.defaultScreenshotPath(self.allocator) catch |err| break :blk try self.convo.ownFmt("/screenshot failed: {s}", .{@errorName(err)});
             defer self.allocator.free(path);
-            ops.screenshot(.{ .path = path }) catch |err| break :blk try self.convo.ownFmt("/screenshot failed: {s}", .{@errorName(err)});
+            // What the person sees, without a wait for light that is still on its way.
+            var lacks_light = false;
+            ops.screenshot(.{ .path = path, .lacks_light = &lacks_light }) catch |err| break :blk try self.convo.ownFmt("/screenshot failed: {s}", .{@errorName(err)});
             self.noteScreenshot(path);
             break :blk try self.convo.ownFmt("Screenshot: {s}", .{path});
         },

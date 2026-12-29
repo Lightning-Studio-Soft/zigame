@@ -2103,11 +2103,14 @@ pub const PreviewPane = struct {
             return;
         };
         defer session.allocator.free(path);
+        // What the person sees, without a wait for light that is still on its way.
+        var lacks_light = false;
         session.ops().screenshot(.{
             .path = path,
             .width = target.width,
             .height = target.height,
             .camera = if (self.scene.active_camera == .game) .game else .editor,
+            .lacks_light = &lacks_light,
         }) catch |err| {
             log.err("screenshot failed: {s}", .{@errorName(err)});
             return;
