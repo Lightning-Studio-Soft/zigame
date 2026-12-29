@@ -31,25 +31,25 @@ pub const Making = struct {
     shape: forward.CustomShape,
     /// `[hdr]`.
     kinds: [2]bool,
-    module: wgpu.WGPUShaderModule,
+    /// A camera of the scene mirrors the screen.
+    mirrors: bool,
+    shader: forward.CustomModule,
     answer: *forward.ShaderAnswer,
     soft: @FieldType(forward.CustomPipelines, "soft"),
-    made: [2]wgpu.WGPURenderPipeline = @splat(null),
+    made: forward.CustomPipelines = undefined,
 
     /// Whether threads have a scope each for what goes wrong, or share one, what
     /// one of them did wrong is in some answer: `end` hears them all.
     pub fn make(self: *Making) void {
         forward.ShaderAnswer.push(self.owner.device);
-        for (&self.made, self.kinds, [_]bool{ false, true }) |*made, wanted, hdr| {
-            if (wanted) made.* = self.owner.createCustomKind(self.module, self.shape, hdr);
-        }
+        self.made = self.owner.createCustomKinds(self.shader, self.shape, self.kinds, self.mirrors);
+        self.made.soft = self.soft;
         self.answer.pop(self.owner.device, null);
     }
 
     fn drop(self: *Making) void {
-        for (self.made) |made| if (made != null) pipeline_share.releaseRenderPipeline(made);
-        pipeline_share.releaseShaderModule(self.module);
-        if (self.soft) |soft| soft.allocator.free(soft.source);
+        self.made.deinit();
+        pipeline_share.releaseShaderModule(self.shader.module);
     }
 };
 
@@ -68,7 +68,7 @@ pub const Recipe = struct {
         defer pipeline_share.allocator.free(text);
         const module = forward.createShaderModule(self.base.device, "custom_material", text);
         defer pipeline_share.releaseShaderModule(module);
-        const made = self.base.createCustom(module, self.shape, self.hdr, self.weather, true);
+        const made = self.base.createCustom(module, self.shape, if (self.hdr) .hdr else .ldr, self.weather, true);
         if (!pipeline_share.isRefused(self.base.device, made)) return made;
         // A frame with it in it would be dropped whole.
         pipeline_share.releaseRenderPipeline(made);
@@ -80,8 +80,9 @@ pub const Recipe = struct {
     }
 };
 
-/// Read `asks` and have their modules ready. `kinds` is `[hdr]`.
-pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const Ask, kinds: [2]bool) error{OutOfMemory}![]Making {
+/// Read `asks` and have their modules ready. `kinds` is `[hdr]`; `mirrors` whether
+/// a camera mirrors the screen.
+pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const Ask, kinds: [2]bool, mirrors: bool) error{OutOfMemory}![]Making {
     var makings: std.ArrayList(Making) = .empty;
     try makings.ensureTotalCapacity(arena, asks.len);
     next: for (asks) |ask| {
@@ -96,41 +97,43 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
             continue;
         };
         forward.ShaderAnswer.push(renderer.device);
-        const module = renderer.pipeline.createCustomModule(arena, source, ask.skinned) catch null;
+        const shader = renderer.pipeline.createCustomModule(arena, source, ask.skinned) catch null;
         answer.pop(renderer.device, null);
-        if (module == null or !answer.isIn() or answer.problem() != null) {
+        if (shader == null or shader.?.module == null or !answer.isIn() or answer.problem() != null) {
             answer.release();
-            if (module != null) pipeline_share.releaseShaderModule(module);
+            if (shader) |made| if (made.module != null) pipeline_share.releaseShaderModule(made.module);
             if (soft) |held| renderer.allocator.free(held.source);
             continue;
         }
-        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .shape = renderer.pipeline.shapeOf(source, ask.skinned, ask.double_sided), .kinds = kinds, .module = module, .answer = answer, .soft = soft });
+        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .shape = renderer.pipeline.shapeOf(source, ask.skinned, ask.double_sided), .kinds = kinds, .mirrors = mirrors, .shader = shader.?, .answer = answer, .soft = soft });
     }
     return makings.items;
 }
 
 /// All of `makings` are made: draw with them, or, when the compiler refused any,
 /// with none, since only the draw that asks for one alone learns which it was.
-pub fn end(renderer: *WorldRenderer, makings: []Making) void {
+/// True if a warmed shader can mirror the screen.
+pub fn end(renderer: *WorldRenderer, makings: []Making) bool {
     const refused = for (makings) |making| {
         if (!making.answer.isIn() or making.answer.problem() != null) break true;
     } else false;
+    var mirrors = false;
     for (makings) |*making| {
         making.answer.release();
         if (refused) {
             making.drop();
             continue;
         }
-        const is_whole = making.made[0] != null and making.made[1] != null;
+        if (making.made.mirror != null) mirrors = true;
+        if (making.made.isWhole(making.shader.mirrors)) {
+            pipeline_share.releaseShaderModule(making.shader.module);
+        } else {
+            making.made.rest = .{ .module = making.shader.module, .mirrors = making.shader.mirrors, .allocator = renderer.allocator, .instance = renderer.instance };
+        }
         making.entry.variant(making.shape.skinned, making.shape.double_sided).* = .{
-            .pipelines = .{
-                .kinds = making.made,
-                .shape = making.shape,
-                .soft = making.soft,
-                .rest = if (is_whole) null else .{ .module = making.module, .allocator = renderer.allocator, .instance = renderer.instance },
-            },
+            .pipelines = making.made,
             .asked = null,
         };
-        if (is_whole) pipeline_share.releaseShaderModule(making.module);
     }
+    return mirrors;
 }

@@ -6,6 +6,18 @@ const toon_fixtures = @import("../assets/toon_fixtures.zig");
 
 const testing = std.testing;
 
+test "shader_check: a mirror may come before surface, and only the exact signature opts in" {
+    const surface = "fn surface(s: Surface) -> vec4f { return s.color; }";
+    const mirror = "fn mirror(s: Surface) -> Mirror { return Mirror(s.normal, 0.1, vec3f(1), vec3f(0)); }";
+    try testing.expect(shader_check.check(mirror ++ " " ++ surface) == null);
+    try testing.expect(shader_check.hasMirror("\xef\xbb\xbf" ++ mirror ++ "\n" ++ surface));
+    try testing.expect(shader_check.hasMirror("fn /* nested /* comment */ */ mirror ( pixel : Surface , ) -> Mirror { return Mirror(); }"));
+    try testing.expect(!shader_check.hasMirror("fn mirror(s: Surface, x: f32) -> Mirror { return Mirror(); }"));
+    try testing.expect(!shader_check.hasMirror("/* " ++ mirror ++ " */" ++ surface));
+    try testing.expect(!shader_check.hasMirror(mirror ++ " alias Mirror = vec4f;"));
+    try testing.expect(!shader_check.isEngines("mirror") and !shader_check.isEngines("Mirror"));
+}
+
 test "the stripes fixture keeps the contract; so does a broken-but-well-formed one" {
     try testing.expect(shader_check.check(toon_fixtures.stripes_wgsl) == null);
     // `broken_wgsl` calls an undefined function: the COMPILER's finding, not

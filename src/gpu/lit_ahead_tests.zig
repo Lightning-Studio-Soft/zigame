@@ -562,6 +562,85 @@ test "a game's own shader is made for the picture that is drawn, and for the oth
     try sameAsStill(&window);
 }
 
+test "custom_mirror: a slow card makes the mirror ahead for a camera that mirrors, and for no other before one does" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const world = &window.slab.world;
+    const path = "assets/floor.wgsl";
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data =
+        \\fn surface(s: Surface) -> vec4f { return vec4f(s.base_color, 1); }
+        \\fn mirror(s: Surface) -> Mirror { return Mirror(s.normal, 0.1, vec3f(0.2), vec3f(0)); }
+    });
+    var look = gray;
+    look.setShader(path);
+    try window.slab.wear(look);
+    renderer.warmScene(world, &window.prefabs, .{}, true);
+    const entry = renderer.custom_pipelines.get(path) orelse return error.ShaderNotWarmed;
+    if (entry.unskinned == null) return error.ShaderNotWarmed;
+    const made = &entry.unskinned.?.pipelines;
+    try expect(made.kinds[0] != null and made.kinds[1] == null and made.mirror == null and made.rest != null);
+    const eye = try world.createNamedEntity("Camera");
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .exposure = 0.5 });
+    try window.frame();
+    try expect(made.kinds[1] != null and made.mirror == null and made.rest != null);
+    try world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+    try window.frame();
+    try expect(made.mirror != null and made.rest == null);
+    // In that very picture: a screenshot has no second one.
+    try expect(renderer.reflections != null and renderer.reflections.?.runs > 0);
+
+    // The same scene, begun with that camera.
+    var next = world_renderer.WorldRenderer.init(std.testing.allocator, renderer.device, renderer.queue);
+    defer next.deinit();
+    next.setAssetRoot(window.slab.root);
+    next.pipeline.sparing = true;
+    next.warmScene(world, &window.prefabs, .{}, true);
+    const ahead = next.custom_pipelines.get(path) orelse return error.ShaderNotWarmed;
+    if (ahead.unskinned == null) return error.ShaderNotWarmed;
+    try expect(ahead.unskinned.?.pipelines.mirror != null);
+    try expectEqual(0, renderer.custom_failures);
+    try expectEqual(0, next.custom_failures);
+}
+
+test "custom_mirror: a slow card that refuses a mirror alone draws the surface as before, for either kind of picture" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const world = &window.slab.world;
+    const path = "assets/floor.wgsl";
+    // Only the mirror reads the number, which nobody gives.
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data =
+        \\override gloss: f32;
+        \\fn surface(s: Surface) -> vec4f { return vec4f(0.02, 0.6, 0.02, 1); }
+        \\fn mirror(s: Surface) -> Mirror { return Mirror(s.normal, gloss, vec3f(0.9), vec3f(0)); }
+    });
+    var look = gray;
+    look.setShader(path);
+    try window.slab.wear(look);
+    const eye = try world.createNamedEntity("Camera");
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .exposure = 0.5 });
+    renderer.warmScene(world, &window.prefabs, .{}, true);
+    try window.frame();
+    const entry = renderer.custom_pipelines.get(path) orelse return error.ShaderNotWarmed;
+    if (entry.unskinned == null) return error.ShaderNotWarmed;
+    const made = &entry.unskinned.?.pipelines;
+    try expect(made.kinds[1] != null and made.mayMirror());
+    try world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+    try window.frame();
+    try expect(made.mirror == null and !made.mayMirror());
+    // A camera without post-processing comes later.
+    try expect(made.kinds[0] == null and made.rest != null);
+    world.removeComponent(eye, components.PostProcess);
+    try window.frame();
+    try expect(made.kinds[0] != null and made.kinds[1] != null and made.rest == null);
+    try expectEqual(0, renderer.custom_failures);
+}
+
 test "the shaders of its own that a scene shows are made with the rest before its first frame, a model's too that is still loading" {
     var window: Window = undefined;
     try window.initOn(true);

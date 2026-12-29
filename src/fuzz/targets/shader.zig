@@ -22,12 +22,12 @@ pub const target = Target{
     .format = .text,
     .run = runShader,
     .dictionary = &.{
-        "fn surface(in: Surface) -> vec4<f32> {", "air_density", "Haze",    "step",   "LIT_HAZE",  "fs_custom", "surface", "zg1_",
-        "const ",                                 "fn ",         "struct ", "alias ", "override ", "var<",      "var ",    "PI",
-        "@builtin(",                              "@size(",      "@",       ".",      "->",        ": f32",     " = ",     "1.0",
-        "/*",                                     "*/",          "//",      "\n",     "(",         ")",         "{",       "}",
-        "<",                                      ">",           ";",       ",",      "\xc3\xa9",  "\r\n",      "env.",    "case ",
-        "\xef\xbb\xbf",
+        "fn surface(in: Surface) -> vec4<f32> {", "air_density", "Haze",         "step",   "LIT_HAZE",  "fs_custom", "surface", "zg1_",
+        "const ",                                 "fn ",         "struct ",      "alias ", "override ", "var<",      "var ",    "PI",
+        "@builtin(",                              "@size(",      "@",            ".",      "->",        ": f32",     " = ",     "1.0",
+        "/*",                                     "*/",          "//",           "\n",     "(",         ")",         "{",       "}",
+        "<",                                      ">",           ";",            ",",      "\xc3\xa9",  "\r\n",      "env.",    "case ",
+        "fn mirror(s: Surface) -> Mirror {",      "Mirror",      "\xef\xbb\xbf",
     },
 };
 
@@ -37,6 +37,7 @@ fn runShader(allocator: Allocator, input: []const u8) anyerror!void {
     const arena = arena_state.allocator();
     const engine = custom_module_tests.engine;
     const file = wgsl.withoutByteOrderMark(input);
+    _ = shader_check.hasMirror(file);
 
     const module = try custom_module.composeWith(allocator, engine, input);
     defer allocator.free(module);
