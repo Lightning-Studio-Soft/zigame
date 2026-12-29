@@ -45,6 +45,9 @@ test {
     // Navigation: the ground of a level, agents about their business on it and
     // the answers about it, pinned to one number natively and held to it here.
     _ = @import("nav/golden_tests.zig");
+    // Cloth: two skirts through a turn, with the small steps it takes there, pinned to one
+    // number natively and held to it here.
+    _ = @import("cloth/layer_tests.zig");
     // Sounds and music made for the game: every preset and a track of every
     // mood pinned to one number natively and held to it here, so a recipe
     // makes the same file on every machine and in the browser.

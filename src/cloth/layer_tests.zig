@@ -244,7 +244,7 @@ test "cloth settles: a fast turn takes two or three times as many small steps, u
             more += @intFromBool(dressed.steps() > 8);
             most = @max(most, dressed.steps());
         }
-        errdefer std.debug.print("a turn in {d} s: {d} steps, for {d} ticks, {d} of them turning fast\\n", .{ seconds, most, more, turning });
+        errdefer std.debug.print("a turn in {d} s: {d} steps, for {d} ticks, {d} of them turning fast\n", .{ seconds, most, more, turning });
         try std.testing.expectEqual(steps, most);
         // Not at the moment the waist slows down: the skirts fly on.
         try std.testing.expect(more > turning);
@@ -299,6 +299,22 @@ test "cloth settles: the steps of a turn are the garment's own, so one put in it
         more += @intFromBool(first.steps() > 8);
     }
     try std.testing.expect(more > 2 and more < 70);
+}
+
+test "cloth settles: a fast turn has the same small steps and the same bits on every machine" {
+    var dressed: Dressed = undefined;
+    try dressed.init(.{});
+    defer dressed.deinit();
+    _ = try dressed.stand(0.5, 0);
+    var steps: [3]u32 = @splat(0);
+    for (1..45) |tick| {
+        try dressed.step(Dressed.yawAt(tick, 12));
+        steps[dressed.steps() / 8 - 1] += 1;
+    }
+    errdefer std.debug.print("ticks with 8, 16 and 24 steps: {any}, digest {d}\n", .{ steps, dressed.cloths.digest() });
+    // How many ticks took 8, 16 and 24 of them.
+    try std.testing.expectEqual([3]u32{ 26, 2, 16 }, steps);
+    try std.testing.expectEqual(@as(u64, 12127535804379237799), dressed.cloths.digest());
 }
 
 test "cloth settles: a garment that is reset in a rush is calm" {

@@ -11,6 +11,7 @@ const cue_ops = @import("../ops/cue_ops.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const state_snapshot = @import("state_snapshot.zig");
 const input_frame = @import("input_frame.zig");
+const math = @import("../math/vec.zig");
 const crowd = @import("../crowd/crowd.zig");
 
 const Session = ops_mod.Session;
@@ -400,6 +401,53 @@ test "a scene without a body copies none of the simulation, and one that comes l
         try expect(session.physics.?.getGravity()[1] < -9);
     }
     try expectEqual(ends[0], ends[1]);
+}
+
+test "a skirt in a fast turn keeps its small steps through ticks taken back, and starts calm in a game begun anew" {
+    var played = try Played.init("empty");
+    defer played.deinit();
+    const session = played.session;
+    const ops = session.ops();
+    _ = try ops.spawn(.{ .name = "Skirt", .components_json = "{\"Transform\":{},\"Cloth\":{\"preset\":\"skirt\",\"cols\":30,\"rows\":8,\"bottom_radius\":0.36,\"height\":0.46}}" });
+    try ops.setPlayState(.playing);
+    try state_snapshot.begin(session);
+
+    const Skirt = struct {
+        fn turn(of: *Session, tick: usize) !void {
+            const who = of.findEntityByName("Skirt").?;
+            of.world.getComponentMut(who, Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), 0.6 * @as(f32, @floatFromInt(tick)));
+            try of.ops().step(1);
+        }
+
+        /// The small steps of its last tick, how long it needs more of them yet, how many times as many, and where it is.
+        fn state(of: *Session) struct { u32, f32, u32, u64 } {
+            const sim = &of.cloths.instanceOf(of.findEntityByName("Skirt").?).?.sim;
+            return .{ sim.stats.substeps, sim.rushed_for, sim.rushed_times, sim.digest() };
+        }
+    };
+    for (1..6) |tick| try Skirt.turn(session, tick);
+    const before = try StateSnapshot.capture(allocator, session);
+    defer before.destroy(session);
+    const turning = Skirt.state(session);
+    try expect(turning[0] > 8 and turning[1] > 0 and turning[2] > 1);
+    for (6..9) |tick| try Skirt.turn(session, tick);
+    const ahead = Skirt.state(session);
+    // The match goes back three ticks and plays them again: the garment moved in them already.
+    try before.restore(session);
+    try expectEqual(ahead, Skirt.state(session));
+    session.resimulating = true;
+    for (6..9) |tick| try Skirt.turn(session, tick);
+    session.resimulating = false;
+    try expectEqual(ahead, Skirt.state(session));
+    try Skirt.turn(session, 9);
+    try expectEqual(ahead[0], Skirt.state(session)[0]);
+
+    state_snapshot.end(session);
+    try ops.setPlayState(.stopped);
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    const anew = Skirt.state(session);
+    try expect(anew[0] == 8 and anew[1] == 0 and anew[2] == 1);
 }
 
 test "an origin that moved in a tick taken back moves again with it: the bodies step on to the same digest, and a garment stays on its wearer" {

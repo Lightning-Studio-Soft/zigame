@@ -73,6 +73,7 @@ What the cloth does with numbers it cannot simulate (a stranger's glTF or scene,
 - **A garment that cannot be built** (`InvalidMesh`, `TooManyParticles`, no triangle) falls back to a `sheet`, as a missing asset does, with a warning in the log; the other cloths keep ticking.
 - **Size.** A glTF garment may weld to at most 65,536 particles and hand the welder at most 524,288 raw vertices or triangles; past either it is refused with `TooManyParticles`. The presets stop near 17,000.
 - **Reset.** `reset`, `zigame.cloth.reset` and Stop release every manual `pin` and restore the garment's own pins (its `pin_mode` or `COLOR_0`), including one `unpin` let go of.
+- **Saves** hold no cloth: a game that is loaded, or a player who joins late, starts with every garment on its reference pose and calm.
 - **Rollback** plays a scene with a `Cloth`: each machine moves its own garment, once a tick, and a script that asks where it is gets nil (docs/NETWORKING.md → "The save"). In lockstep and in a game alone a script reads it as ever.
 - **Pause.** A paused cloth that has stepped stays where it is, `cloth_stats` included; only a stopped preview, never stepped, follows its entity.
 - **Digest.** The cloth digest covers every cloth, in entity order.
