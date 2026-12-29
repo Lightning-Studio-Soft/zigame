@@ -361,6 +361,10 @@ for job in $(jobs_with 'gh release (upload|create|delete)|release_mac\.sh|releas
         check "$job writes nothing to a release that was refused" grep -qF "needs.release.result == 'success'" <<< "$condition" ;;
     esac
 done
+# With `always()` a trial that a newer push cancelled went on for 40 minutes, and the new one waited for it.
+for job in runtime pin; do
+    check "$job ends with a run that is cancelled" grep -qF '!cancelled()' <<< "$(field "$job" if)"
+done
 # shellcheck disable=SC2016
 check "the runtime job leaves Windows' files to the job that attaches them, and the Mac's runtime to the one that signs it, when there is one" \
     grep -qxF "      ANOTHER_JOB_ATTACHES: \${{ matrix.target == 'windows-x86_64' || matrix.target == 'macos-aarch64' && needs.release.outputs.from_tag == 'true' }}" "$jobs/runtime.head"
