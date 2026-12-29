@@ -5664,6 +5664,12 @@ then. With eight or fewer of each, and without bounced light, everything is as i
 always wins. `zigame check` warns where light bounces and that of more lamps meets in one place than have a
 shadow, with the number to set.
 
+On an M5 at 1920 × 1080, with every lamp reaching the whole picture, nine lamps with a shadow take 1.7 ms
+more than with eight shadows, and sixteen 3.6 ms, in a picture of about 15 ms; a scene of eight costs what it
+did. A lamp's shadow is one read in a map of its own and four in the atlas, and with the ninth lamp all of them
+move there. So `shadow_lights` at 8 saves only the lamps after the eighth; `cast_shadows` off on lamps that need
+no shadow, until eight are left, saves all of it from the next time the scene is loaded.
+
 - **One atlas** (`gpu/shadow_atlas.zig`): the spots' array with sixteen layers of 1024², 64 MiB, made the
   first time a scene asks. A layer is cut into squares of 1024 down to 64 texels. A spot has one, a
   point light six, a face each, of 512 at most.
