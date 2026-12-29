@@ -816,6 +816,8 @@ test {
     _ = @import("project/ui_validate_values.zig");
     _ = @import("project/story_files.zig");
     _ = @import("project/story_players.zig");
+    _ = @import("fur/edit_journal.zig");
+    _ = @import("fur/pack.zig");
     _ = @import("fur/paint_tests.zig");
     _ = @import("fur/rewind_tests.zig");
     _ = @import("scene/mesh/mesh.zig");
