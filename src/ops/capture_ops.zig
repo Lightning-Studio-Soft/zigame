@@ -169,8 +169,11 @@ fn still(session: *Session, allocator: Allocator, renderer: ops_mod.Renderer, re
     session.render_debug_draw = .{};
     session.picture = .photo;
     defer session.picture = .moment;
+    session.window_light = .{ .takes = request.lacks_light != null };
+    defer session.window_light = .{};
     const pixels = try renderFrame(renderer, session.allocator, session, request, pose);
     defer session.allocator.free(pixels);
+    if (request.lacks_light) |lacks| lacks.* = session.window_light.lacks;
     try writePng(session, allocator, path, request.width, request.height, pixels, false);
     log.info("capture written: {s} ({d}x{d}, {s} camera)", .{ path, request.width, request.height, request.bookmark orelse @tagName(request.camera) });
     const video_path = allocator.dupe(u8, "") catch return error.OutOfMemory;
@@ -527,6 +530,11 @@ pub fn screenshotPixels(self: *Session, request: api.ScreenshotRequest) api.Erro
     defer {
         self.render_view = .none;
         self.render_view_seen = null;
+    }
+    self.window_light = .{ .takes = request.lacks_light != null };
+    defer {
+        if (request.lacks_light) |lacks| lacks.* = self.window_light.lacks;
+        self.window_light = .{};
     }
     // A screen that has not had a frame yet is pictured as it comes to stand.
     self.screen_state.motion.is_picture = true;

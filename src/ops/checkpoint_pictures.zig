@@ -268,6 +268,9 @@ fn render(self: *Session, view: View) ![]u8 {
     self.resolveBindings();
     self.render_debug_draw = .{};
     procgen_ops.sync(self);
+    // Of this moment, and at once: with the light that the window shows.
+    self.window_light = .{ .takes = true };
+    defer self.window_light = .{};
     const frame: Frame = switch (view) {
         .auto => choose(self),
         .camera => |camera| .{ .camera = camera },

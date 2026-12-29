@@ -555,6 +555,14 @@ pub const PreviewScene = struct {
     fn renderShot(self: *PreviewScene, allocator: std.mem.Allocator, session: *Session, camera: Camera, width: u32, height: u32) anyerror![]u8 {
         const saved = debug_overlay.swapOverlay(&self.renderer, self.debug.prepare(session, session.render_debug_draw, camera, width, height, 1));
         defer _ = debug_overlay.swapOverlay(&self.renderer, saved);
+        // One whose light is path-traced has none of this.
+        if (session.window_light.takes and session.render_path_traced == null) {
+            const environment = @import("../components/environment.zig").active(&session.world);
+            const bounced = if (environment) |component| component.bounced_light else .off;
+            self.renderer.bounced.as_window = !@import("../gpu/light_behind.zig").reaches(&self.renderer, bounced);
+            session.window_light.lacks = self.renderer.bounced.as_window;
+        }
+        defer self.renderer.bounced.as_window = false;
         return headless.renderSessionToPixels(allocator, &self.renderer, self.instance, session, camera, width, height, if (self.show_hud or session.picture == .player) self.overlay else null);
     }
 

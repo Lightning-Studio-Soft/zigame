@@ -10,6 +10,7 @@ const first_use = @import("first_use_render_tests.zig");
 const light_behind = @import("light_behind.zig");
 const Entity = @import("../ecs/world.zig").Entity;
 const math = @import("../math/vec.zig");
+const pipeline_share = @import("pipeline_share.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -112,6 +113,14 @@ const Room = struct {
     fn next(self: *Room) !Shot {
         try self.window.frame();
         return self.window.shown();
+    }
+
+    /// A picture that is read back and waits for no more light than the window has.
+    fn asWindow(self: *Room) !Shot {
+        const renderer = &self.window.slab.renderer;
+        renderer.bounced.as_window = true;
+        defer renderer.bounced.as_window = false;
+        return self.window.readBack(renderer);
     }
 
     /// Frames until `quality` is shown and all of it, each held against the one before.
@@ -430,4 +439,80 @@ test "light_behind: a window that is closed or asks for something else meanwhile
     room.turn(.low);
     try room.window.frame();
     try expect(room.behind().isAtWork());
+}
+
+test "light_behind: a picture beside the frames waits a second for the light at most, and then has what the window shows" {
+    var room: Room = undefined;
+    try room.init(.off);
+    defer room.deinit();
+    const renderer = &room.window.slab.renderer;
+    try first_use.hold(&renderer.pipeline.builder);
+    // Before its first frame it isn't taken for a hidden one.
+    try expectEqual(0, room.behind().drawn_at);
+    try expect(!light_behind.reaches(renderer, .low));
+    try room.window.frame();
+    const without = try room.window.readBack(renderer);
+    defer without.deinit();
+    try expect(light_behind.reaches(renderer, .off));
+    // From the moment on that it is asked for, before a frame is drawn with it.
+    room.turn(.low);
+    const made = pipeline_share.counts(renderer.device).made;
+    try expect(!light_behind.reaches(renderer, .low));
+    const early = try room.asWindow();
+    defer early.deinit();
+    try expectEqual(0, farthest(without, early));
+    try expectEqual(made, pipeline_share.counts(renderer.device).made);
+    try room.window.frame();
+    try expect(!light_behind.reaches(renderer, .low));
+    // A hidden window draws no frames, so it would never get there, and nobody sees it stand still.
+    const drawn = room.behind().drawn_at;
+    room.behind().drawn_at -= std.time.ns_per_hour;
+    try expect(light_behind.reaches(renderer, .low));
+    room.behind().drawn_at = drawn;
+    // All is there before the window shows any of it.
+    light_behind.finish(renderer);
+    try expect(light_behind.reaches(renderer, .low));
+    try expectEqual(Quality.off, room.behind().shown);
+    const whole = try room.window.readBack(renderer);
+    defer whole.deinit();
+    try expect(farthest(without, whole) > 10);
+}
+
+test "light_behind: a picture right after the light was switched on waits for it, though a frame has asked before" {
+    var room: Room = undefined;
+    try room.init(.off);
+    defer room.deinit();
+    const renderer = &room.window.slab.renderer;
+    try room.window.frame();
+    room.turn(.low);
+    try room.window.frame();
+    try expectEqual(Quality.off, room.behind().shown);
+    const coming = room.behind().coming.?;
+    // Its second is over: at once, and the workers have no more in hand for it.
+    coming.asked_at -= std.time.ns_per_hour;
+    const handed = coming.handed;
+    try expect(!light_behind.reaches(renderer, .low));
+    try expectEqual(handed, coming.handed);
+    // It has only begun, on whatever machine.
+    coming.asked_at += 2 * std.time.ns_per_hour;
+    try expect(light_behind.reaches(renderer, .low));
+}
+
+test "light_behind: while a window goes over to more light a picture beside its frames has the light of before" {
+    var room: Room = undefined;
+    try room.init(.low);
+    defer room.deinit();
+    room.behind().patience = null;
+    const renderer = &room.window.slab.renderer;
+    try room.window.frame();
+    const low = try room.window.readBack(renderer);
+    defer low.deinit();
+    try first_use.hold(&renderer.pipeline.builder);
+    room.behind().patience = 0;
+    room.turn(.medium);
+    try room.window.frame();
+    try expect(!light_behind.reaches(renderer, .medium));
+    const early = try room.asWindow();
+    defer early.deinit();
+    try expect(farthest(low, early) <= 1);
 }

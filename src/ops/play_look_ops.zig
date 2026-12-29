@@ -87,6 +87,7 @@ pub fn opPlayLook(ctx: *anyopaque, allocator: Allocator, request: api.PlayLookRe
         log.err("play_look: moment {d} of {d}: {s}", .{ index + 1, request.moments.len, why });
         break;
     }
+    result.lacks_light = drive.lacks_light;
     if (drive.tiles.items.len > 0) drive.writeSheet(&result) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => if (result.problem.len == 0) {
@@ -150,6 +151,8 @@ const Drive = struct {
     request: api.PlayLookRequest,
     /// The sheet's pictures, held by the session's allocator until it is composed.
     tiles: std.ArrayList(asset_render_ops.Tile) = .empty,
+    /// Whether a picture so far lacks light that the scene asks for.
+    lacks_light: bool = false,
 
     fn deinit(drive: *Drive) void {
         for (drive.tiles.items) |tile| drive.self.allocator.free(tile.pixels);
@@ -235,6 +238,8 @@ const Drive = struct {
     fn look(drive: *Drive, index: usize, row: *const api.PlayLookRow, camera: []const u8) api.Error!api.PlayLookPicture {
         const self = drive.self;
         const choice = std.meta.stringToEnum(api.CameraChoice, camera);
+        var lacks_light = false;
+        defer drive.lacks_light = drive.lacks_light or lacks_light;
         var shot = api.ScreenshotRequest{
             .path = "",
             .allow_outside_project = drive.request.allow_outside_project,
@@ -242,6 +247,7 @@ const Drive = struct {
             .height = drive.request.height,
             .camera = choice orelse .game,
             .bookmark = if (choice == null) camera else null,
+            .lacks_light = &lacks_light,
         };
         const shown = try drive.arena.dupe(u8, camera);
         if (drive.request.sheet) {

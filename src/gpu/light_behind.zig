@@ -44,6 +44,9 @@ const trial_ms = 250;
 /// have for it at most.
 const hidden_rounds = 32;
 const hidden_pictures = 120;
+/// Milliseconds after its last frame in which a window counts as one that is looked at. A hidden one draws none, and there
+/// the light never comes in.
+const looked_at_ms = 10_000;
 
 const Pass = struct {
     job: loading.Job = .{ .run = run },
@@ -90,6 +93,8 @@ pub const Coming = struct {
     learned: u32 = 0,
     /// The one that left before this one, while a worker still has a part of it.
     next: ?*Coming = null,
+    /// When it was first asked for (`now`).
+    asked_at: i96,
 
     const pictures = light_picture.LightPicture.pipeline_count;
 
@@ -106,6 +111,7 @@ pub const Coming = struct {
             .field = field,
             .picture = .init(&renderer.pipeline, field.collector.scene.layout),
             .base = renderer.pipeline.base(),
+            .asked_at = now(),
         };
         for (&self.passes, 0..) |*pass, index| pass.* = .{ .coming = self, .place = if (index == 0) longest else if (index <= longest) index - 1 else index };
         // Two of the processors are the frames': one draws, one is the system's.
@@ -211,6 +217,8 @@ pub const Behind = struct {
     /// Milliseconds a scene's first picture waits for it; null: for as long as it takes,
     /// which is for whoever shows a recording, and for a test.
     patience: ?u32 = patience_ms,
+    /// When the window's last frame was drawn (`now`), or before the first one when a picture was first asked for.
+    drawn_at: i96 = 0,
 
     pub fn deinit(self: *Behind, renderer: *WorldRenderer) void {
         self.leave(renderer);
@@ -261,8 +269,8 @@ fn follows(renderer: *const WorldRenderer) bool {
 
 /// What the picture that `renderer` draws next shows of the light that a scene asks for.
 pub fn shownOf(renderer: *const WorldRenderer, wanted: Wanted) Wanted {
-    // A photo with a window's light has what that shows.
-    if (wanted != .off and renderer.bounced.use == .photo) return renderer.bounced.behind.shown;
+    // A photo with a window's light has what that shows, and so has a picture that waits for no more.
+    if (wanted != .off and (renderer.bounced.use == .photo or renderer.bounced.as_window)) return renderer.bounced.behind.shown;
     return if (wanted != .off and follows(renderer)) renderer.bounced.behind.shown else wanted;
 }
 
@@ -354,6 +362,26 @@ pub fn ready(renderer: *WorldRenderer, wanted: Wanted, wait: bool) bool {
     return true;
 }
 
+/// Whether a picture that is read back beside the window's frames can have the light that its world asks for. It waits for
+/// that as a scene's first picture does, a second at most: in the window's thread all of it would hold the window.
+pub fn reaches(renderer: *WorldRenderer, wanted: Wanted) bool {
+    const self = &renderer.bounced.behind;
+    if (wanted == .off or self.shown == wanted or !follows(renderer)) return true;
+    const asked = now();
+    // A project that has just opened has drawn none yet, and is looked at all the same.
+    if (self.drawn_at == 0) self.drawn_at = asked;
+    // Nobody sees a hidden window stand still. One where another agent's view has the whole pane does stand still, but no frame of its own would
+    // bring the light either.
+    if (asked - self.drawn_at > looked_at_ms * std.time.ns_per_ms) return true;
+    defer renderer.pipeline.ahead.waits = self.coming != null;
+    // With no room for it the picture tells.
+    const coming = (ensure(renderer, wanted) catch return true) orelse return true;
+    if (coming.isWhole(renderer)) return true;
+    // The second is over once for all pictures: what comes for longer is no quicker for being waited for.
+    if (asked - coming.asked_at > patience_ms * std.time.ns_per_ms) return false;
+    return waitFor(renderer, coming, 1, trial_ms, coming.asked_at) and waitFor(renderer, coming, loading.max_workers, patience_ms, coming.asked_at);
+}
+
 /// Whether all of it is there within `patience` of `began`, or with one at a time the first pass.
 fn waitFor(renderer: *WorldRenderer, coming: *Coming, most: usize, patience: ?u32, began: i96) bool {
     const waited: pipeline_share.Wait = .begin();
@@ -381,6 +409,7 @@ fn now() i96 {
 pub fn end(renderer: *WorldRenderer) void {
     const self = &renderer.bounced.behind;
     if (comptime !lit_ahead.possible) return;
+    if (renderer.bounced.use == .live) self.drawn_at = now();
     const coming = self.coming orelse return;
     const builder = &renderer.pipeline.builder;
     if (!renderer.pipeline.watched or !builder.beside or builder.busy()) return;

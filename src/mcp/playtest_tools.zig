@@ -69,6 +69,7 @@ pub fn capture(ctx: Context, args: Args, out: *Stringify) CallError!void {
         width = std.fmt.parseInt(u32, size[0..separator], 10) catch return args.fail("size must be WxH, e.g. 3840x2160", .{});
         height = std.fmt.parseInt(u32, size[separator + 1 ..], 10) catch return args.fail("size must be WxH, e.g. 3840x2160", .{});
     }
+    var lacks_light = false;
     const request: api.CaptureRequest = .{
         .out = path,
         .width = width,
@@ -76,6 +77,7 @@ pub fn capture(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .camera = choice orelse defaults.camera,
         .bookmark = if (choice == null) camera_text else null,
         .video = false,
+        .lacks_light = &lacks_light,
     };
     const result = ctx.ops.capture(ctx.arena, request) catch |err| return writeOpsError(out, err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
@@ -91,8 +93,16 @@ pub fn capture(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(request.bookmark orelse @tagName(request.camera));
     try json.objectField("frames");
     try json.write(result.frames);
+    try writeLateLight(&json, lacks_light);
     try json.endObject();
     try writeTextResult(out, document.written());
+}
+
+/// What a picture's answer ends with where that lacks light the scene asks for.
+fn writeLateLight(json: *Stringify, lacks: bool) CallError!void {
+    if (!lacks) return;
+    try json.objectField("note");
+    try json.write(api.late_light);
 }
 
 /// The number the last default screenshot was named with (`defaultScreenshotPath`).
@@ -161,6 +171,7 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     // `view`: the same names `zigame screenshot --view` takes.
     const view = try @import("settings_tools.zig").viewNamed(args) orelse .none;
     var seen: api.DebugViewSeen = .{};
+    var lacks_light = false;
     const request: api.ScreenshotRequest = .{
         .path = path,
         .width = try args.optionalU32("width", defaults.width),
@@ -170,6 +181,7 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .debug_draw = debug_draw,
         .view = view,
         .seen = &seen,
+        .lacks_light = &lacks_light,
         .path_traced = if (try args.optionalU32("path_traced", 0) == 0) null else .{ .samples = try args.optionalU32("path_traced", 0) },
     };
     if (request.path_traced) |wanted| try checkPaths(ctx, args, request, wanted.samples);
@@ -206,6 +218,7 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
             try json.write(state.frame);
         }
     } else |_| {}
+    try writeLateLight(&json, lacks_light);
     try json.endObject();
 
     try out.beginObject();
@@ -588,7 +601,9 @@ pub fn writeEventArray(json: *Stringify, records: []const api.EventRecord) Strin
 /// The `probe_pixels` tool.
 pub fn probePixels(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const defaults: api.ProbeRequest = .{};
+    var lacks_light = false;
     const request: api.ProbeRequest = .{
+        .lacks_light = &lacks_light,
         .x = try args.optionalU32("x", 0),
         .y = try args.optionalU32("y", 0),
         .width = try args.optionalU32("width", 0),
@@ -628,6 +643,7 @@ pub fn probePixels(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(stats.blue_mean);
     try json.objectField("alpha_mean");
     try json.write(stats.alpha_mean);
+    try writeLateLight(&json, lacks_light);
     try json.endObject();
     try writeTextResult(out, document.written());
 }

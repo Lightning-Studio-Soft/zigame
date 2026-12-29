@@ -1001,6 +1001,10 @@ framed on what changed: the session keeps a hash of how each entity looks at the
 last picture (`digest.entityLook`), and when only a few differ and none of them is in
 view, the camera goes to them.
 
+**When it is taken.** In the next frame, with the light that the editor's window shows. `bounced_light` that somebody just
+switched on or changed may still be on its way, which takes a slow graphics driver a quarter of a minute the first time: that
+picture doesn't have it yet, the next one does (docs/RENDERING.md → "Coming in behind the frames").
+
 **What it costs.** One picture a frame at most, whatever number of checkpoints
 arrived, and all that wait share it; the same pixels write the same bytes again
 without encoding them. The folder keeps the newest 200, and the picture of a named

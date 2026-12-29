@@ -5382,6 +5382,12 @@ editor's preview, never waits longer than about a second for this light (`gpu/li
   pipeline that nobody foresaw, as it does in a scene without this light ("Spikes").
 - **A picture that is read back, a recording and a measurement wait for all of it**, `zigame run --watch`
   too, so they are the same on every machine.
+- **But what somebody asks for beside the editor's window doesn't hold it.** A checkpoint's picture (docs/HISTORY.md → "Pictures"),
+  the preview's own button, `/screenshot` and `@screenshot`, and the agent's `screenshot`, `capture`, `probe_pixels` and `play_look`
+  wait until a second after the light was asked for, and then have the light that the window shows (`light_behind.reaches`,
+  `Session.window_light`). They are of the moment they were asked for either way, and the agent's answer says when light is missing, so
+  that it takes the picture again a little later. A golden picture and a timeline's strip wait for all of it. So do the others while the
+  window draws no frames that could bring the light: when it is hidden, or another agent's view has the whole pane.
 
 ### Cost
 

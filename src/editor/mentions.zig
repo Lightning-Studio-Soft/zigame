@@ -573,11 +573,13 @@ fn writeSection(arena: Allocator, writer: *std.Io.Writer, session: *Session, ent
                 try writer.print("screenshot: unavailable ({s})\n", .{@errorName(err)});
                 return;
             };
-            session.ops().screenshot(.{ .path = path }) catch |err| {
+            var lacks_light = false;
+            session.ops().screenshot(.{ .path = path, .lacks_light = &lacks_light }) catch |err| {
                 try writer.print("screenshot: unavailable ({s})\n", .{@errorName(err)});
                 return;
             };
             try writer.print("fresh screenshot: {s}\n", .{path});
+            if (lacks_light) try writer.writeAll(ops_api.late_light ++ "\n");
         },
         .errors => {
             const failures = session.scriptErrors();

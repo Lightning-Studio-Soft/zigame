@@ -555,6 +555,10 @@ pub const Session = struct {
     /// `screenshot` sets both for its one call and clears them.
     render_view: api.DebugView = .none,
     render_view_seen: ?*api.DebugViewSeen = null,
+    /// For the render IN PROGRESS, of an op that sets it for its one call and clears it: a window that is still getting
+    /// its bounced light ready doesn't stand still for it. The picture then `takes` the light that the window shows, and
+    /// `lacks` says that this is less than the scene asks for (docs/RENDERING.md → "Coming in behind the frames").
+    window_light: struct { takes: bool = false, lacks: bool = false } = .{},
     /// How the render IN PROGRESS follows light's paths, for the one
     /// `screenshot` that asked (`ops/path_trace_ops.zig`).
     render_path_traced: ?api.PathTraced = null,

@@ -7,7 +7,11 @@ const chat_pane = @import("chat_pane.zig");
 const history_cards = @import("history_cards.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
+const api = @import("../ops/api.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const components = @import("../components/mod.zig");
+const first_use = @import("../gpu/first_use_render_tests.zig");
+const light_behind = @import("../gpu/light_behind.zig");
 const ops_mod = @import("../ops/ops.zig");
 
 const Harness = harness_mod.Harness;
@@ -78,7 +82,12 @@ const Stage = struct {
     fn call(self: *Stage, name: []const u8, arguments_json: []const u8) !void {
         var arena_state: std.heap.ArenaAllocator = .init(allocator);
         defer arena_state.deinit();
-        const arena = arena_state.allocator();
+        _ = try self.ask(arena_state.allocator(), name, arguments_json);
+        try self.settle(2);
+    }
+
+    /// What a tool answers.
+    fn ask(self: *Stage, arena: std.mem.Allocator, name: []const u8, arguments_json: []const u8) ![]const u8 {
         var out: std.Io.Writer.Allocating = .init(arena);
         var json: std.json.Stringify = .{ .writer = &out.writer };
         var problem: []const u8 = "";
@@ -91,7 +100,7 @@ const Stage = struct {
             std.debug.print("{s}: {s}\n", .{ name, out.written() });
             return error.ToolRefused;
         }
-        try self.settle(2);
+        return out.written();
     }
 
     /// Three checkpoints an agent makes in a turn: a thing in the game's view,
@@ -119,6 +128,15 @@ const Stage = struct {
             found += 1;
         }
         return found;
+    }
+
+    /// The newest checkpoint's picture, as its file has it.
+    fn newest(self: *Stage, arena: std.mem.Allocator) ![]const u8 {
+        const log = try self.session.ops().history(allocator, .{ .limit = 1 });
+        defer log.deinit();
+        var path_buffer: [64]u8 = undefined;
+        const absolute = try self.session.project.resolve(arena, history_cards.thumbPath(&path_buffer, log.checkpoints[0].id));
+        return std.Io.Dir.cwd().readFileAlloc(std.testing.io, absolute, arena, .limited(1 << 22));
     }
 
     /// **`ZIGAME_HISTORY_SHOTS=<folder>`**: write the shell as a PNG at the
@@ -155,4 +173,60 @@ test "checkpoint_pictures: the timeline and the history sheet show a picture for
 
         try std.testing.expectEqual(@as(usize, 3), try stage.pictured(3));
     }
+}
+
+test "checkpoint_pictures: with light still on its way a checkpoint's picture and an agent's are of that moment, and the agent hears what they lack" {
+    var harness = try harness_mod.openShared(allocator, 640, 360);
+    defer harness.deinit();
+    harness.drawn = false;
+    const stage = try Stage.init(&harness);
+    defer stage.deinit();
+    try stage.settle(ui_dump.Run.settle_frames);
+    const renderer = &stage.scene.preview.scene.renderer;
+    const session = stage.session;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // As the editor's window has it, or all the light would be made in the frame that asks for it.
+    renderer.setAssetLoading(@import("project_runtime.zig").preview_asset_loading);
+    try stage.call("spawn", "{\"name\":\"Sky\",\"components\":{\"Environment\":{\"bounced_light\":\"off\"}}}");
+    const sky = components.environment_mod.owner(&session.world).?;
+    // One picture before, so that what each needs without the light is there.
+    try stage.call("checkpoint", "{\"summary\":\"A sky\"}");
+    // What the window's workers are given is made when this test says so, and no first picture waits for it.
+    try first_use.hold(&renderer.pipeline.builder);
+    renderer.bounced.behind.patience = 0;
+    try stage.settle(2);
+    try std.testing.expectEqual(1, try stage.pictured(1));
+    const without = try stage.newest(arena);
+
+    // The light is switched on, and changed again while it is being made: each time a checkpoint, and its picture in the next frame.
+    for ([_][]const u8{ "medium", "low" }, 2..) |quality, count| {
+        var buffer: [128]u8 = undefined;
+        try session.ops().setComponent(.{ .entity = sky, .component = "Environment", .fields_json = try std.fmt.bufPrint(&buffer, "{{\"bounced_light\":\"{s}\"}}", .{quality}) });
+        const checkpoint = try session.ops().checkpoint(allocator, .{ .summary = quality });
+        allocator.free(checkpoint.commit);
+        try stage.settle(1);
+        try std.testing.expectEqual(count, try stage.pictured(count));
+        // As the window shows it: whole, in the light of before.
+        try expect(std.mem.eql(u8, without, try stage.newest(arena)));
+        try expect(renderer.bounced.behind.shown == .off and renderer.bounced.behind.coming != null);
+    }
+
+    const pictures = [_][2][]const u8{
+        .{ "screenshot", "{\"path\":\".zigame/screenshots/light.png\",\"width\":64,\"height\":36}" },
+        .{ "capture", "{\"path\":\".zigame/captures/light.png\",\"width\":64,\"height\":36}" },
+        .{ "probe_pixels", "{\"render_width\":64,\"render_height\":36}" },
+        .{ "play_look", "{\"moments\":[{\"frames\":1}],\"width\":64,\"height\":36}" },
+    };
+    for (pictures) |one| try expect(std.mem.indexOf(u8, try stage.ask(arena, one[0], one[1]), api.late_light) != null);
+    try expect(renderer.bounced.behind.shown == .off);
+
+    // Once it is made they have it, also before the window shows any. The frame before is the window's, as `finish` needs it.
+    try stage.settle(1);
+    light_behind.finish(renderer);
+    for (pictures) |one| try expect(std.mem.indexOf(u8, try stage.ask(arena, one[0], one[1]), api.late_light) == null);
+    try session.project.writeFile("scripts/note.lua", "-- nothing on screen\n");
+    try stage.call("checkpoint", "{\"summary\":\"A script\"}");
+    try expect(!std.mem.eql(u8, without, try stage.newest(arena)));
 }
