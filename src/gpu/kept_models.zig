@@ -14,6 +14,7 @@ const growth = @import("kept_growth.zig");
 const kept = @import("kept_draws.zig");
 const culling = @import("culling.zig");
 const instances = @import("world_instances.zig");
+const world_textures = @import("world_textures.zig");
 const Renderer = @import("world_renderer.zig").WorldRenderer;
 const Allocator = std.mem.Allocator;
 const Box = culling.Box;
@@ -405,10 +406,15 @@ pub const Cache = struct {
         if (!renderer.kept.ready or renderer.detail.view == null or renderer.capturing or !renderer.follows_all) return false;
         if (part.material.isTranslucent() or !std.mem.eql(u8, std.mem.asBytes(&part.previous), std.mem.asBytes(&part.set.parent))) return false;
         if (renderer.decal_plan.seen and part.material.custom == null) return false;
-        if (@import("world_textures.zig").isStreamed(&part.material.maps)) return false;
+        // Copies that keep their rows do not say how near they are, which a
+        // picture with levels that come and go wants to hear. A shader of the
+        // project's own needs all of it from wherever it is seen.
+        const every = part.material.custom != null;
+        if (!every and world_textures.isStreamed(&part.material.maps)) return false;
         if (count > pool.most_rows or count * 2 + self.reserved + pool.picks.items.len > pool.most_picks) return false;
         const made = renderer.madeDraw(part.mesh, zm.identity(), part.material, .{ .receive_shadows = part.set.receives }, false);
         if (made.layers != null or made.surface != null) return false;
+        if (every) world_textures.askEvery(renderer, &part.material.maps);
 
         const entry = try self.entryFor(renderer.allocator, .{ .owner = part.set.owner, .primitive = part.index });
         var hash = std.hash.Wyhash.init(0x7745);

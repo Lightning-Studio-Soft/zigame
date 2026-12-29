@@ -196,6 +196,14 @@ pub fn isStreamed(maps: *const MaterialMaps) bool {
     return false;
 }
 
+/// Ask for every level of `maps`, for draws in view that cannot say how near
+/// their pictures are: a shader of the project's own reads them as it likes.
+pub fn askEvery(self: *WorldRenderer, maps: *const MaterialMaps) void {
+    const stream = self.assets.stream orelse return;
+    if (!stream.asking) return;
+    for (maps.slots()) |slot| askWhole(slot, true, texture_stream.Streamed.ask);
+}
+
 /// Ask for every level of `map`, which is read at its largest one whatever the
 /// distance.
 fn askWhole(map: ?*const texture_mod.Texture, in_view: bool, comptime ask: fn (*texture_stream.Streamed, f32, f32) void) void {

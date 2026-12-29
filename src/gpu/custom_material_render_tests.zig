@@ -593,6 +593,86 @@ test "ModelScatter: an animated material returns to kept rows once it settles" {
     try checkKeptModels(.animated);
 }
 
+test "ModelScatter: a custom shader keeps its rows while its picture's levels come, and gets every one" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    const streaming = @import("texture_stream_render_tests.zig");
+    try streaming.writePicture(shaders.tmp.dir, "noise", 7, false);
+    try shaders.write("assets/shaders/shown.wgsl",
+        \\fn surface(s: Surface) -> vec4<f32> {
+        \\    return vec4<f32>(textureSampleLevel(normal_map_texture, material_sampler, s.world_position.xy * 0.4, 0.0).rgb, 1.0);
+        \\}
+    );
+    var records: [92]u8 = @splat(0);
+    @memcpy(records[0..12], "ZPLC\x01\x00\x00\x00\x02\x00\x00\x00");
+    for ([_]f32{ -0.65, 0.65 }, 0..) |x, index| {
+        for ([_]f32{ x, 0, 0, 0, 0, 0, 1, 1, 1, 1 }, 0..) |number, field| {
+            std.mem.writeInt(u32, records[12 + index * 40 + field * 4 ..][0..4], @bitCast(number), .little);
+        }
+    }
+    try shaders.write("assets/two.places", &records);
+    var world = World.init(allocator);
+    defer world.deinit();
+    const body = try world.createEntity();
+    try world.setComponent(body, Transform, Transform.ident);
+    const name = "assets/humanoid.glb#" ++ toon_fixtures.body_node;
+    const path = "assets/two.places";
+    const fixed = @import("../ecs/component_meta.zig").fixedString;
+    try world.setComponent(body, components.ModelScatter, .{
+        .mesh = comptime fixed(256, name),
+        .mesh_len = name.len,
+        .places = comptime fixed(256, path),
+        .places_len = path.len,
+    });
+    var material = components.MaterialComponent{};
+    material.setShader("assets/shaders/shown.wgsl");
+    material.setNormalTexture("assets/noise.png");
+    try world.setComponent(body, components.MaterialComponent, material);
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1.2, 3), math.vec3(0, 1, 0));
+    // Behind the eye, more pictures than the budget holds: with room for all of
+    // them nothing is ever given up, asked for or not.
+    inline for (.{ "one", "two", "three", "four" }, 0..) |other, index| {
+        try streaming.writePicture(shaders.tmp.dir, other, 20 + index, false);
+        try streaming.Yard.hang(&world, other, "cube", "assets/" ++ other ++ ".png", "", .{ 1, 1 }, .{ .position = math.vec3(@as(f32, @floatFromInt(index)) * 2, 1, 40) });
+    }
+    var tight = @import("../project/rendering_settings.zig").Settings{};
+    tight.textures = .{ .budget_mb = 4 };
+
+    var target = try world_renderer.ColorTarget.create(device.device, width, height);
+    defer target.deinit();
+    var pictures: [2][]u8 = undefined;
+    var taken: usize = 0;
+    defer for (pictures[0..taken]) |picture| allocator.free(picture);
+    for ([_]@import("../assets/texture_cook.zig").Mode{ .exact, .cook }) |mode| {
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.setAssetRoot(shaders.root());
+        renderer.setInstance(device.instance);
+        renderer.setAssetUse(.measured);
+        renderer.assets.setTextures(mode);
+        tight.textures.?.streaming = mode == .cook;
+        // Long enough for what nobody asks for to be let go.
+        for (0..3 * @import("texture_stream.zig").patience) |_| {
+            try renderer.renderWithSettings(&world, camera.camera(), &target, 0, tight);
+            if (mode == .cook) try std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake);
+        }
+        // Both copies are rows that stay, not draws made anew in each frame.
+        try std.testing.expectEqual(2, renderer.height_scatter.models.written);
+        try std.testing.expect(renderer.height_scatter.growth.picks.items.len >= 2);
+        pictures[taken] = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+        taken += 1;
+        try std.testing.expectEqual(0, renderer.custom_failures);
+        const held = for (renderer.assets.textureMaps()) |map| {
+            if (map.get("assets/noise.png")) |slot| if (slot) |there| break there;
+        } else return error.PictureNotLoaded;
+        try std.testing.expectEqual(mode == .cook, held.stream != null);
+        if (mode == .cook) try std.testing.expect(!renderer.assets.stream.?.sum.whole);
+        try std.testing.expectEqual(0, held.top);
+    }
+    try reference_picture.expectSame(pictures[0], pictures[1]);
+}
+
 fn checkKeptModels(which: enum { still, reload, moving, full, shots, animated }) !void {
     const device = try headless.sharedDevice();
     var shaders = try ShaderDir.init();
