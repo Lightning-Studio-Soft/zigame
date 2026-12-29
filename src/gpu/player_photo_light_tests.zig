@@ -136,33 +136,33 @@ test "player photo: light that bounces is the window's in it, as far as that has
     try testing.expect(light.still != null and light.film == null);
 }
 
-test "player photo: where the picture quality makes less light than the scene asks for, it has its own" {
+test "player photo: where the picture quality makes less light than the scene asks for, it has the window's" {
     var rooms: Rooms = undefined;
     try rooms.start();
     defer rooms.deinit();
     const session = rooms.scene.session;
     const light = &rooms.graphics.renderer.bounced;
     allocator.free(try rooms.show(20));
-    var times: [2]i64 = undefined;
-    for (&times, [_][2]Wanted{ .{ .low, .off }, .{ .low, .high } }) |*time, wanted| {
-        if (wanted[1] != .off) {
+    for ([_]Wanted{ .low, .high }) |asked| {
+        if (asked == .high) {
             try session.ops().setRenderingSettings("{\"resolution\":{\"quality\":\"low\"}}");
             try session.ops().setComponent(.{ .entity = try rooms.scene.weather(), .component = "Environment", .fields_json = "{\"bounced_light\":\"high\"}" });
             allocator.free(try rooms.show(2));
         }
-        try testing.expectEqual(wanted[0], light.live.?.quality);
+        try testing.expectEqual(.low, light.live.?.quality);
+        const window = try rooms.show(1);
+        defer allocator.free(window);
         const rounds = light.live.?.probes.updates;
-        const began = std.Io.Timestamp.now(testing.io, .awake);
-        _ = try photo(&rooms.scene, Rooms.width, Rooms.height);
-        time.* = began.durationTo(.now(testing.io, .awake)).toMilliseconds();
-        // The window's own, or as much as the scene asks for, and the window's stays what it was.
-        try testing.expectEqual(wanted[1], if (light.still) |field| field.quality else .off);
+        const taken = brightness(try photo(&rooms.scene, Rooms.width, Rooms.height));
+        // The game stands still while a photo is drawn: it makes no light of its own.
+        try testing.expect(light.still == null and light.film == null);
+        try testing.expectApproxEqRel(brightness(window), taken, 0.1);
+        // And the window's stays what it was.
         try testing.expectEqual(rounds, light.live.?.probes.updates);
         allocator.free(try rooms.show(1));
         try testing.expectEqual(light.live, light.used);
-        try testing.expectEqual(wanted[0], light.used.?.quality);
+        try testing.expectEqual(.low, light.used.?.quality);
     }
-    std.debug.print("[photo light] a photo with the window's light took {d} ms, one with its own {d} ms\n", .{ times[0], times[1] });
 }
 
 test "player photo: where light bounces the window goes on as if there had been none" {

@@ -5350,10 +5350,11 @@ every time, and so is its light (`Session.film`). A window goes on afterwards wi
 
 A photo that a game takes of itself (`zigame.photo.take`) has the light its window shows, as far as that has
 come, and waits for none. It is drawn up to 32 times, but the probes learn nothing from any of them, and the
-window goes on as if there had been none (`bounced_light.Photo`). Where that light is of another place, in
-the step after a leap or a change of level, where a lower picture quality makes less of it than the scene
-asks for, or where there is no window, the photo has a still's light. Its first drawing makes that, and the
-others keep it.
+window goes on as if there had been none (`bounced_light.Photo`). Where a lower picture quality makes less
+light than the scene asks for, the photo has the lesser light as well: the game stands still while a photo is
+drawn. For all of the light take the picture with `zigame capture`, which waits for everything. Where the
+window's light is of another place, in the step after a leap or a change of level, or where there is no
+window, the photo has a still's light. Its first drawing makes that, and the others keep it.
 
 So have the pictures that are drawn to be measured (`zigame perf`, `bench`; docs/TESTING.md → "Why is it
 slow?"), which learn as a window's do. A lamp the report puts out to find out what it costs stays lit in
@@ -6961,6 +6962,8 @@ slow device straight to Minimum. There it starts at the smallest allowed size an
 
 No level turns `bounced_light` off where a scene has it: the sky would then light a closed room. While
 the light for another level is made beside the frames, they keep the one they have and aren't counted.
+Auto goes by the time a frame takes, not by memory: at 3840 × 2160 the light takes about 720 MB on the
+graphics card at `high`, 270 MB at `medium` and 230 MB at `low` ("Bounced light").
 
 The light can take longer than the title: a game's first one, or the one for the level Auto tries
 next. Until there is any, Auto may step down from a level that is too slow without it, and the scale

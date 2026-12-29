@@ -292,9 +292,8 @@ pub const Use = enum {
 /// (`headless.renderSessionToPixels`). It has the light that the window shows, as far as that has
 /// come, and the window goes on as if there had been none: no light learns from it.
 pub const Photo = struct {
-    /// `photo`, or `still` where the window's light is of another place or less than the scene asks
-    /// for (a lower picture quality), or there is no window. A still's light is all there in the first
-    /// of the drawings, and the others keep it.
+    /// `photo`, or `still` where the window's light is of another place, or there is no window. A
+    /// still's light is all there in the first of the drawings, and the others keep it.
     use: Use,
     /// Those of them there have been, this one among them.
     drawings: u32 = 0,
@@ -310,16 +309,7 @@ pub fn beginPhoto(renderer: *WorldRenderer, world: *const World, eye: zm.Vec) vo
     self.photo = .{ .use = if (self.behind.coming != null and self.behind.shown == .off) .photo else .still };
     const field = self.live orelse return;
     self.photo.?.sides = field.probes.sides;
-    if (field.isOf(world, .{ eye[0], eye[1], eye[2] }) and isAskedFor(self, world, field)) self.photo.?.use = .photo;
-}
-
-/// Whether the light that a window shows with `field` is what the scene asks for, or on its way there. A lower
-/// picture quality makes less of it (`Quality.bounces`).
-fn isAskedFor(self: *const BouncedLight, world: *const World, field: *const Field) bool {
-    const environment = components.environment_mod.active(world) orelse return true;
-    const asked = environment.bounced_light;
-    if (asked == .off or asked == field.quality) return true;
-    return if (self.behind.coming) |coming| coming.field.quality == asked else false;
+    if (field.isOf(world, .{ eye[0], eye[1], eye[2] })) self.photo.?.use = .photo;
 }
 
 /// It is taken: what it was made in goes, and the window has all that it had.

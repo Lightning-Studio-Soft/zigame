@@ -1447,7 +1447,8 @@ end
 Save a picture from the game camera in a desktop game, including an exported
 one. The camera and pose stay at the end of this tick for 8 to 32 samples. The
 renderer applies the scene's post effects and smooths fine detail such as fur
-at the requested resolution. No game time passes between samples.
+at the requested resolution. No game time passes between samples. On a lower
+picture quality the light that bounces is the window's in the photo too.
 
 | Call | Result |
 | --- | --- |
