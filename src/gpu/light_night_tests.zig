@@ -1171,6 +1171,43 @@ test "light_night: a closed room by day is as grey as its walls, up to the gap b
     try testing.expect(good);
 }
 
+test "light_night: a closed corridor by day has no ring of daylight far ahead, and none of it anywhere" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // At `medium` it passes without the look too, by a hair: there the ring shows in larger pictures only, 40 of 255 at 1280 by 720.
+    var good = true;
+    for ([_]Quality{ .low, .medium, .high }) |quality| {
+        var shown: [2][Closed.along.len][]u8 = undefined;
+        var made: usize = 0;
+        defer for (0..made) |number| allocator.free(shown[number / Closed.along.len][number % Closed.along.len]);
+        for (&shown, [_]f32{ 1, 0 }) |*pictures, sky| {
+            const live = try Closed.corridor(quality, sky);
+            defer live.deinit();
+            for (pictures, Closed.along) |*picture, z| {
+                live.from = .lookingAt(math.vec3(0.3, 1.6, z), math.vec3(0, 1.2, z - 28));
+                live.from.fov_y = math.toRadians(65);
+                try live.rest();
+                picture.* = try live.shown();
+                made += 1;
+            }
+        }
+        for (shown[0], shown[1], Closed.along) |by_day, without, z| {
+            var lighter: Closed.Worst = .{};
+            for (0..height / 8) |row| for (0..width / 8) |column| {
+                const is = Closed.colour(by_day, column * 8, row * 8);
+                const dark = Closed.colour(without, column * 8, row * 8);
+                for (is, dark) |one, other| lighter.of(one - other, column * 8, row * 8);
+            };
+            const said = "a closed corridor by day, {t}, from {d}: lighter than without a sky by {d:.1} of 255 at {d},{d}\n";
+            const values = .{ quality, z, lighter.off, lighter.column, lighter.row };
+            lab.say(said, values);
+            if (lighter.off <= 3) continue;
+            std.debug.print(said, values);
+            good = false;
+        }
+    }
+    try testing.expect(good);
+}
+
 /// A closed room under a bright sky, with a row of cupboards along both long walls that leave 15 to 45 cm under the ceiling, and lamps
 /// between them. The probes over the roof have daylight, and none of those inside sees what is in such a gap.
 const Closed = struct {
@@ -1201,6 +1238,29 @@ const Closed = struct {
         try live.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .color = .{ 1, 0.92, 0.78, 1 }, .intensity = 12, .range = 14 });
         const sky = try live.world.createEntity();
         try live.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.55, 0.85, 1.7, 1 }, .horizon_color = .{ 1.5, 1.7, 2, 1 }, .ground_color = .{ 0.45, 0.42, 0.36, 1 }, .bounced_light = quality });
+        return live;
+    }
+
+    /// Where one stands in the corridor, in the dark first: who had come from the lamp saw less of what daylight lay at its far end.
+    const along = [_]f32{ -15, 2.5 };
+
+    /// A corridor of 46 metres, 2.4 wide and shut at both ends, with one lamp where it begins, under a sky so many times as bright as one by
+    /// day. No probe four metres from the next stands in it, and one row of them right outside its wall.
+    fn corridor(quality: Quality, sky: f32) !*Live {
+        const live = try Live.init();
+        errdefer live.deinit();
+        const white: components.MaterialComponent = .{ .base_color = .{ 0.8, 0.8, 0.8, 1 }, .roughness = 0.95 };
+        const floor: components.MaterialComponent = .{ .base_color = .{ 0.4, 0.4, 0.4, 1 }, .roughness = 0.95 };
+        const lamp: components.MaterialComponent = .{ .base_color = .{ 0.8, 0.8, 0.8, 1 }, .roughness = 0.9, .emissive = .{ 1, 1, 1, 1 }, .emissive_strength = 10 };
+        _ = try live.build(.{ -1.5, -0.3, -43.3 }, .{ 1.5, 0, 3.3 }, floor);
+        _ = try live.build(.{ -1.5, 2.6, -43.3 }, .{ 1.5, 2.9, 3.3 }, white);
+        _ = try live.build(.{ -1.5, 0, -43.3 }, .{ -1.2, 2.6, 3.3 }, white);
+        _ = try live.build(.{ 1.2, 0, -43.3 }, .{ 1.5, 2.6, 3.3 }, white);
+        _ = try live.build(.{ -1.2, 0, -43.3 }, .{ 1.2, 2.6, -43 }, white);
+        _ = try live.build(.{ -1.2, 0, 3 }, .{ 1.2, 2.6, 3.3 }, white);
+        _ = try live.build(.{ -0.3, 2.58, 1.2 }, .{ 0.3, 2.6, 1.8 }, lamp);
+        const above = try live.world.createEntity();
+        try live.world.setComponent(above, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.55 * sky, 0.85 * sky, 1.7 * sky, 1 }, .horizon_color = .{ 1.5 * sky, 1.7 * sky, 2 * sky, 1 }, .ground_color = .{ 0.45 * sky, 0.42 * sky, 0.36 * sky, 1 }, .bounced_light = quality });
         return live;
     }
 

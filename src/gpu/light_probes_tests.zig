@@ -388,6 +388,68 @@ fn standings(stage: *const Stage, probes: *const LightProbes) ![]Standing {
     return known.toOwnedSlice(allocator);
 }
 
+/// How far off `probe_at` puts a probe, in steps, at its worst: of those from three steps below a place to four above
+/// it on every axis, which is as far as the looks nearer to a ray's probe go.
+const standing_source = light_probes.shader ++
+    \\
+    \\@group(0) @binding(21) var<storage, read_write> looked: array<f32>;
+    \\@compute @workgroup_size(1)
+    \\fn cs_stand(@builtin(global_invocation_id) id: vec3<u32>) {
+    \\    let number = vec3<f32>(vec3<i32>(i32(id.x)) - vec3<i32>(9, 20, 31));
+    \\    let spacing = env.probe_levels[id.y].w;
+    \\    let place = (number + 0.5 + PROBE_SHIFT) * spacing + env.probe_origin.xyz;
+    \\    var off = 0.0;
+    \\    for (var steps = -3; steps <= 4; steps++) {
+    \\        let there = number + f32(steps);
+    \\        let probe = probe_index(probe_slot(there), id.y);
+    \\        off = max(off, length((probe_at(probe, place) - env.probe_origin.xyz) / spacing - there - PROBE_SHIFT - probe_stands(probe, false)));
+    \\    }
+    \\    looked[id.y * 64u + id.x] = off;
+    \\}
+;
+
+test "light_probes: a probe that a look goes to is found where it stands, up to four steps above a place" {
+    var stage = try Stage.init();
+    defer stage.deinit();
+    const device = try headless.sharedDevice();
+    const layout = trace_pass.bindGroupLayout(device.device, "probe_stand", &.{
+        compute.uniformBufferEntry(8),
+        compute.storageBufferEntry(24, false),
+        compute.storageBufferEntry(21, false),
+    });
+    defer pipeline_share.releaseBindGroupLayout(layout);
+    const pipeline = trace_pass.pipeline(device.device, "probe_stand", standing_source, "cs_stand", &.{layout}, &.{});
+    defer pipeline_share.releaseComputePipeline(pipeline);
+    for (std.enums.values(light_probes.Quality)) |quality| {
+        var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+        defer probes.deinit();
+        probes.follow(.{ 3, 1.2, -5 });
+        probes.describe(&stage.uniforms);
+        try stage.upload();
+        const count = 64 * @as(usize, probes.shape.levels);
+        const looked = compute.createStorageBuffer(device.device, "probe_stand", count * 4);
+        defer trace_pass.dropBuffer(looked);
+        const group = trace_pass.bindGroup(device.device, "probe_stand", layout, &.{
+            trace_pass.bufferEntry(8, stage.environment, 0, @sizeOf(env_uniforms.EnvUniforms)),
+            trace_pass.bufferEntry(24, probes.places, 0, wgpu.wgpuBufferGetSize(probes.places)),
+            trace_pass.bufferEntry(21, looked, 0, count * 4),
+        });
+        defer wgpu.wgpuBindGroupRelease(group);
+        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = trace_pass.text("probe_stand") });
+        const pass = trace_pass.begin(encoder, "probe_stand");
+        wgpu.wgpuComputePassEncoderSetPipeline(pass, pipeline);
+        wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+        wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, 64, @intCast(probes.shape.levels), 1);
+        trace_pass.end(pass);
+        submit.submitEncoder(device.queue, encoder, "probe_stand");
+        const off = try support.readBuffer(allocator, f32, device, looked, count);
+        defer allocator.free(off);
+        const worst = std.mem.max(f32, off);
+        say("a probe found again, {t}: at most {d:.3} steps off\n", .{ quality, worst });
+        try testing.expect(worst < 0.01);
+    }
+}
+
 test "light_probes: one in a floor comes out on top, and one in a wall where it is nearest" {
     const device = try headless.sharedDevice();
     const grey = matte(.{ 0.5, 0.5, 0.5 });

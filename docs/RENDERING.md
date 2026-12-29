@@ -4471,6 +4471,15 @@ bounced_light.learn, once a picture, before anything is drawn
   than a shed is deep. Once the grid has moved on and the probe is two of its steps in, it learns 72 rounds
   more from what its own grid knows by then. Else it would rest with what it had, and who walks up to a shed
   at `low` would see the day on its back wall until a finer grid is there.
+- **A ray looks whether what a wide grid says of its end is so** (`trace_probes`). A probe knows one distance for each way,
+  the mean of what lies there. Four and eight metres apart that is too coarse for a wall 30 centimetres thick: in a closed
+  corridor by day the probes outdoors were sure that they see its inside. So for the last probes in there the walls farther on
+  were as light as the day, a bluish ring lay around the corridor 12 metres ahead at `low` and 18 at `high`, up to 197 of 255,
+  which walked along with the viewer, and all of it was a little blue. No stricter limit helps, for they don't know better.
+  So where a grid with steps of more than a metre has half as much light again as the probe the ray is from (`PROBE_DOUBTED`),
+  one ray goes to one of the probes that light is from, the likelier the more it brings (`probe_teller`). Where something is in
+  between, the place has the light of the ray's own probe, which surely sees it. In the open both have as much, and no such
+  ray is needed.
 - **A window comes to rest on the light of a still.** A still's probe has up to four groups of rays in
   each of its rounds, a window's mostly one. So once all probes of a window have had their 112 rounds,
   the frames that follow, which would trace nothing, give each one as many again (`late_groups`), and

@@ -303,6 +303,12 @@ fn probe_rounded(value: vec4<f32>, dice: u32) -> vec4<f32> {
     return floor(value / step + chances) * step;
 }
 
+// For a ray (`PROBE_TOLD`): one of the probes its light is from, by chance and the likelier the more it brings. Its `probe_index` and one more, or 0 if
+// it is one of a grid with steps of a metre and less. Not where it stands: that would take the shader a quarter more registers.
+var<private> probe_teller: u32;
+// The chance by which it is picked, from 0 to 1. Whoever asks sets it first.
+var<private> probe_teller_pick: f32;
+
 // The probes' light at `at`, a share of the texture's sides: what is shown. The rays by
 // which the probes learn have what is known instead (`light_probes.zig`).
 fn probe_lit(at: vec2<f32>) -> vec4<f32> {
@@ -1044,6 +1050,16 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
                 light *= kept;
             }
             total.matte += light * (weight * comes);
+            if (PROBE_TOLD) {
+                let chance = bright * weight * comes / max(dot(total.matte.rgb, vec3<f32>(50.0)), 1.0e-30);
+                if (probe_teller_pick < chance) {
+                    probe_teller_pick /= chance;
+                    let in_table = corner_at / light_step;
+                    probe_teller = select(0u, u32(in_table.x + env.probe_size.x * env.probe_size.y * in_table.y + 1.5), far > 0.0 && !beyond);
+                } else {
+                    probe_teller_pick = (probe_teller_pick - chance) / max(1.0 - chance, 1.0e-6);
+                }
+            }
             if (PROBE_PICTURE) {
                 let four = textureGather(1, env_brdf_lut, env_sampler, (least + 1.0 + vec2<f32>(0.0, light_top)) * texel + corner_at);
                 tilts += vec2<f32>(four.y - four.w, four.z - four.x) * (weight * comes * kept);
