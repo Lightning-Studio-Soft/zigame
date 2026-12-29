@@ -644,9 +644,10 @@ fn touched(one: []const u8, other: []const u8) f64 {
 }
 
 test "weather corners: what falls on a lake ends at its water" {
-    var shares: [2]f64 = undefined;
-    var beds: [2]f64 = undefined;
-    for (&shares, &beds, [_]bool{ false, true }) |*share, *bed, lake| {
+    // A floor, a lake that is one flat colour, and one that is seen into.
+    var shares: [3]f64 = undefined;
+    var beds: [3]f64 = undefined;
+    for (&shares, &beds, [_]bool{ false, true, true }, [_]f32{ 0, 0, 40 }) |*share, *bed, lake, clarity| {
         var stage = try outdoors();
         defer stage.deinit();
         // A floor, or water over a bed eight metres down.
@@ -654,7 +655,7 @@ test "weather corners: what falls on a lake ends at its water" {
         if (lake) {
             const water = try stage.world.createNamedEntity("Lake");
             try stage.world.setComponent(water, Transform, .ident);
-            try stage.world.setComponent(water, components.Water, .{ .size = .{ 60, 60, 0, 0 }, .resolution = 16, .wave_height = 0 });
+            try stage.world.setComponent(water, components.Water, .{ .size = .{ 60, 60, 0, 0 }, .resolution = 16, .wave_height = 0, .clarity = clarity, .chop = 0, .foam = 0, .caustics = 0 });
         }
         stage.view = lookingFrom(.{ 0, 0.8, 0 }, .{ 0, 0, -0.5 });
         const dry = try pictureIn(&stage, falling(0, 0));
@@ -669,9 +670,29 @@ test "weather corners: what falls on a lake ends at its water" {
         defer allocator.free(white);
         bed.* = brightness(white, 40, 20, 80, 50) - brightness(bare, 40, 20, 80, 50);
     }
-    errdefer std.debug.print("[corners] flakes are in {d:.3} of the picture over a floor, in {d:.3} over a lake as high; snow that lies whitens the floor by {d:.1}, the lake by {d:.1}\n", .{ shares[0], shares[1], beds[0], beds[1] });
-    try expect(shares[1] < 1.6 * shares[0] + 0.01);
-    try expect(@abs(beds[1]) < 3);
+    errdefer std.debug.print("[corners] flakes are in {d:.3} of the picture over a floor, in {d:.3} over a lake as high and in {d:.3} over a clear one; snow that lies whitens the floor by {d:.1}, the lakes by {d:.1} and {d:.1}\n", .{ shares[0], shares[1], shares[2], beds[0], beds[1], beds[2] });
+    for (shares[1..], beds[1..]) |share, bed| {
+        try expect(share < 1.6 * shares[0] + 0.01);
+        try expect(@abs(bed) < 3);
+    }
+}
+
+test "weather corners: the map from above follows a tide, and not with every frame" {
+    var stage = try outdoors();
+    defer stage.deinit();
+    try stage.block(.{ 0, -8.5, 0 }, .{ 400, 1, 400 }, "#30404a");
+    const sea = try stage.world.createNamedEntity("Sea");
+    try stage.world.setComponent(sea, Transform, .ident);
+    try stage.world.setComponent(sea, components.Water, .{ .size = .{ 60, 60, 0, 0 }, .resolution = 4, .wave_height = 0, .clarity = 4, .tide = 4, .tide_time = 400 });
+    stage.view = lookingFrom(.{ 0, 3, 0 }, .{ 0, 0, -4 });
+    try set(&stage, falling(1, 0));
+    // Highest at 100 seconds, where it hardly moves.
+    stage.time = 100;
+    for (0..4) |_| try stage.frame();
+    try expectEqual(@as(u32, 0), try mapsDrawn(&stage));
+    // Two metres lower.
+    stage.time = 200;
+    try expectEqual(@as(u32, 1), try mapsDrawn(&stage));
 }
 
 test "weather corners: whole snow lies on a decal too" {

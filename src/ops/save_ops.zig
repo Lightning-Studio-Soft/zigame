@@ -433,6 +433,7 @@ pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *sa
     if (self.start_variables) |*start| start.owner = variables_mod.owner(&self.world) orelse start.owner;
     if (self.start_quests) |*start| start.owner = quests_mod.owner(&self.world) orelse start.owner;
     self.elapsed = @floatCast(applied.playtime);
+    self.clock_ahead = 0;
     // Nobody lived the hours between the two: they are no dawn and no dusk.
     if (environment_mod.owner(&self.world)) |sky| self.world.getComponentMut(sky, environment_mod.Environment).?.sun_was = .unknown;
     story_ops.wasLoaded(self);

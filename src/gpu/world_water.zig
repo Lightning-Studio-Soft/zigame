@@ -44,6 +44,8 @@ const Look = struct {
     roughness: f32,
     /// How far over the surface the ground is wet, metres, and how dark that is.
     strip: f32,
+    /// Metres down to its floor, under which it is dry.
+    deep: f32,
     wetness: f32,
     /// The camera is over it.
     from_above: bool,
@@ -113,10 +115,10 @@ pub fn note(self: *WorldRenderer, surface: *?*Surface, world: *const World, enti
     const water = world.getComponent(entity, components.Water) orelse return;
     const plane = wading.Plane.of(model, water, self.frame_time) orelse return;
     const eye = plane.within(.{ camera_pos[0], camera_pos[1], camera_pos[2] });
-    const waves = components.water_mod.waves(water);
+    const waves = components.water_mod.waves(.steady, water);
     // The lens is not a point: half in and half out of it is in it. A project's own
     // file draws what one sees from down there too.
-    const under = water.shader_len == 0 and plane.holds(eye[0], eye[2], 0) and eye[1] > -finite(water.depth, 50) and eye[1] < plane.lift(&waves, eye[0], eye[2], self.frame_time) + 0.4;
+    const under = water.shader_len == 0 and plane.holds(eye[0], eye[2], 0) and eye[1] > -deepOf(water) and eye[1] < plane.lift(&waves, eye[0], eye[2], self.frame_time) + 0.4;
     const pending = if (drawn) &self.translucent.items[self.translucent.items.len - 1] else null;
     // A project's own shader draws it as it likes.
     if (pending) |queued| if (queued.draw.custom != null) return;
@@ -141,6 +143,7 @@ pub fn note(self: *WorldRenderer, surface: *?*Surface, world: *const World, enti
         .reach = .{ reachOf(water)[0] * plane.scale[1], reachOf(water)[1] * plane.scale[1] },
         .roughness = share(water.roughness, 0.08),
         .strip = 0.05 + 0.6 * @max(finite(water.wave_height, 0), 0) * plane.scale[1],
+        .deep = deepOf(water),
         .wetness = share(water.wetness, 0.6),
         .from_above = eye[1] > 0,
         .past = past,
@@ -153,6 +156,11 @@ pub fn note(self: *WorldRenderer, surface: *?*Surface, world: *const World, enti
     queued.draw.water = surface.*;
     queued.draw.layers = .empty;
     queued.draw.surface = .empty;
+}
+
+/// Metres of water under its surface.
+fn deepOf(water: *const components.Water) f32 {
+    return @max(finite(water.depth, 50), 0);
 }
 
 /// How far under and over its rest the surface of `water` may be, in its entity's
@@ -182,7 +190,7 @@ pub fn begin(self: *WorldRenderer, scene: Scene) void {
 fn wetGround(self: *WorldRenderer, look: *const Look, scene: Scene) void {
     if (look.wetness <= 0) return;
     const eye: [4]f32 = scene.eye;
-    self.pipeline.water.passes.drawWet(&self.pipeline, scene.picture, &.of(&look.plane, math.matToColMajor(scene.from_clip), eye[0..3].*, look.strip, look.wetness), scene.hdr);
+    self.pipeline.water.passes.drawWet(&self.pipeline, scene.picture, &.of(&look.plane, math.matToColMajor(scene.from_clip), eye[0..3].*, look.strip, look.deep, look.wetness), scene.hdr);
 }
 
 /// `draws`, a run of the frame's blended meshes, with each water among them in its

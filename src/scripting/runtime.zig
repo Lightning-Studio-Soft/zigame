@@ -534,6 +534,8 @@ pub const ScriptRuntime = struct {
     pub const TimeHook = struct {
         ctx: *anyopaque,
         elapsed: *const fn (ctx: *anyopaque) f64,
+        /// The clock the scene is drawn by (`Session.sceneClock`): where its waves are.
+        scene: *const fn (ctx: *anyopaque) f64,
         frame: *const fn (ctx: *anyopaque) u64,
         scale: *const fn (ctx: *anyopaque) f32,
         setScale: *const fn (ctx: *anyopaque, scale: f32) void,

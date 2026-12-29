@@ -42,6 +42,8 @@ const behind_src = @embedFile("../shaders/water_behind.wgsl");
 
 const light_format = wgpu.WGPUTextureFormat_RGBA16Float;
 const depth_format = wgpu.WGPUTextureFormat_R32Float;
+/// Pictures without water after which its copies of them are given back.
+pub const kept_pictures = 300;
 
 fn ripplesOf(device: wgpu.WGPUDevice, side: u32) screen_pass.Surface {
     const texture = wgpu.wgpuDeviceCreateTexture(device, &.{
@@ -225,6 +227,8 @@ pub const WaterPipelines = struct {
     sides: std.EnumArray(Side, [2][2][2]pipeline_builder.Slot) = .initFill(@splat(@splat(@splat(.{})))),
     /// The wet ground and the picture from below (`water_below.zig`).
     passes: water_below.Passes = .{},
+    /// Pictures since something was looked at through water.
+    idle: u32 = 0,
 
     pub const Made = struct {
         layout: wgpu.WGPUBindGroupLayout,
@@ -269,6 +273,16 @@ pub const WaterPipelines = struct {
             pipeline_share.releaseBindGroupLayout(made.layout);
         }
         self.* = .{};
+    }
+
+    /// A picture went by with no such water in it: after a few seconds of them the
+    /// copies it is seen through are given back, 12 bytes a pixel.
+    pub fn rest(self: *WaterPipelines) void {
+        self.idle +|= 1;
+        if (self.idle != kept_pictures) return;
+        const made = if (self.made) |*there| there else return;
+        screen_pass.Surface.drop(&made.light);
+        screen_pass.Surface.drop(&made.depth);
     }
 
     pub fn ensureMade(self: *WaterPipelines, owner: *const ForwardPipeline) *Made {
@@ -320,6 +334,7 @@ pub const WaterPipelines = struct {
         const device = owner.device;
         const depth = owner.depth_view;
         const made = self.ensureMade(owner);
+        self.idle = 0;
         const light = screen_pass.Surface.ensure(&made.light, device, width, height, light_format, "water_behind");
         const far = screen_pass.Surface.ensure(&made.depth, device, width, height, depth_format, "water_behind_depth");
         const pipeline = &made.behind[@intFromBool(encoded)];
@@ -509,12 +524,12 @@ test "water, below: the surface the camera is measured against is the one that i
     // A quarter turn about Y, twice as long, one and a half times as high, moved.
     const matrix = math.Mat{ .{ 0, 0, -2, 0 }, .{ 0, 1.5, 0, 0 }, .{ 1, 0, 0, 0 }, .{ 3, 4, 5, 1 } };
     const plane = Plane.of(matrix, &water, 0).?;
-    const waves = water_component.waves(&water);
+    const waves = water_component.waves(.steady, &water);
     const time: f32 = 7.3;
     const below = Place.of(&plane, &waves, time);
     for ([_][2]f32{ .{ 0, 0 }, .{ 1.3, -2.1 }, .{ -4, 6 } }) |place| {
         // As the grid has it: in its own frame, then through its matrix.
-        const sample = water_component.surfaceAt(&waves, place[0], place[1], time);
+        const sample = water_component.surfaceAt(.steady, &waves, place[0], place[1], time);
         const point = math.mul(math.vec4(place[0], sample.height, place[1], 1), matrix);
         var high: f32 = 0;
         const x = below.along[0] * point[0] + below.along[1] * point[1] + below.along[2] * point[2] + below.along[3];
@@ -523,7 +538,7 @@ test "water, below: the surface the camera is measured against is the one that i
         const over_rest = below.over[0] * point[0] + below.over[1] * point[1] + below.over[2] * point[2] + below.over[3];
         try std.testing.expectApproxEqAbs(over_rest, high, 1e-3);
         // As steep as it says at the most.
-        const beside = water_component.surfaceAt(&waves, place[0] + 0.001, place[1], time);
+        const beside = water_component.surfaceAt(.steady, &waves, place[0] + 0.001, place[1], time);
         try std.testing.expect(@abs(beside.height - sample.height) * plane.scale[1] <= 0.001 * plane.scale[0] * below.steepest + 1e-5);
     }
 }

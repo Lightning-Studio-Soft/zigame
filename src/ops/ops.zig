@@ -290,7 +290,7 @@ pub const Renderer = struct {
     /// Render a session's world and its screen stack when supported by the host.
     pub fn renderSession(self: Renderer, allocator: Allocator, session: *Session, camera: api.CameraChoice, width: u32, height: u32) anyerror![]u8 {
         if (self.vtable.renderSession) |draw| return draw(self.ctx, allocator, session, camera, width, height);
-        return self.render(allocator, &session.world, camera, width, height, session.elapsed);
+        return self.render(allocator, &session.world, camera, width, height, session.sceneClock());
     }
 
     pub fn invalidateAsset(self: Renderer, path: []const u8) void {
@@ -444,6 +444,9 @@ pub const Session = struct {
     start_quests: ?play_ops.StartQuests = null,
     /// Simulated seconds since Play (shader time; screenshots use it too).
     elapsed: f32 = 0,
+    /// How far the scene's clock is before that: on a client of a state-sync match,
+    /// whose clock is the host's (`net/scene_clock.zig`).
+    clock_ahead: f32 = 0,
     /// **Plays begun since the session opened** (`play_ops.beginRun`). The
     /// editor tells a new run from the last by it, even when a Stop and a
     /// Play land in one frame (an agent's restart), so what the last run
@@ -1459,6 +1462,7 @@ pub const Session = struct {
             scripts.time_hook = .{
                 .ctx = self,
                 .elapsed = script_ops.scriptTimeElapsed,
+                .scene = script_ops.scriptSceneClock,
                 .frame = script_ops.scriptTimeFrame,
                 .scale = script_ops.scriptTimeScale,
                 .setScale = script_ops.scriptSetTimeScale,
@@ -1821,6 +1825,7 @@ pub const Session = struct {
     pub const presentationAt = tick_ops.presentationAt;
     pub const presentation = tick_ops.presentation;
     pub const shownElapsed = tick_ops.shownElapsed;
+    pub const sceneClock = tick_ops.sceneClock;
     pub const shownNanoseconds = tick_ops.shownNanoseconds;
     pub const sceneFade = tick_ops.sceneFade;
 

@@ -25,7 +25,7 @@ const Clock = struct {
             fn setScale(_: *anyopaque, _: f32) void {}
             fn quit(_: *anyopaque) void {}
         };
-        return .{ .ctx = self, .elapsed = Calls.elapsed, .frame = Calls.frame, .scale = Calls.scale, .setScale = Calls.setScale, .quit = Calls.quit };
+        return .{ .ctx = self, .elapsed = Calls.elapsed, .scene = Calls.elapsed, .frame = Calls.frame, .scale = Calls.scale, .setScale = Calls.setScale, .quit = Calls.quit };
     }
 };
 

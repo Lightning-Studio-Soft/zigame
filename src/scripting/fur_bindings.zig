@@ -19,7 +19,7 @@ pub fn install(lua: *Lua) void {
 
 fn get(lua: *Lua, owner: *ScriptRuntime, entity: u32) *surface.Animal {
     const library = owner.animation_library orelse raise(lua, "zigame.fur needs a game session", .{});
-    const seconds: f32 = if (owner.time_hook) |hook| @floatCast(hook.elapsed(hook.ctx)) else 0;
+    const seconds: f32 = if (owner.time_hook) |hook| @floatCast(hook.scene(hook.ctx)) else 0;
     return owner.fur_cache.get(owner.allocator, owner.world, library, entity, seconds) catch |err| raise(lua, "zigame.fur: entity {d}: {s}", .{ entity, @errorName(err) });
 }
 fn prepare(lua: *Lua) i32 {

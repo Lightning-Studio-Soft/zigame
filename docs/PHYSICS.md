@@ -402,7 +402,8 @@ and `offset` are not read. A body lies on the waves under all of it: the plane t
 bounds, so a crate leans with every wave and a ship rides over the small ones and goes with the large. That
 water moves up and down under it, so it is carried up as well as pushed. The small waves of `chop` and a project's own
 `fn water_height` are the picture's alone (docs/RENDERING.md → "How high it is"). In 2D the water is as high
-as the waves are under the body, and level.
+as the waves are under the body, and level. The waves and the tide are the same to the last bit on every
+platform (`cross_platform_tests.zig` pins them): their sines are zmath's, and never a C library's.
 
 **`buoyancy` is a ratio, not a density**, because that is the number a person can
 reason about: a 1 kg crate and a 1000 kg barge with the same `buoyancy` float the same

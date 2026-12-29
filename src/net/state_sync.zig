@@ -205,6 +205,7 @@ pub const Stats = struct {
 // snapshot (host → client, unreliable): a bit stream
 //   varint seq | varint host tick | varint last applied client tick + 1 (0: none)
 //   | what the host decided of the client's actions (`actions.Inbox.writeAnswers`)
+//   | bit: its scene's clock follows, f32 seconds (`scene_clock.zig`)
 //   | varint entries | entries: varint host id, varint baseline (0: the
 //   default record; to `host.max_baseline_age`: seq − baseline seq; above, the
 //   default record too, of the thing `host.referenceTo` says), varint payload

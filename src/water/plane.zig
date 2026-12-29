@@ -67,7 +67,7 @@ pub const Plane = struct {
 
     /// How far its large waves lift it at `(x, z)` in its own frame, metres.
     pub fn lift(self: *const Plane, waves: *const [3]water_component.Wave, x: f32, z: f32, time: f32) f32 {
-        return water_component.surfaceAt(waves, x / self.scale[0], z / self.scale[2], time).height * self.scale[1];
+        return water_component.surfaceAt(.steady, waves, x / self.scale[0], z / self.scale[2], time).height * self.scale[1];
     }
 };
 

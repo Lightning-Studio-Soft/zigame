@@ -13,7 +13,7 @@ const reach: f32 = 35;
 
 /// One step of `dt` seconds, everybody being where they are drawn.
 pub fn tick(session: *Session, dt: f32) void {
-    session.waters.tick(&session.world, &session.animation_library, session.elapsed, dt) catch |err| {
+    session.waters.tick(&session.world, &session.animation_library, session.sceneClock(), dt) catch |err| {
         log.warn("the water was not stirred ({s})", .{@errorName(err)});
         return;
     };

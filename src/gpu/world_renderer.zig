@@ -1866,6 +1866,7 @@ pub const WorldRenderer = struct {
         const contact = contact_reach > 0 and self.opaque_count > 0;
         const contact_reads = contact and !hdr;
         if (!contact_reads and !self.capturing) if (self.contact_pass) |*pass| pass.letGo();
+        if (!self.looks.any() and !self.capturing) self.pipeline.water.rest();
         if (!shades and !self.capturing) if (self.light_picture) |*picture| picture.letGo();
         const opaque_view = if (contact_reads) self.contactPicture(size.width, size.height) else color_view;
         // What has no surface to follow marks where the past must not be trusted

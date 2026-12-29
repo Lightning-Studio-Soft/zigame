@@ -585,7 +585,7 @@ test "motion vectors of water are its surface's, up and down" {
     defer allocator.destroy(vectors);
 
     const water = scene.world.getComponent(scene.thing, components.Water).?;
-    const waves = components.water_mod.waves(water);
+    const waves = components.water_mod.waves(.library, water);
     const view_proj = math.mul(eye.viewMatrix(), eye.projectionMatrix(@as(f32, width) / @as(f32, height)));
     var agree: usize = 0;
     var looked: usize = 0;
@@ -594,8 +594,8 @@ test "motion vectors of water are its surface's, up and down" {
         for (0..40) |column| {
             const x = (@as(f32, @floatFromInt(column)) / 40.0 - 0.5) * 4;
             const z = (@as(f32, @floatFromInt(row)) / 40.0 - 0.5) * 4;
-            const now = onPicture(view_proj, math.vec3(x, components.water_mod.surfaceAt(&waves, x, z, scene.seconds).height, z));
-            const before = onPicture(view_proj, math.vec3(x, components.water_mod.surfaceAt(&waves, x, z, time_before).height, z));
+            const now = onPicture(view_proj, math.vec3(x, components.water_mod.surfaceAt(.library, &waves, x, z, scene.seconds).height, z));
+            const before = onPicture(view_proj, math.vec3(x, components.water_mod.surfaceAt(.library, &waves, x, z, time_before).height, z));
             if (now[0] < 0 or now[0] >= 1 or now[1] < 0 or now[1] >= 1) continue;
             const index = @as(usize, @intFromFloat(now[1] * height)) * width + @as(usize, @intFromFloat(now[0] * width));
             looked += 1;

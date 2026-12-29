@@ -20,7 +20,7 @@ pub fn install(lua: *Lua) void {
 }
 
 fn now(owner: *const ScriptRuntime) f32 {
-    return if (owner.time_hook) |hook| @floatCast(hook.elapsed(hook.ctx)) else 0;
+    return if (owner.time_hook) |hook| @floatCast(hook.scene(hook.ctx)) else 0;
 }
 
 fn onlyArg(lua: *Lua, index: i32) ?Entity {

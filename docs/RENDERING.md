@@ -1417,17 +1417,31 @@ pipeline and the same bytes, and the fields below are not read.
 | `caustics` | 0.6 | the sun's light on the floor, gathered by those small waves; needs `chop` and a sun |
 | `ripples` | 1 | how strongly whoever wades stirs it (below); 0 leaves it alone |
 | `ripple_area` | 16 | metres along the square round the camera in which it is stirred |
-| `wetness` | 0.6 | how dark the ground under it is, and a strip over its edge as high as its waves run up |
-| `depth` | 50 | metres of water under the surface, for whoever is in it (below) |
+| `wetness` | 0.6 | how dark what is in it is, down to its `depth`, and a strip over its edge as high as its waves run up |
+| `depth` | 50 | metres of water under the surface, for whoever is in it (below); a room under that is dry |
 | `tide`, `tide_time` | 0, 600 | metres from low to high water, and seconds from one high water to the next ("How high it is") |
 | `current` | 0, 0 | metres a second along the entity's X and Z that its foam and small waves drift |
 | `shader` and what follows it | none | a WGSL file of the project's that draws it ("Water of your own") |
+
+**It is a choice that costs.** Every pixel of such water looks for the waves, the floor and what is mirrored, at
+every picture quality alike. What it adds to a frame on an Apple M5, whose graphics are built into the processor:
+
+| | 1920 × 1080 | 2560 × 1440 |
+| --- | --- | --- |
+| no water | 0 | 0 |
+| `clarity` 0, the flat water, from over it | 1.3 to 4.6 ms | not measured |
+| `clarity` above 0, over a bay | 7 ms | not measured |
+| `clarity` above 0, close over it or under it | 13 to 14 ms | about 22 ms |
+
+A frame at 60 a second has 16.7 ms for everything. So keep it for water the player looks into, and leave a pond
+in the distance at 0. The passes `water` and `water_below` in `zigame bench` say what it takes in your game.
 
 **How it is drawn** (`gpu/water_pipeline.zig`, `gpu/world_water.zig`, `shaders/water.wgsl` after
 `pbr.wgsl` in a module of its own). It has its place among the blended meshes, by how far off it is, so a
 pane is before or behind it as ever, and it writes its depth, so an effect, a particle or fog drawn after it
 knows how far off it is. Right before it, what is drawn so far and its depth are copied (`water_behind`, 12
-bytes a pixel; once for all waters that do not lie before one another), and a pixel of the surface
+bytes a pixel; once for all waters that do not lie before one another, and given back 300 pictures after the
+last of them), and a pixel of the surface
 
 - looks for the floor where the light that comes up through it left it: the ray bent by the surface at an
   index of 1.33. What stands before the water, or out of it, is not taken for its floor;
@@ -1441,10 +1455,11 @@ bytes a pixel; once for all waters that do not lie before one another), and a pi
   down, so the pattern belongs to the waves one sees. In a shadow there is none.
 
 Before it, one pass darkens what the water wets (`shaders/water_wet.wgsl`), by the depth alone:
-the ground under it and the strip over its edge, rocks and legs too.
+what is in it and the strip over its edge, rocks and legs too, and nothing under its floor.
 
-Waves too fine for a pixel make the surface rougher instead of flickering. The rain's rings are on it while
-it rains. From below, the world above is seen in a round window and the water mirrors itself past its edge.
+Waves too fine for a pixel make the surface rougher instead of flickering. Rain and snow end at it, and the
+rain's rings are on it while it rains: its grid is in the map from above ("Rain, snow and sand"), which a tide
+has drawn again every 12 cm. From below, the world above is seen in a round window and the water mirrors itself past its edge.
 
 Everything comes from the place and the scene clock, so at a given time it is always the same. A
 reflection probe's capture has the flat water in it.
@@ -1580,13 +1595,17 @@ on the camera's side after it, wherever the middle of either is.
 #### Under water
 
 A camera under the surface, and no more than `Water.depth` (50) metres under it, sees as one does down there:
-what is far off fades into the water's own colour, `color`, the reds first; what is deep is dark and blue;
-the sun comes down in shafts that drift with the wind and stop at what is in their way; its light plays on
-what stands in the water. Half in and half out, the line runs across the lens where the waves are. It is
-one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel), drawn right
-after the surface, so an effect or a particle near the camera is not dimmed by the water behind it, nor by
-the water before it. No camera under water, no pass. A room under a lake is in the dry when the water's
-`depth` ends over it.
+what is far off fades into the water's own colour, `color`, the reds first; the sun comes down in shafts that
+drift with the wind and stop at what is in their way, clear towards the sun and from beside, faint with the sun
+behind one; its light plays on what stands in the water. Right
+under the surface the water is as bright as from right over it, its floor too: `clarity` has the darkness of
+a depth in it already, and nothing takes it a second time. From there it dims as one goes down: with a
+`clarity` of 5 a noon is bright for some metres and dusk at fifteen or twenty, and a smaller `clarity` or a
+darker `color` makes a dark water. Half in and half out, the line runs across the lens where the waves are.
+It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, each
+with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
+camera is not dimmed by the water behind it, nor by the water before it. No camera under water, no pass. A
+room under a lake is in the dry when the water's `depth` ends over it.
 
 ### Height maps
 

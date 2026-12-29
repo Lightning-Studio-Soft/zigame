@@ -7,6 +7,7 @@
 //! A project's own `fn water_height` runs on the graphics card alone: nothing here
 //! knows of it.
 const std = @import("std");
+const zm = @import("zmath");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const components = @import("../components/mod.zig");
@@ -60,7 +61,7 @@ pub const Surface = struct {
         return .{
             .entity = entity,
             .plane = plane,
-            .waves = water_component.waves(water),
+            .waves = water_component.waves(.steady, water),
             .time = time,
             .depth = if (water.depth > 0) water.depth else 0,
             .current = drifts,
@@ -102,7 +103,7 @@ pub const Surface = struct {
     pub fn at(self: *const Surface, place: [3]f32) ?Here {
         const found = self.heightAt(place[0], place[2], 0) orelse return null;
         const scale = self.plane.scale;
-        const leans = water_component.surfaceAt(&self.waves, found.at[0] / scale[0], found.at[1] / scale[2], self.time).normal;
+        const leans = water_component.surfaceAt(.steady, &self.waves, found.at[0] / scale[0], found.at[1] / scale[2], self.time).normal;
         // A normal goes by one over the scale.
         var normal = self.plane.turnedBack(.{ leans[0] / scale[0], leans[1] / scale[1], leans[2] / scale[2] });
         const long = @sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
@@ -142,7 +143,7 @@ pub const Surface = struct {
         var speed: f32 = 0;
         for (self.waves) |wave| {
             const phase = wave.number * (wave.direction[0] * place[0] / scale[0] + wave.direction[1] * place[1] / scale[2]) - wave.frequency * self.time;
-            speed -= wave.amplitude * wave.frequency * @cos(phase);
+            speed -= wave.amplitude * wave.frequency * zm.cos(phase);
         }
         return speed * scale[1];
     }
@@ -223,9 +224,9 @@ test "water surface: on a slope it is as high as the slope has it, and its waves
     const water = world.getComponentMut(stream, components.Water).?;
     water.wave_height = 1;
     water.wave_length = 9;
-    const waves = water_component.waves(water);
+    const waves = water_component.waves(.steady, water);
     for ([_][2]f32{ .{ 0, 0 }, .{ 3, -2 }, .{ -7, 1 } }) |place| {
-        const drawn = water_component.surfaceAt(&waves, place[0], place[1], 4.3);
+        const drawn = water_component.surfaceAt(.steady, &waves, place[0], place[1], 4.3);
         const here = highest(&world, place[0], place[1], null, 4.3).?;
         try testing.expectApproxEqAbs(1 + drawn.height, here.height, 1e-5);
         for (here.normal, drawn.normal) |got, wanted| try testing.expectApproxEqAbs(wanted, got, 1e-5);

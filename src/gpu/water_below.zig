@@ -24,14 +24,15 @@ pub const Wet = extern struct {
     over: [4]f32,
     across: [4]f32,
     size: [4]f32,
+    deep: [4]f32,
 
     comptime {
-        std.debug.assert(@sizeOf(Wet) == 128);
+        std.debug.assert(@sizeOf(Wet) == 144);
     }
 
     /// By an `eye` that sees by `from_clip`: `strip` metres over the surface are as
-    /// dark as what is under it, `dark` of 0 to 1.
-    pub fn of(plane: *const Plane, from_clip: [16]f32, eye: [3]f32, strip: f32, dark: f32) Wet {
+    /// dark as what is under it for `deep` metres, `dark` of 0 to 1.
+    pub fn of(plane: *const Plane, from_clip: [16]f32, eye: [3]f32, strip: f32, deep: f32, dark: f32) Wet {
         var seen = plane.*;
         for (&seen.middle, eye) |*lane, from| lane.* -= from;
         return .{
@@ -40,6 +41,7 @@ pub const Wet = extern struct {
             .over = axisOf(&seen, seen.up),
             .across = axisOf(&seen, seen.ahead),
             .size = .{ plane.half[0], plane.half[1], strip, dark },
+            .deep = .{ deep, 0, 0, 0 },
         };
     }
 };

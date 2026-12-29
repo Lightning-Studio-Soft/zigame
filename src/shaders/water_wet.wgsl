@@ -1,5 +1,5 @@
 // What water one sees into has wetted (docs/RENDERING.md -> "Water one sees
-// into"): everything under it and a strip over its edge, darker. One triangle over
+// into"): what is in it down to its floor and a strip over its edge, darker. One triangle over
 // the opaque picture, multiplied onto it (`gpu/water_below.zig`).
 
 /// Mirrors `Wet` in `gpu/water_below.zig`.
@@ -13,6 +13,8 @@ struct Wet {
     across: vec4<f32>,
     /// .xy half its size, .z how high the strip reaches, .w how dark it is.
     size: vec4<f32>,
+    /// .x metres of water under its surface.
+    deep: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> wet: Wet;
@@ -43,6 +45,9 @@ fn wet_patches(at: vec2<f32>) -> f32 {
     return mix(low, high, blend.y);
 }
 
+/// The floor itself is wet however it is rounded, and a ceiling under it dry.
+const WET_FLOOR: vec2<f32> = vec2<f32>(0.04, 0.12);
+
 fn wet_share(at: vec4<f32>) -> f32 {
     let pixel = vec2<i32>(at.xy);
     let depth = textureLoad(wet_depth, pixel, 0);
@@ -54,12 +59,13 @@ fn wet_share(at: vec4<f32>) -> f32 {
     let there = wet.from_clip * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     let point = vec4<f32>(there.xyz / there.w, 1.0);
     let place = vec3<f32>(dot(wet.along, point), dot(wet.over, point), dot(wet.across, point));
-    if (any(abs(place.xz) > wet.size.xy)) {
+    let past_floor = -place.y - wet.deep.x;
+    if (any(abs(place.xz) > wet.size.xy) || past_floor >= WET_FLOOR.y) {
         return 0.0;
     }
     // Each wave came up as far as it could, and no two came as far.
     let top = wet.size.z * (0.45 + 0.4 * wet_patches(place.xz * 0.45) + 0.35 * wet_patches(place.xz * 2.1 + 7.0));
-    return (1.0 - smoothstep(top * 0.55, top, place.y)) * wet.size.w;
+    return (1.0 - smoothstep(top * 0.55, top, place.y)) * (1.0 - smoothstep(WET_FLOOR.x, WET_FLOOR.y, past_floor)) * wet.size.w;
 }
 
 /// Water between the grains keeps the light in: what is wet is darker, and its

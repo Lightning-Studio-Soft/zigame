@@ -110,6 +110,7 @@ pub fn adoptWorld(self: *Session, fresh: World) void {
     if (self.scene_path) |path| self.scene_set.reset(path) else self.scene_set.clear();
     self.play_state = .stopped;
     self.elapsed = 0;
+    self.clock_ahead = 0;
     // A load is a stop: settings held for one apply here too.
     hot_reload_ops.applyHeld(self);
     harness_ops.resetHarness(self);

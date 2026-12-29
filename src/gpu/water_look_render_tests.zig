@@ -9,6 +9,7 @@ const fixture = @import("water_look_fixture.zig");
 const stage_fixture = @import("sky_stage_fixture.zig");
 const support = @import("render_test_support.zig");
 const reference_picture = @import("reference_picture.zig");
+const water_pipeline = @import("water_pipeline.zig");
 
 const allocator = std.testing.allocator;
 const width = fixture.width;
@@ -233,6 +234,30 @@ test "water look: the same moment is the same picture, with post-processing and 
     errdefer std.debug.print("\n[water] with post-processing {d:.2} apart\n", .{off});
     if (support.printMode()) std.debug.print("\n[water] with post-processing {d:.2} apart\n", .{off});
     try std.testing.expect(off < 4);
+}
+
+test "water look: the copies it is seen through are given back when nobody has looked at it for a while" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try fixture.slope(&stage, 0.2, fixture.sand);
+    _ = try fixture.water(&stage, 0, still);
+    // From its edge: towards it, and away over the land.
+    const towards = fixture.lookingFrom(.{ 0, 5, 30 }, .{ 0, 0, 0 });
+    stage.view = towards;
+    try stage.frame();
+    const water = &stage.renderer.pipeline.water;
+    try std.testing.expect(water.made.?.light != null and water.made.?.depth != null);
+    // The camera turns round: in a second it may be back.
+    stage.view = fixture.lookingFrom(.{ 0, 5, 30 }, .{ 0, 8, 60 });
+    for (0..3) |_| try stage.frame();
+    try std.testing.expect(water.made.?.light != null and water.idle == 3);
+    water.idle = water_pipeline.kept_pictures - 1;
+    try stage.frame();
+    try std.testing.expect(water.made.?.light == null and water.made.?.depth == null);
+    stage.view = towards;
+    const again = try stage.picture();
+    defer allocator.free(again);
+    try std.testing.expect(water.made.?.light != null and water.idle == 0);
 }
 
 test "water look: a beach, kept to be looked at" {

@@ -536,10 +536,12 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         };
         const key = world_motion.ShapeKey{ .shape = .water, .entity = entity };
         // Water one sees into is drawn pixel by pixel, and its grid is only for a
-        // probe's picture: here it is the box its surface lies in.
+        // probe's picture and for the map of what falls: here it is the box its
+        // surface lies in.
         const deep = water.isDeep() and !self.capturing;
-        if (!deep and !std.mem.eql(u32, &written, &mesh.written)) {
-            self.motion.rewrite(self, key, &mesh.buffer.vertex_buffer, mesh.buffer.vertex_count);
+        const falls_on = deep and world_downfall.takesWater(self);
+        if ((!deep or falls_on) and !std.mem.eql(u32, &written, &mesh.written)) {
+            if (!deep) self.motion.rewrite(self, key, &mesh.buffer.vertex_buffer, mesh.buffer.vertex_count);
             self.writeWater(mesh, water, resolution);
             mesh.written = written;
         }
@@ -610,7 +612,7 @@ pub fn buildWater(self: *WorldRenderer, resolution: u32) !WaterMesh {
 
 /// Sum the waves over the grid at this frame's clock and upload it.
 pub fn writeWater(self: *WorldRenderer, mesh: *WaterMesh, water: *const components.Water, resolution: u32) void {
-    const waves = components.water_mod.waves(water);
+    const waves = components.water_mod.waves(.library, water);
     const span_x = finite(water.size[0], 1);
     const span_z = finite(water.size[1], 1);
     const last: f32 = @floatFromInt(resolution - 1);
@@ -620,7 +622,7 @@ pub fn writeWater(self: *WorldRenderer, mesh: *WaterMesh, water: *const componen
             const v = @as(f32, @floatFromInt(row)) / last;
             const x = (u - 0.5) * span_x;
             const z = (v - 0.5) * span_z;
-            const sample = components.water_mod.surfaceAt(&waves, x, z, self.frame_time);
+            const sample = components.water_mod.surfaceAt(.library, &waves, x, z, self.frame_time);
             mesh.vertices[row * resolution + col] = mesh_mod.Vertex.new(
                 math.vec3(x, sample.height, z),
                 math.vec3(sample.normal[0], sample.normal[1], sample.normal[2]),

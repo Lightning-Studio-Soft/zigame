@@ -18,6 +18,7 @@
 //! own"): a WGSL file that says how high the surface is, how it looks, or both,
 //! over the same search for where the eye meets it.
 const std = @import("std");
+const zm = @import("zmath");
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
 
@@ -107,14 +108,14 @@ pub const Water = struct {
     /// up and rising.
     pub fn tideAt(self: *const Water, time: f32) f32 {
         if (!(self.tide != 0) or !std.math.isFinite(self.tide) or !(self.tide_time > 0)) return 0;
-        return 0.5 * self.tide * @sin(2 * std.math.pi * @mod(time / self.tide_time, 1));
+        return 0.5 * self.tide * sine(.steady, 2 * std.math.pi * @mod(time / self.tide_time, 1));
     }
 
     /// How fast that lifts it, metres a second.
     pub fn tideSpeed(self: *const Water, time: f32) f32 {
         if (!(self.tide != 0) or !std.math.isFinite(self.tide) or !(self.tide_time > 0)) return 0;
         const turns = 2 * std.math.pi / self.tide_time;
-        return 0.5 * self.tide * turns * @cos(2 * std.math.pi * @mod(time / self.tide_time, 1));
+        return 0.5 * self.tide * turns * cosine(.steady, 2 * std.math.pi * @mod(time / self.tide_time, 1));
     }
 
     /// Whether it is drawn as water one sees into.
@@ -122,6 +123,25 @@ pub const Water = struct {
         return self.clarity > 0 and std.math.isFinite(self.clarity);
     }
 };
+
+/// What the sines of the waves are made of.
+pub const Sines = enum {
+    /// Additions and multiplications, which every machine rounds alike
+    /// (`math/steady.zig`): what a body floats on, what a script is told and what the
+    /// graphics card is given.
+    steady,
+    /// The C library's: the grid a water without `clarity` has been drawn by since
+    /// 1.0.0, whose pictures keep their every byte.
+    library,
+};
+
+fn sine(comptime sines: Sines, angle: f32) f32 {
+    return if (sines == .steady) zm.sin(angle) else @sin(angle);
+}
+
+fn cosine(comptime sines: Sines, angle: f32) f32 {
+    return if (sines == .steady) zm.cos(angle) else @cos(angle);
+}
 
 /// One of the three waves `surfaceAt` sums.
 pub const Wave = struct {
@@ -139,7 +159,7 @@ pub const Wave = struct {
 /// ones crossing it (0.61 and 0.37 of its length, half and a quarter of its
 /// height), each travelling at deep water's speed for its length. Their
 /// heights add to at most `wave_height` from trough to crest.
-pub fn waves(water: *const Water) [3]Wave {
+pub fn waves(comptime sines: Sines, water: *const Water) [3]Wave {
     const weights = [3]f32{ 1.0, 0.5, 0.25 };
     const lengths = [3]f32{ 1.0, 0.61, 0.37 };
     const turns = [3]f32{ 0, 35, -55 };
@@ -151,7 +171,7 @@ pub fn waves(water: *const Water) [3]Wave {
         const length = base_length * length_ratio;
         const number = 2.0 * std.math.pi / length;
         wave.* = .{
-            .direction = .{ @cos(angle), @sin(angle) },
+            .direction = .{ cosine(sines, angle), sine(sines, angle) },
             .number = number,
             .amplitude = @max(water.wave_height, 0) * 0.5 * weight / total,
             .frequency = number * @max(water.wave_speed, 0) * @sqrt(length_ratio),
@@ -169,14 +189,14 @@ pub const Sample = struct {
 
 /// Sum the three waves at local `(x, z)` at `time` — a pure function of its
 /// arguments, so every run of a scene sees the same water.
-pub fn surfaceAt(wave_set: *const [3]Wave, x: f32, z: f32, time: f32) Sample {
+pub fn surfaceAt(comptime sines: Sines, wave_set: *const [3]Wave, x: f32, z: f32, time: f32) Sample {
     var height: f32 = 0;
     var slope_x: f32 = 0;
     var slope_z: f32 = 0;
     for (wave_set) |wave| {
         const phase = wave.number * (wave.direction[0] * x + wave.direction[1] * z) - wave.frequency * time;
-        height += wave.amplitude * @sin(phase);
-        const rise = wave.amplitude * wave.number * @cos(phase);
+        height += wave.amplitude * sine(sines, phase);
+        const rise = wave.amplitude * wave.number * cosine(sines, phase);
         slope_x += rise * wave.direction[0];
         slope_z += rise * wave.direction[1];
     }
@@ -193,7 +213,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "wave_speed", .display_name = "Wave Speed", .field_type = .float, .min = 0.0, .max = 1000.0, .speed = 0.05, .tooltip = "How fast the waves travel, metres per second." },
     .{ .name = "direction", .display_name = "Direction", .field_type = .float, .min = -360.0, .max = 360.0, .speed = 1.0, .tooltip = "Which way the largest wave travels, degrees about Y (0 is +X)." },
     .{ .name = "roughness", .display_name = "Roughness", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .tooltip = "0 a mirror, 1 matte." },
-    .{ .name = "clarity", .display_name = "Clarity", .field_type = .float, .min = 0.0, .max = 1000.0, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .tooltip = "Metres down one sees through it: 0.5 a muddy pond, 4 a lake, 20 a tropical sea. Above 0 the water has depth, bends what is under it, foams at its shores and throws light on its floor; 0 is one flat colour." },
+    .{ .name = "clarity", .display_name = "Clarity", .field_type = .float, .min = 0.0, .max = 1000.0, .speed = 0.05, .omit_default = true, .since = "1.1.0", .presentation = true, .tooltip = "Metres down one sees through it: 0.5 a muddy pond, 4 a lake, 20 a tropical sea. Above 0 the water has depth, bends what is under it, foams at its shores and throws light on its floor, and costs the graphics card much more; 0 is one flat colour." },
     .{ .name = "foam", .display_name = "Foam", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .tooltip = "How much foam lies along its shores and round what stands in it. Needs Clarity." },
     .{ .name = "foam_width", .display_name = "Foam Width", .field_type = .float, .min = 0.01, .max = 100.0, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .tooltip = "Metres of depth the foam at a shore goes out to. Needs Clarity." },
     .{ .name = "chop", .display_name = "Chop", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .tooltip = "The small waves the wind draws over the large ones, along Direction: 0 glassy, 1 a fresh wind. Needs Clarity." },
