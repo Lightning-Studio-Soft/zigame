@@ -93,6 +93,13 @@ test "gpu passes: a stamp that is not this pass's is no time" {
     try std.testing.expectEqual(@as(?u64, null), ticksOf(4884307036239500, std.math.maxInt(u64)));
 }
 
+test "gpu passes: a stamp of any size is a number of nanoseconds" {
+    const nsOf = passes.PassTimers.nsOf;
+    try std.testing.expectEqual(830, nsOf(10, 83));
+    try std.testing.expectEqual(4884307036239500, nsOf(4884307036239500, 1));
+    try std.testing.expectEqual(std.math.maxInt(u64), nsOf(std.math.maxInt(u64) - 1, 83.333));
+}
+
 test "gpu passes: a frame whose queries are resolved once it is done is timed the same, frame after frame" {
     const device = try headless.sharedDevice();
     if (!canTime(device)) return error.SkipZigTest;

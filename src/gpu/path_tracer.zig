@@ -17,7 +17,7 @@ const passes = @import("passes.zig");
 const submit = @import("submit.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const log = @import("../util/log.zig").scoped(.gpu);
-const Pieces = @import("path_pieces.zig").Pieces;
+const path_pieces = @import("path_pieces.zig");
 const trace_pass = @import("trace_pass.zig");
 const trace_scene = @import("trace_scene.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -148,6 +148,7 @@ const Shown = extern struct {
 };
 
 pub const PathTracer = struct {
+    allocator: std.mem.Allocator,
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
     layout: wgpu.WGPUBindGroupLayout,
@@ -163,12 +164,15 @@ pub const PathTracer = struct {
     room: u32 = 0,
     /// What the longest piece of the last picture took the graphics card.
     longest_ns: u64 = 0,
+    /// The graphics card's own clock, and whether it is believed.
+    clock: passes.FrameClock = .{},
+    card: path_pieces.CardClock = .{},
 
     const ShownPipeline = struct { format: wgpu.WGPUTextureFormat, handle: wgpu.WGPURenderPipeline };
 
     /// Rows of a picture whose samples are being summed.
     pub const Band = struct {
-        pieces: Pieces,
+        pieces: path_pieces.Pieces,
         /// The sky's textures stay for as long as this names them.
         group: wgpu.WGPUBindGroup,
         /// The scene's own, good until something in it changes.
@@ -180,8 +184,9 @@ pub const PathTracer = struct {
         }
     };
 
-    pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) PathTracer {
+    pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) PathTracer {
         return .{
+            .allocator = allocator,
             .device = device,
             .queue = queue,
             .layout = trace_pass.bindGroupLayout(device, "path_tracer", &.{
@@ -216,6 +221,7 @@ pub const PathTracer = struct {
     pub fn deinit(self: *PathTracer) void {
         if (self.pipeline) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
         for (self.shown_pipelines) |held| if (held) |one| pipeline_share.releaseRenderPipeline(one.handle);
+        self.clock.deinit();
         trace_pass.dropBuffer(self.sums);
         trace_pass.dropBuffer(self.seen);
         trace_pass.dropBuffer(self.frame);
@@ -278,8 +284,8 @@ pub const PathTracer = struct {
         };
     }
 
-    /// Make the next piece of `band` and answer how long that took, or null when
-    /// every sample is in the sums.
+    /// Make the next piece of `band` and answer how long that took by the clock on the
+    /// wall, or null when every sample is in the sums.
     pub fn step(self: *PathTracer, picture: Picture, band: *Band) !?u64 {
         const piece = band.pieces.next() orelse return null;
         const frame = Frame{
@@ -295,12 +301,29 @@ pub const PathTracer = struct {
             .flags = (if (picture.options.jitter) flag_jitter else 0) | (if (picture.options.matte) flag_matte else 0),
             .blunt = picture.options.blunt,
         };
-        const began = std.Io.Timestamp.now(blocking_io.io(), .awake);
+        // Who times this whole render has the passes' clock already.
+        const timed = !passes.isTiming();
+        if (timed) self.clock.beginTimes(self.allocator, self.device, self.queue);
+        defer if (timed) self.clock.end();
+        const began = now();
         try self.dispatch(&frame, band.group, band.scene_group);
-        const took: u64 = @intCast(@max(began.untilNow(blocking_io.io(), .awake).toNanoseconds(), 0));
-        self.longest_ns = @max(self.longest_ns, took);
-        band.pieces.done(piece, took);
-        return took;
+        const ended = now();
+        const counts = self.card.counts(if (timed) self.told() else null, ended -| began, ended);
+        self.longest_ns = @max(self.longest_ns, counts);
+        band.pieces.done(piece, counts);
+        return ended -| began;
+    }
+
+    /// What the graphics card says of the piece it has just made, or null when it says nothing.
+    fn told(self: *PathTracer) ?path_pieces.CardClock.Told {
+        self.clock.end();
+        self.clock.finish();
+        const frame = self.clock.latest() orelse return null;
+        return .{ .took_ns = frame.span_ns orelse return null, .ended_ns = frame.ended_ns orelse return null };
+    }
+
+    fn now() u64 {
+        return @intCast(@max(std.Io.Timestamp.now(blocking_io.io(), .awake).nanoseconds, 0));
     }
 
     /// Have the graphics card make one piece, and wait for it.

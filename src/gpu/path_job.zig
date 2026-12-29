@@ -69,7 +69,7 @@ pub const PathJob = struct {
     /// A job with nothing in its `collector` yet. Free it with `destroy`.
     pub fn create(allocator: Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, options: trace_collect.Options) Allocator.Error!*PathJob {
         const self = try allocator.create(PathJob);
-        self.* = .{ .allocator = allocator, .tracer = .init(device, queue), .collector = .init(allocator, device, queue, options) };
+        self.* = .{ .allocator = allocator, .tracer = .init(allocator, device, queue), .collector = .init(allocator, device, queue, options) };
         return self;
     }
 

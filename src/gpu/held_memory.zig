@@ -344,10 +344,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     try list.usedBy("poses and faces", bodies);
     // The effects time their own passes where no host does.
     var timing: u64 = 0;
-    for ([_]*const passes.FrameClock{ &renderer.frame_clock, &renderer.effect_draw.meter.clock }) |clock| if (clock.timers) |timers| {
-        timing += try list.bytesOf(timers.resolve);
-        for (timers.readbacks) |*readback| timing += try list.bytesOf(readback.buffer);
-    };
+    for ([_]*const passes.FrameClock{ &renderer.frame_clock, &renderer.effect_draw.meter.clock }) |clock| timing += try timedBy(list, clock);
     try list.usedBy("the timing of the passes", timing);
     try small(list, renderer);
 }
@@ -542,7 +539,14 @@ fn metByRays(list: *List, scene: *const trace_scene.TraceScene) Error!u64 {
 }
 
 fn tracedInto(list: *List, tracer: *const path_tracer.PathTracer) Error!u64 {
-    return list.bytesOf(.{ tracer.frame, tracer.shown, tracer.sums, tracer.seen });
+    return try list.bytesOf(.{ tracer.frame, tracer.shown, tracer.sums, tracer.seen }) + try timedBy(list, &tracer.clock);
+}
+
+fn timedBy(list: *List, clock: *const passes.FrameClock) Error!u64 {
+    const timers = clock.timers orelse return 0;
+    var bytes = try list.bytesOf(timers.resolve);
+    for (timers.readbacks) |*readback| bytes += try list.bytesOf(readback.buffer);
+    return bytes;
 }
 
 fn crowdParts(list: *List, renderer: *WorldRenderer) Error!void {

@@ -199,7 +199,7 @@ pub const Stage = struct {
         const dark = std.mem.zeroes(gpu_types.SceneUniforms);
         return .{
             .scene = scene,
-            .tracer = .init(device.device, device.queue),
+            .tracer = .init(allocator, device.device, device.queue),
             .box = box,
             .white = white,
             .view = wgpu.wgpuTextureCreateView(white, null).?,

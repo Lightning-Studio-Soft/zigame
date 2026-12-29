@@ -1082,7 +1082,7 @@ pub fn paintPaths(renderer: *WorldRenderer, arena: Allocator, view: path_job.Vie
             var collector: Collector = .init(renderer.allocator, renderer.device, renderer.queue, exactly);
             defer collector.deinit();
             try collectExactly(renderer, arena, view, &collector);
-            if (self.paths == null) self.paths = .init(renderer.device, renderer.queue);
+            if (self.paths == null) self.paths = .init(renderer.allocator, renderer.device, renderer.queue);
             return self.paths.?.paint(.{
                 .scene = &collector.scene,
                 .sky = skyOf(renderer),
