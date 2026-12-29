@@ -243,6 +243,14 @@ pub const Part = struct {
         }
         return &self.curves[idx];
     }
+
+    /// The same hair as it stands with only this much of its wetness and its dirt: `kept` is a share of each. `hair` was
+    /// asked for it before.
+    pub fn keeping(self: *const Part, idx: usize, animal: *const Animal, kept: Vec) Curve {
+        const vertex = self.mesh.vertices[idx];
+        const state = animal.maps.state(self.uv(idx)) * kept;
+        return curve(&animal.coat, self.matrix(idx), vec3(vertex.px, vertex.py, vertex.pz), vec3(vertex.nx, vertex.ny, vertex.nz), self.sampled[idx], Maps.weight(state), animal.seconds);
+    }
 };
 
 /// One animal's prepared surface. All geometry references are from the

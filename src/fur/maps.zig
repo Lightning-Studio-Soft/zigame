@@ -146,7 +146,11 @@ pub const Maps = struct {
 
     /// How much of its fluff the hair there has lost: `fur_heavy` in shaders/fur.wgsl.
     pub fn heavy(self: *const Maps, uv: Vec) f32 {
-        const there = self.state(uv);
+        return weight(self.state(uv));
+    }
+
+    /// The same of a `state`.
+    pub fn weight(there: Vec) f32 {
         return @max(math.smoothstep(0, 0.6, there[0]), 0.45 * there[1]);
     }
 

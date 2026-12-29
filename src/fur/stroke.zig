@@ -327,6 +327,27 @@ const Stroke = struct {
         return false;
     }
 
+    /// What the stencil has for a hair that is bent like this. Null where it ends beside the picture, on nothing of it, outside
+    /// the depth, or where none of it shows.
+    fn inkOn(self: *const Stroke, hair: blade.Hair) ?Vec {
+        const opt = &self.options;
+        const tip = hair.root + hair.tip;
+        const offset = self.view.project(tip);
+        if (@abs(offset[0]) > opt.radius or @abs(offset[1]) > opt.radius) return null;
+        const depth = dot(tip - self.hit.point, self.view.direction);
+        if (depth < opt.depth_near or depth > opt.depth_far) return null;
+        const im = opt.stencil.?;
+        const u = 0.5 + offset[0] / (2 * opt.radius);
+        const v = 0.5 - offset[1] / (2 * opt.radius);
+        if (!(u >= 0 and u < 1 and v >= 0 and v < 1)) return null;
+        const ink_x = maps.bound(u * float(im.width), im.width - 1) orelse return null;
+        const ink_y = maps.bound(v * float(im.height), im.height - 1) orelse return null;
+        const index = (ink_y * im.width + ink_x) * 4;
+        const ink = maps.unpack(im.rgba[index..][0..4].*);
+        if (ink[3] == 0) return null;
+        return if (self.hidden(offset) and !self.visibleBend(hair)) null else ink;
+    }
+
     fn occluded(self: *Stroke, point: Vec) bool {
         const limit = point - math.vec3(0, 0, 1.6 / self.depth.factor);
         if (self.last_blocker) |blocker| if (blocker.covers(limit)) return true;
@@ -374,6 +395,11 @@ const Stroke = struct {
         const cb = part.hair(ib, animal);
         const cc = part.hair(ic, animal);
         if (dot(ca.normal + cb.normal + cc.normal, self.hit.normal) < 0) return;
+        // Water and dirt move the end of a hair that they were laid on through a stencil. So the same stencil takes them off
+        // where it ends now, and where it ended before.
+        const lifts = kind == .stamp and opt.strength < 0;
+        const kept = if (opt.tool == .wet) math.vec2(0, 1) else math.vec2(1, 0);
+        const bare: [3]surface.Curve = if (lifts) .{ part.keeping(ia, animal, kept), part.keeping(ib, animal, kept), part.keeping(ic, animal, kept) } else undefined;
         if (kind == .blade or kind.atTips()) {
             const width = opt.radius;
             const center = self.cutter.center;
@@ -392,6 +418,11 @@ const Stroke = struct {
                     high = @max(high, root, control, end);
                 }
             }
+            if (lifts) for ([_]Vec{ first, second, third }, bare) |root, hair| {
+                const projected = self.view.project(root + scale(hair.tip, hair.reach));
+                low = @min(low, projected);
+                high = @max(high, projected);
+            };
             if (kind.atTips()) {
                 const slack = width + 0.008;
                 if (low[0] > slack or low[1] > slack or high[0] < -slack or high[1] < -slack) return;
@@ -473,19 +504,20 @@ const Stroke = struct {
                 if ((kind == .guard or kind == .blade) and float(shape[3]) <= guarded) continue;
                 const root = blend(first, second, third, weights);
                 const endpoint = blend(ca.tip, cb.tip, cc.tip, weights);
-                const tip = root + scale(endpoint, float(shape[3]) * factor);
+                const length = float(shape[3]) * factor;
+                const tip = root + scale(endpoint, length);
                 const offset = switch (kind) {
                     .stamp => self.view.project(tip),
                     .tips => surface.tangent(tip - self.hit.point, self.view.direction),
                     else => root - self.hit.root,
                 };
-                if (kind == .stamp and (@abs(offset[0]) > opt.radius or @abs(offset[1]) > opt.radius)) continue;
+                if (kind == .stamp and !lifts and (@abs(offset[0]) > opt.radius or @abs(offset[1]) > opt.radius)) continue;
                 const reach = dot(offset, offset) / (opt.radius * opt.radius);
                 if (!std.math.isFinite(reach)) continue;
                 if (kind == .guard and dot(offset, offset) > (opt.radius + opt.fade) * (opt.radius + opt.fade)) continue;
                 if ((kind == .roots or kind == .tips) and reach >= 1) continue;
-                if (limit_depth) {
-                    const sample = if (kind.atTips()) tip else root;
+                if (limit_depth and kind != .stamp) {
+                    const sample = if (kind == .tips) tip else root;
                     const depth = dot(sample - self.hit.point, self.view.direction);
                     if (depth < opt.depth_near or depth > opt.depth_far) continue;
                 }
@@ -548,25 +580,17 @@ const Stroke = struct {
                 } else {
                     var dye = opt.color;
                     const strength = if (kind == .stamp) stamp: {
-                        const im = opt.stencil.?;
-                        const u = 0.5 + offset[0] / (2 * opt.radius);
-                        const v = 0.5 - offset[1] / (2 * opt.radius);
-                        if (!(u >= 0 and u < 1 and v >= 0 and v < 1)) continue;
-                        const ink_x = maps.bound(u * float(im.width), im.width - 1) orelse continue;
-                        const ink_y = maps.bound(v * float(im.height), im.height - 1) orelse continue;
-                        const index = (ink_y * im.width + ink_x) * 4;
-                        const ink = maps.unpack(im.rgba[index..][0..4].*);
-                        if (ink[3] == 0) continue;
-                        if (self.hidden(offset)) {
-                            const length = float(shape[3]) * factor;
-                            if (!self.visibleBend(.{
-                                .root = root,
-                                .half = scale(blend(ca.half, cb.half, cc.half, weights), length),
-                                .tip = scale(endpoint, length),
-                            })) continue;
-                        }
-                        dye *= ink;
-                        break :stamp opt.strength * ink[3];
+                        var ink = self.inkOn(.{ .root = root, .half = scale(blend(ca.half, cb.half, cc.half, weights), length), .tip = scale(endpoint, length) });
+                        if (lifts) if (self.inkOn(.{
+                            .root = root,
+                            .half = scale(blend(bare[0].half, bare[1].half, bare[2].half, weights), length),
+                            .tip = scale(blend(bare[0].tip, bare[1].tip, bare[2].tip, weights), length),
+                        })) |other| if (ink == null or other[3] > ink.?[3]) {
+                            ink = other;
+                        };
+                        if (ink == null) continue;
+                        dye *= ink.?;
+                        break :stamp opt.strength * ink.?[3];
                     } else opt.strength * (1 - math.smoothstep(0.32, 1, reach));
                     if (strength == 0) continue;
                     switch (opt.tool) {
@@ -675,6 +699,13 @@ pub fn apply(world: *World, entity: u32, animal: *Animal, hit: Hit, options: Opt
         @memset(animal.maps.stamp, 0);
         animal.maps.stroke = 1;
     }
+    // Water and dirt press the hair down as they are laid on. Each hair is measured as it stood before the stroke, not after
+    // the triangle beside it had its share.
+    if (kind == .stamp) for (animal.parts) |*part| {
+        if (part.coated) for (part.candidates[0..part.candidate_count]) |tri| for (part.ids(tri)) |id| {
+            _ = part.hair(id, animal);
+        };
+    };
     for (animal.parts) |*part| {
         if (!part.coated) continue;
         switch (kind) {

@@ -874,6 +874,68 @@ test "Fur wetness and dirt follow bent tips and scale both signs of strength by 
     }
 }
 
+/// An arrow, half as strong in its shaft. Clear around it.
+fn arrowInk() [4 * 16 * 16]u8 {
+    var ink: [4 * 16 * 16]u8 = @splat(255);
+    for (0..16) |y| for (0..16) |x| {
+        const aside = @abs(@as(i32, @intCast(x * 2)) - 15);
+        ink[(y * 16 + x) * 4 + 3] = if (y < 8) (if (aside <= y * 2) 255 else 0) else if (aside <= 5) 128 else 0;
+    };
+    return ink;
+}
+
+test "Fur stencil takes off again all the water and dirt that it laid on" {
+    var ink = arrowInk();
+    for ([_]stroke.Tool{ .wet, .dirt }, [_]stroke.Tool{ .dirt, .wet }) |tool, other| {
+        for ([_]c.Fur{ .{ .length = 0.05, .gravity = 0.8 }, .{ .length = 0.03, .gravity = 0 } }) |coat| {
+            for ([_]bool{ false, true }) |combed| {
+                var ball = try Ball.init();
+                defer ball.deinit();
+                try ball.world.setComponent(ball.id, c.Fur, coat);
+                const live = try ball.animal();
+                const first = try ball.point();
+                if (combed) _ = try ball.apply(first, .{ .tool = .brush, .direction = vec(1, 0.3, 0), .radius = 0.4 });
+                // What lies there already stays.
+                _ = try ball.apply(first, .{ .tool = other, .radius = 0.3, .strength = 0.4 });
+                const hit = try ball.point();
+                const found = try alloc.dupe([4]u8, live.maps.pixels[2]);
+                defer alloc.free(found);
+                var opt = stroke.Options{ .tool = tool, .radius = 0.13, .turn = 0.6, .stencil = .{ .width = 16, .height = 16, .rgba = &ink } };
+                try expect((try ball.apply(hit, opt)).changed > 100);
+                opt.strength = -1;
+                _ = try ball.apply(hit, opt);
+                var left: usize = 0;
+                for (found, live.maps.pixels[2]) |then, now| left += @intFromBool(!std.meta.eql(then, now));
+                errdefer std.debug.print("\n{s}, {d} m, combed {}: {d} texels are left\n", .{ @tagName(tool), coat.length, combed, left });
+                try equal(0, left);
+            }
+        }
+    }
+}
+
+test "Fur stencil dries no more than what it reaches on a wet coat and on a dry one" {
+    var ink = arrowInk();
+    var balls: [3]Ball = undefined;
+    for (&balls) |*ball| ball.* = try Ball.init();
+    defer for (&balls) |*ball| ball.deinit();
+    for (&balls) |*ball| try ball.world.setComponent(ball.id, c.Fur, .{ .length = 0.05, .gravity = 0.8 });
+    const hit = try balls[0].point();
+    const dry = try balls[0].animal();
+    const wet = try balls[1].animal();
+    const dried = try balls[2].animal();
+    for (balls[1..]) |*ball| _ = try ball.apply(hit, .{ .tool = .wet, .radius = 0.4 });
+    const soaked = try alloc.dupe([4]u8, dried.maps.pixels[2]);
+    defer alloc.free(soaked);
+    var opt = stroke.Options{ .tool = .dirt, .radius = 0.13, .turn = 0.6, .stencil = .{ .width = 16, .height = 16, .rgba = &ink } };
+    for (balls[0..2]) |*ball| try expect((try ball.apply(hit, opt)).changed > 100);
+    opt.tool = .wet;
+    opt.strength = -1;
+    try expect((try balls[2].apply(hit, opt)).changed > 100);
+    for (soaked, dried.maps.pixels[2], dry.maps.pixels[2], wet.maps.pixels[2]) |then, now, on_dry, on_wet| {
+        try equal(then[0] > 0 and (on_dry[1] > 0 or on_wet[1] > 0), then[0] != now[0]);
+    }
+}
+
 fn runStampScript(script: []const u8) !void {
     const support = @import("../scripting/test_support.zig");
     var library = Library.init(alloc);
