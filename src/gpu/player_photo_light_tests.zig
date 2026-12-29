@@ -9,6 +9,7 @@ const standalone = @import("../runtime/standalone.zig");
 const surface_format = @import("surface_format.zig");
 const world_renderer = @import("world_renderer.zig");
 const Scene = @import("measured_scene_fixture.zig").Scene;
+const Wanted = @import("../components/environment.zig").BouncedLight;
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -133,6 +134,35 @@ test "player photo: light that bounces is the window's in it, as far as that has
     try rooms.scene.session.ops().setComponent(.{ .entity = rooms.scene.session.findEntityByName("Camera").?, .component = "Transform", .fields_json = "{\"position\":[300,1.6,3.2]}" });
     _ = try photo(&rooms.scene, 64, 64);
     try testing.expect(light.still != null and light.film == null);
+}
+
+test "player photo: where the picture quality makes less light than the scene asks for, it has the window's" {
+    var rooms: Rooms = undefined;
+    try rooms.start();
+    defer rooms.deinit();
+    const session = rooms.scene.session;
+    const light = &rooms.graphics.renderer.bounced;
+    allocator.free(try rooms.show(20));
+    for ([_]Wanted{ .low, .high }) |asked| {
+        if (asked == .high) {
+            try session.ops().setRenderingSettings("{\"resolution\":{\"quality\":\"low\"}}");
+            try session.ops().setComponent(.{ .entity = try rooms.scene.weather(), .component = "Environment", .fields_json = "{\"bounced_light\":\"high\"}" });
+            allocator.free(try rooms.show(2));
+        }
+        try testing.expectEqual(.low, light.live.?.quality);
+        const window = try rooms.show(1);
+        defer allocator.free(window);
+        const rounds = light.live.?.probes.updates;
+        const taken = brightness(try photo(&rooms.scene, Rooms.width, Rooms.height));
+        // The game stands still while a photo is drawn: it makes no light of its own.
+        try testing.expect(light.still == null and light.film == null);
+        try testing.expectApproxEqRel(brightness(window), taken, 0.1);
+        // And the window's stays what it was.
+        try testing.expectEqual(rounds, light.live.?.probes.updates);
+        allocator.free(try rooms.show(1));
+        try testing.expectEqual(light.live, light.used);
+        try testing.expectEqual(.low, light.used.?.quality);
+    }
 }
 
 test "player photo: where light bounces the window goes on as if there had been none" {

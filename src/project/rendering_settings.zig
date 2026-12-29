@@ -5,6 +5,7 @@ const std = @import("std");
 
 pub const Error = error{InvalidRenderingSettings};
 pub const Tonemap = enum { aces, reinhard, none };
+const BouncedLight = @import("../components/environment.zig").BouncedLight;
 
 /// Shader-facing defaults use the same bounds as camera post processing.
 pub const PostProcess = struct {
@@ -149,6 +150,17 @@ pub const Resolution = struct {
         /// Auto coats have a twelve-layer ceiling here. Explicit coats stay put.
         pub fn economical(self: Quality) bool {
             return self == .low or self == .minimum;
+        }
+
+        /// What is made here of the light a scene lets bounce. Never `off`: that
+        /// lets the sky into a closed room, and turns the night in it into day.
+        pub fn bounces(self: Quality, asked: BouncedLight) BouncedLight {
+            const most: BouncedLight = switch (self) {
+                .project, .auto, .standard => return asked,
+                .balanced => .medium,
+                .low, .minimum => .low,
+            };
+            return if (@backingInt(asked) > @backingInt(most)) most else asked;
         }
     };
 

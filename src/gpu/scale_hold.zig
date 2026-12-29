@@ -151,6 +151,20 @@ pub const ScaleHold = struct {
         self.change(next);
     }
 
+    /// What a frame takes is another matter from here on: only those drawn from now on count.
+    pub fn again(self: *ScaleHold) void {
+        self.number +%= 1;
+        self.heard = 0;
+        self.rest();
+    }
+
+    /// Whether this scale will do: the last three frames were in time, it has held for a
+    /// second although they were a little over, or none is smaller.
+    pub fn fits(self: *const ScaleHold) bool {
+        const takes = self.usual() orelse return false;
+        return takes <= self.budget() or self.inSeconds(self.heard) >= calm or self.scale <= self.asked.least;
+    }
+
     /// Listen afresh from here on, at the same scale.
     fn rest(self: *ScaleHold) void {
         self.behind = 0;

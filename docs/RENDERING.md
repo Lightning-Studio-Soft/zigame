@@ -5359,9 +5359,11 @@ every time, and so is its light (`Session.film`). A window goes on afterwards wi
 
 A photo that a game takes of itself (`zigame.photo.take`) has the light its window shows, as far as that has
 come, and waits for none. It is drawn up to 32 times, but the probes learn nothing from any of them, and the
-window goes on as if there had been none (`bounced_light.Photo`). Where that light is of another place, in
-the step after a leap or a change of level, or where there is no window, the photo has a still's light. Its
-first drawing makes that, and the others keep it.
+window goes on as if there had been none (`bounced_light.Photo`). Where a lower picture quality makes less
+light than the scene asks for, the photo has the lesser light as well: the game stands still while a photo is
+drawn. For all of the light take the picture with `zigame capture`, which waits for everything. Where the
+window's light is of another place, in the step after a leap or a change of level, or where there is no
+window, the photo has a still's light. Its first drawing makes that, and the others keep it.
 
 So have the pictures that are drawn to be measured (`zigame perf`, `bench`; docs/TESTING.md → "Why is it
 slow?"), which learn as a window's do. A lamp the report puts out to find out what it costs stays lit in
@@ -6970,8 +6972,8 @@ Set **When Auto may adjust** to a variable that is on there and off during play.
 | Level | What the window draws |
 | --- | --- |
 | Standard | The scene's lights and effects. An automatic coat uses medium detail, up to 24 layers. |
-| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. |
-| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. |
+| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. Light that bounces is `medium` at most. |
+| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. Light that bounces is `low`. |
 | Minimum | Low with the sun's map capped at 1024, the cheapest shadow filter and no SSAO, FXAA or bloom. The camera's TAA runs at scene size when enabled. For a smaller HDR scene the final colour pass enlarges it. The interface stays at screen size. |
 
 The window starts at Standard. At each level `gpu/quality_hold.zig` takes the median of nine GPU
@@ -6982,6 +6984,17 @@ more than twice the budget. If just five of the nine frames exceed the limit, Au
 times and uses the median of all eleven. Three initial frames over six times the budget take a very
 slow device straight to Minimum. There it starts at the smallest allowed size and aims for at most
 30 frames a second.
+
+No level turns `bounced_light` off where a scene has it: the sky would then light a closed room. While
+the light for another level is made beside the frames, they keep the one they have and aren't counted.
+Auto goes by the time a frame takes, not by memory: at 3840 × 2160 the light takes about 720 MB on the
+graphics card at `high`, 270 MB at `medium` and 230 MB at `low` ("Bounced light").
+
+The light can take longer than the title: a game's first one, or the one for the level Auto tries
+next. Until there is any, Auto may step down from a level that is too slow without it, and the scale
+follows the frames, but no level is final. If the gate closes meanwhile, Auto goes on behind it once
+the light is there, through scene loads too, until a level is chosen and a frame is in time. From then
+on it holds both.
 
 Give Auto time to measure a representative view before turning off `menu`. While it is off or
 missing, every scene you load keeps the chosen level and scale, also when the scene's file has `menu`

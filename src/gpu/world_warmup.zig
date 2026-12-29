@@ -63,7 +63,7 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     builder.begin(self.allocator, true);
     // A window goes without light that bounces while that is made.
     const environment = components.environment_mod.active(world);
-    const asked: components.EnvironmentBouncedLight = if (environment) |component| component.bounced_light else .off;
+    const asked: components.EnvironmentBouncedLight = if (environment) |component| self.frame_rate.levelOf(settings).bounces(component.bounced_light) else .off;
     _ = light_behind.ready(self, asked, wait and !seen);
     const bounced = light_behind.shownOf(self, asked);
     // Which of them it asks for: a scene with a `Weather` has its own, and one with
