@@ -478,6 +478,10 @@ fn probe_is_slim(one: vec2<f32>, other: vec2<f32>) -> f32 {
     return (1.0 - one.x) * (1.0 - other.x + other.y) + (1.0 - other.x) * one.y;
 }
 
+// So many metres from the eye the rays for far places begin to end (`PROBE_FAR_ENDS` in light_far_view.wgsl). In a tunnel longer than
+// that the light on the way has the last word again, or its end would have the sky's.
+const PROBE_RAYS_END: f32 = 250.0;
+
 // The light the probes have for a surface at `position`; without `shiny`,
 // nothing around `mirror`. `face` is the normal of the surface itself, which says
 // where it has room: by a normal map's, light would end in jags along the grain.
@@ -523,9 +527,14 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
         // of a corridor, where the probes four metres apart all stand outside. Nothing is in that way, or nobody would see it.
         let on_way = turn > env.probe_size.w;
         let level = select(turn - select(0.0, 1.0, beyond), 2.0 * env.probe_size.w - 1.0 - turn, on_way);
-        let there = select(probe_within(level, position), 1.0, beyond || on_way) * total.share;
+        // On the way to who looks it is asked for what the last level would have had to find, and not for what that one leaves where it ends:
+        // out of a tunnel the way to a street lies in the dark. That is for rays (`takes` in light_picture.wgsl), as far as those go, but for a
+        // texel's second surface (the one that isn't `shiny`), which seldom has any.
+        let within = probe_within(select(level, env.probe_size.w - 1.0, on_way), position);
+        let leaves = (1.0 - within) * select(0.0, saturate((PROBE_RAYS_END - length(back)) / 10.0), shiny);
+        let there = select(select(within, 1.0, beyond) * total.share, total.share - leaves, on_way);
         // What the last level holds it was asked for already.
-        if (there <= 0.0 || (PROBE_PICTURE && beyond && probe_within(level, position) >= 1.0)) {
+        if (there <= select(0.0, 0.004, on_way) || (PROBE_PICTURE && beyond && within >= 1.0)) {
             continue;
         }
         if (PROBE_PLAIN && (beyond || on_way)) {
