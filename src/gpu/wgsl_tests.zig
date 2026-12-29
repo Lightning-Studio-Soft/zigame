@@ -125,3 +125,60 @@ test "wgsl: each name of the engine's own part is found once" {
         try testing.expectEqual(@as(usize, 0), functions);
     }
 }
+
+/// All there is of the light that bounces and of paths, but for what a lit surface asks of it.
+const light_files = [_][]const u8{
+    @embedFile("../shaders/contact_view.wgsl"),
+    @embedFile("../shaders/light_contact.wgsl"),
+    @embedFile("../shaders/light_depth.wgsl"),
+    @embedFile("../shaders/light_faces.wgsl"),
+    @embedFile("../shaders/light_far.wgsl"),
+    @embedFile("../shaders/light_far_view.wgsl"),
+    @embedFile("../shaders/light_picture.wgsl"),
+    @embedFile("../shaders/light_probe_show.wgsl"),
+    @embedFile("../shaders/light_probe_update.wgsl"),
+    @embedFile("../shaders/light_probes.wgsl"),
+    @embedFile("../shaders/path_tracer.wgsl"),
+    @embedFile("../shaders/trace_scene.wgsl"),
+};
+
+/// How many functions of `text` hand back a structure of ours, if their name begins with `begins`: each may do so in one place.
+fn oneWayOut(text: []const u8, begins: []const u8) !usize {
+    var tokens: wgsl.Tokens = .{ .text = text };
+    var count: usize = 0;
+    while (true) {
+        const token = tokens.next();
+        if (token.kind == .end) return count;
+        if (!token.is("fn")) continue;
+        const name = tokens.next().text;
+        try testing.expect(tokens.next().is("("));
+        _ = tokens.skipPast("(", ")");
+        // The first word of what it hands back: a structure's has a capital.
+        var structure = false;
+        while (true) {
+            const head = tokens.next();
+            if (head.kind == .end) return error.FunctionWithoutABody;
+            if (head.is("{")) break;
+            if (head.kind == .word and std.ascii.isUpper(head.text[0])) structure = true;
+        }
+        var body: wgsl.Tokens = .{ .text = tokens.skipPast("{", "}") };
+        var ways: usize = 0;
+        while (true) {
+            const word = body.next();
+            if (word.kind == .end) break;
+            if (word.is("return")) ways += 1;
+        }
+        if (!structure or !std.mem.startsWith(u8, name, begins)) continue;
+        count += 1;
+        errdefer std.debug.print("{s} hands back a structure in {d} places\n", .{ name, ways });
+        try testing.expectEqual(1, ways);
+    }
+}
+
+test "what the light's functions find they hand back in one place" {
+    // With two, Direct3D 12's old compiler can give what nobody has set (docs/RENDERING.md -> "Traps").
+    var count: usize = 0;
+    for (light_files) |text| count += try oneWayOut(text, "");
+    count += try oneWayOut(@embedFile("../shaders/pbr.wgsl"), "probe_");
+    try testing.expect(count >= 25);
+}

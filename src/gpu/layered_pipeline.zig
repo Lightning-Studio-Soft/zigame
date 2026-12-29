@@ -10,6 +10,7 @@
 //! made the first time a frame draws such a material.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_builder = @import("pipeline_builder.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const submit = @import("submit.zig");
@@ -125,12 +126,36 @@ pub const LayerTextures = struct {
     }
 };
 
+/// All that one of these pipelines is made from (`gpu/pipeline_builder.zig`).
+pub const Recipe = struct {
+    base: forward.PipelineBase,
+    layout: wgpu.WGPUBindGroupLayout,
+    /// Null has the shader compiled for this pipeline alone.
+    module: wgpu.WGPUShaderModule,
+    variant: forward.LitVariant,
+    layers: LayerSet,
+
+    pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
+        const own = if (self.module == null) createModule(self.base, self.variant) else null;
+        defer if (own) |module| pipeline_share.releaseShaderModule(module);
+        return self.base.createLayered(own orelse self.module, self.variant, .{
+            .layout = self.layout,
+            .fragment_entry = if (self.variant.hdr) "fs_layers_hdr" else "fs_layers",
+            .constants = &layerConstants(self.layers),
+        });
+    }
+};
+
+fn createModule(base: forward.PipelineBase, variant: forward.LitVariant) wgpu.WGPUShaderModule {
+    return forward.createLitShader(base.device, "layered_shader", module_src[@intFromBool(variant.skinned)], base.suns(variant));
+}
+
 /// What a frame with layered surfaces needs besides the scene's own.
 pub const LayeredPipelines = struct {
     /// What the first such frame makes.
     made: ?Made = null,
     keys: [max_pipelines]Key = undefined,
-    pipelines: [max_pipelines]wgpu.WGPURenderPipeline = undefined,
+    pipelines: [max_pipelines]pipeline_builder.Slot = undefined,
     /// How many pipelines there are.
     built: u32 = 0,
     /// With no more than this many, those of another weather stay (`forgetWeather`).
@@ -154,7 +179,7 @@ pub const LayeredPipelines = struct {
 
     const Made = struct {
         layout: wgpu.WGPUBindGroupLayout,
-        modules: [2]wgpu.WGPUShaderModule = .{ null, null },
+        modules: forward.LitModules = .{},
         /// One white pixel each, for a material with no maps.
         blank: LayerTextures,
         /// What glass shows before the first picture behind it was taken.
@@ -173,14 +198,14 @@ pub const LayeredPipelines = struct {
     };
 
     pub fn deinit(self: *LayeredPipelines) void {
-        for (self.pipelines[0..self.built]) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        for (self.pipelines[0..self.built]) |*slot| slot.release();
         if (self.made) |*made| {
             if (made.behind) |*behind| behind.deinit();
             if (made.screen) |*screen| screen.deinit();
             if (made.behind_stage) |*stage| stage.deinit();
             made.blank.deinit();
             made.blank_behind.deinit();
-            for (made.modules) |module| if (module) |there| pipeline_share.releaseShaderModule(there);
+            made.modules.deinit();
             wgpu.wgpuSamplerRelease(made.sampler);
             wgpu.wgpuBufferRelease(made.params);
             pipeline_share.releaseBindGroupLayout(made.layout);
@@ -227,7 +252,7 @@ pub const LayeredPipelines = struct {
     pub fn pipelineFor(self: *const LayeredPipelines, owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
         if (draw.layers.eql(.empty)) return null;
         const key = keyOf(owner, draw, hdr);
-        return self.find(key) orelse self.find(key.underOtherSun());
+        return self.ready(key) orelse self.ready(key.underOtherSun());
     }
 
     /// Group 3 of `draw`; `prepare` made it.
@@ -281,9 +306,15 @@ pub const LayeredPipelines = struct {
         return .{ .variant = variant, .layers = draw.layers };
     }
 
-    fn find(self: *const LayeredPipelines, key: Key) ?wgpu.WGPURenderPipeline {
-        for (self.keys[0..self.built], self.pipelines[0..self.built]) |known, pipeline| if (known.eql(key)) return pipeline;
+    fn find(self: *const LayeredPipelines, key: Key) ?usize {
+        for (self.keys[0..self.built], 0..) |known, place| if (known.eql(key)) return place;
         return null;
+    }
+
+    /// The pipeline of `key`, if that is there.
+    fn ready(self: *const LayeredPipelines, key: Key) ?wgpu.WGPURenderPipeline {
+        const place = self.find(key) orelse return null;
+        return if (self.pipelines[place].pipeline) |made| made else null;
     }
 
     /// A scene has one weathering: what solid surfaces were drawn with under
@@ -299,9 +330,11 @@ pub const LayeredPipelines = struct {
         var kept: u32 = 0;
         for (0..self.built) |index| {
             const key = self.keys[index];
-            const spare = if (soft_sun) |own| key.variant.soft_sun != own and self.find(key.underOtherSun()) != null else false;
-            if (spare or (!key.variant.translucent and key.variant.weather != now)) {
-                pipeline_share.releaseRenderPipeline(self.pipelines[index]);
+            const slot = &self.pipelines[index];
+            const spare = if (soft_sun) |own| key.variant.soft_sun != own and self.ready(key.underOtherSun()) != null else false;
+            // One that is being made stays: `release` ends no order.
+            if (slot.order == null and (spare or (!key.variant.translucent and key.variant.weather != now))) {
+                slot.release();
                 continue;
             }
             self.keys[kept] = key;
@@ -311,22 +344,25 @@ pub const LayeredPipelines = struct {
         self.built = kept;
     }
 
-    fn ensurePipeline(self: *LayeredPipelines, owner: *const ForwardPipeline, key: Key) void {
-        if (self.find(key) != null) return;
-        if (owner.makesDo() and self.find(key.underOtherSun()) != null) return;
-        // More kinds of surface than half the table has: they come before another weather's.
-        if (self.built == max_pipelines) self.giveBack(owner.weathered, owner.soft_sun);
-        if (self.built == max_pipelines) return;
+    fn ensurePipeline(self: *LayeredPipelines, owner: *ForwardPipeline, key: Key) void {
+        if (self.ready(key) != null) return;
+        const stands = owner.makesDo() and self.ready(key.underOtherSun()) != null;
+        if (stands and !owner.misses(key.variant.soft_sun)) return;
+        if (self.find(key) == null) {
+            // More kinds of surface than half the table has: they come before another weather's.
+            if (self.built == max_pipelines) self.giveBack(owner.weathered, owner.soft_sun);
+            if (self.built == max_pipelines) return;
+            self.keys[self.built] = key;
+            self.pipelines[self.built] = .{};
+            self.built += 1;
+        }
         const made = &self.made.?;
-        const skinned = @intFromBool(key.variant.skinned);
-        if (made.modules[skinned] == null) made.modules[skinned] = forward.createShaderModule(owner.device, "layered_shader", module_src[skinned]);
-        self.keys[self.built] = key;
-        self.pipelines[self.built] = owner.createLayeredPipeline(made.modules[skinned].?, key.variant, .{
-            .layout = made.layout,
-            .fragment_entry = if (key.variant.hdr) "fs_layers_hdr" else "fs_layers",
-            .constants = &layerConstants(key.layers),
-        });
-        self.built += 1;
+        const base = owner.base();
+        const module = made.modules.place(base.suns(key.variant), key.variant.skinned);
+        // A thread compiles its own.
+        if (module.* == null and !stands) module.* = createModule(base, key.variant);
+        const other = if (self.find(key.underOtherSun())) |place| &self.pipelines[place] else null;
+        _ = owner.eitherOf(&self.pipelines[self.find(key).?], other, true, .{ .layered = .{ .base = base, .layout = made.layout, .module = module.*, .variant = key.variant, .layers = key.layers } });
     }
 
     fn ensureMade(self: *LayeredPipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) *Made {

@@ -418,10 +418,11 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     defer gpu.deinit();
     timeline.mark(.gpu, std.Io.Timestamp.now(options.io, .awake).nanoseconds);
     // The 3D models on a screen have a renderer of their own (`gpu/model_views.zig`): with
-    // the pipelines shared, none is compiled again on the frame the first is shown.
+    // the pipelines shared, none is compiled again on the frame the first is shown. And light
+    // that bounces comes in behind the frames through what is kept there (`gpu/light_behind.zig`).
     const has_models = screen_files.doesAnySay(options.allocator, &session.project, "\"ModelView\"");
-    if (has_models) pipeline_share.enable(gpu.device, gpu.instance) catch {};
-    defer if (has_models) pipeline_share.disable(gpu.device);
+    pipeline_share.enable(gpu.device, gpu.instance) catch {};
+    defer pipeline_share.disable(gpu.device);
     // A frame may wait for seconds there, and not for the window or for the match.
     // So may what is made before the first.
     if (adapter_class.current().compilesSlowly()) Halted.follow(session);
@@ -434,7 +435,9 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         session.photos.camera = null;
         session.photos.desktop = null;
     }
-    defer if (endsLater(session, &graphics.renderer.pipeline.builder)) window.hide();
+    defer if (endsLater(session, &graphics.renderer)) window.hide();
+    // A recording is shown as a still picture has it, however long that takes.
+    if (options.watch != null) graphics.renderer.bounced.behind.patience = null;
     if (has_models) lit_ahead.expectModels(&graphics.renderer.pipeline);
     graphics.renderer.setAssetLoading(window_asset_loading);
     graphics.renderer.setAssetUse(if (options.native == .build) .live else .packaged);
@@ -971,8 +974,9 @@ pub const Halted = struct {
 /// frames, each for seconds on a card whose driver is slow. Not in front of a
 /// player, who has closed the game: its sound ends here and it leaves its match,
 /// its window is the caller's to hide.
-pub fn endsLater(session: *Session, builder: *const pipeline_builder.Builder) bool {
-    if (builder.inHand() == 0 and !builder.busy()) return false;
+pub fn endsLater(session: *Session, renderer: *const world_renderer.WorldRenderer) bool {
+    const builder = &renderer.pipeline.builder;
+    if (builder.inHand() == 0 and !builder.busy() and !renderer.bounced.behind.isAtWork()) return false;
     audio_ops.stopAudio(session);
     session.netLeave();
     return true;

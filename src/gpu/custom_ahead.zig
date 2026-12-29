@@ -10,6 +10,7 @@
 //! (`WorldRenderer.customFor`).
 const std = @import("std");
 const wgpu = @import("wgpu");
+const custom_module = @import("custom_module.zig");
 const forward = @import("forward_pipeline.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const world_materials = @import("world_materials.zig");
@@ -26,11 +27,12 @@ pub const Ask = struct {
 pub const Making = struct {
     owner: *const forward.ForwardPipeline,
     entry: *world_materials.CustomEntry,
-    skinned: bool,
+    shape: forward.CustomShape,
     /// `[hdr]`.
     kinds: [2]bool,
     module: wgpu.WGPUShaderModule,
     answer: *forward.ShaderAnswer,
+    soft: @FieldType(forward.CustomPipelines, "soft"),
     made: [2]wgpu.WGPURenderPipeline = @splat(null),
 
     /// Whether threads have a scope each for what goes wrong, or share one, what
@@ -38,7 +40,7 @@ pub const Making = struct {
     pub fn make(self: *Making) void {
         forward.ShaderAnswer.push(self.owner.device);
         for (&self.made, self.kinds, [_]bool{ false, true }) |*made, wanted, hdr| {
-            if (wanted) made.* = self.owner.createCustomKind(self.module, self.skinned, hdr);
+            if (wanted) made.* = self.owner.createCustomKind(self.module, self.shape, hdr);
         }
         self.answer.pop(self.owner.device, null);
     }
@@ -46,6 +48,34 @@ pub const Making = struct {
     fn drop(self: *Making) void {
         for (self.made) |made| if (made != null) pipeline_share.releaseRenderPipeline(made);
         pipeline_share.releaseShaderModule(self.module);
+        if (self.soft) |soft| soft.allocator.free(soft.source);
+    }
+};
+
+/// One of them again, for a sun that has turned soft (`gpu/pipeline_builder.zig`).
+/// The compiler has taken the file once already.
+pub const Recipe = struct {
+    base: forward.PipelineBase,
+    /// The game's file, of `pipeline_share.allocator`.
+    source: []const u8,
+    shape: forward.CustomShape,
+    hdr: bool,
+    weather: forward.Weathering,
+
+    pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
+        const text = custom_module.compose(pipeline_share.allocator, self.source, self.shape.skinned, .both) catch return null;
+        defer pipeline_share.allocator.free(text);
+        const module = forward.createShaderModule(self.base.device, "custom_material", text);
+        defer pipeline_share.releaseShaderModule(module);
+        const made = self.base.createCustom(module, self.shape, self.hdr, self.weather, true);
+        if (!pipeline_share.isRefused(self.base.device, made)) return made;
+        // A frame with it in it would be dropped whole.
+        pipeline_share.releaseRenderPipeline(made);
+        return null;
+    }
+
+    pub fn deinit(self: *const Recipe) void {
+        pipeline_share.allocator.free(self.source);
     }
 };
 
@@ -56,19 +86,24 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
     next: for (asks) |ask| {
         const entry = world_materials.entryFor(renderer, ask.path) orelse continue;
         if (entry.failed or entry.variant(ask.skinned).* != null) continue;
-        for (makings.items) |other| if (other.entry == entry and other.skinned == ask.skinned) continue :next;
+        for (makings.items) |other| if (other.entry == entry and other.shape.skinned == ask.skinned) continue :next;
         const source = renderer.assets.readText(arena, entry.path, shader_check.max_bytes) orelse continue;
         if (shader_check.check(source) != null) continue;
-        const answer = forward.ShaderAnswer.create(renderer.allocator) catch continue;
+        const soft = renderer.pipeline.softSunOf(renderer.allocator, source) catch continue;
+        const answer = forward.ShaderAnswer.create(renderer.allocator) catch {
+            if (soft) |held| renderer.allocator.free(held.source);
+            continue;
+        };
         forward.ShaderAnswer.push(renderer.device);
         const module = renderer.pipeline.createCustomModule(arena, source, ask.skinned) catch null;
         answer.pop(renderer.device, null);
         if (module == null or !answer.isIn() or answer.problem() != null) {
             answer.release();
             if (module != null) pipeline_share.releaseShaderModule(module);
+            if (soft) |held| renderer.allocator.free(held.source);
             continue;
         }
-        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .skinned = ask.skinned, .kinds = kinds, .module = module, .answer = answer });
+        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .shape = renderer.pipeline.shapeOf(source, ask.skinned), .kinds = kinds, .module = module, .answer = answer, .soft = soft });
     }
     return makings.items;
 }
@@ -86,10 +121,11 @@ pub fn end(renderer: *WorldRenderer, makings: []Making) void {
             continue;
         }
         const is_whole = making.made[0] != null and making.made[1] != null;
-        making.entry.variant(making.skinned).* = .{
+        making.entry.variant(making.shape.skinned).* = .{
             .pipelines = .{
                 .kinds = making.made,
-                .skinned = making.skinned,
+                .shape = making.shape,
+                .soft = making.soft,
                 .rest = if (is_whole) null else .{ .module = making.module, .allocator = renderer.allocator, .instance = renderer.instance },
             },
             .asked = null,

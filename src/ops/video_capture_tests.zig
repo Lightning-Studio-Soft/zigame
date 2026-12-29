@@ -21,8 +21,16 @@ const Shade = struct {
     renders: u32 = 0,
     /// Fail from this render on.
     fail_at: u32 = std.math.maxInt(u32),
+    /// Which film each of the first renders was a picture of.
+    films: [16]u64 = @splat(0),
 
-    const vtable: ops_mod.Renderer.VTable = .{ .render = render };
+    const vtable: ops_mod.Renderer.VTable = .{ .render = render, .renderSession = renderSession };
+
+    fn renderSession(ctx: *anyopaque, into: std.mem.Allocator, session: *Session, choice: api.CameraChoice, width: u32, height: u32) anyerror![]u8 {
+        const self: *Shade = @ptrCast(@alignCast(ctx));
+        if (self.renders < self.films.len) self.films[self.renders] = session.film;
+        return render(ctx, into, &session.world, choice, width, height, session.elapsed);
+    }
 
     fn render(ctx: *anyopaque, into: std.mem.Allocator, _: *const World, _: api.CameraChoice, width: u32, height: u32, _: f32) anyerror![]u8 {
         const self: *Shade = @ptrCast(@alignCast(ctx));
@@ -179,6 +187,27 @@ test "a video that could not be finished is not there" {
     try std.testing.expectError(error.RenderFailed, fixture.session.ops().capture(allocator, .{ .out = "videos/run.avi", .replay = "replays/run.replay", .width = 32, .height = 18, .fps = 30 }));
     var buffer: [256]u8 = undefined;
     try std.testing.expectEqualStrings("", try fixture.names(&buffer));
+}
+
+test "the pictures of one recording are one film, and those of another run another" {
+    var fixture = try Fixture.init(12);
+    defer fixture.deinit();
+    const shade = fixture.shade;
+    var films: [2]u64 = undefined;
+    for (&films, [_][]const u8{ "videos/run.avi", "captures/run" }) |*film, out| {
+        shade.renders = 0;
+        const result = try fixture.session.ops().capture(allocator, .{ .out = out, .replay = "replays/run.replay", .width = 32, .height = 18, .fps = 30, .video = false });
+        defer Session.freeCaptureResult(allocator, result);
+        try expectEqual(@as(u32, 6), shade.renders);
+        film.* = shade.films[0];
+        for (shade.films[0..shade.renders]) |same| try expectEqual(film.*, same);
+    }
+    try expect(films[0] != 0 and films[1] != 0 and films[0] != films[1]);
+    // A picture of the session itself stands alone.
+    shade.renders = 0;
+    const still = try fixture.session.ops().capture(allocator, .{ .out = "captures/still.png", .width = 32, .height = 18 });
+    defer Session.freeCaptureResult(allocator, still);
+    try expectEqual(@as(u64, 0), shade.films[0]);
 }
 
 test "a run for its pictures starts from no progress and keeps none" {

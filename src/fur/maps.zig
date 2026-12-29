@@ -24,7 +24,7 @@ pub fn read(alloc: Allocator, root: []const u8, name: []const u8, rgb: bool) !pn
     return fur_map.decode(alloc, bytes, rgb);
 }
 
-// Disk I/O stays on the owner. Workers only decompress their own immutable
+// Disk I/O stays on the thread that asks. Workers only decompress their own immutable
 // inputs and never touch the world's allocator.
 const Decode = struct {
     bytes: []const u8 = &.{},

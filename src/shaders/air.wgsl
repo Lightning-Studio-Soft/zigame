@@ -10,9 +10,9 @@
 // from the camera into the atlas every scene shader reads (`environment.wgsl`,
 // `air_at`).
 //
-// Concatenated after `scene_uniforms.wgsl` and `environment.wgsl`: group 0 is
-// a compute twin of the scene's, without the atlas. `environment/air.zig` is
-// the CPU twin of the formulas.
+// Concatenated after `scene_uniforms.wgsl`, `environment.wgsl` and
+// `light_probes.wgsl`: group 0 is a compute twin of the scene's, without the
+// atlas. `environment/air.zig` is the CPU twin of the formulas.
 
 /// Where something moved of late, and the light it stands before (gpu/air_moves.zig).
 struct AirMove {
@@ -49,9 +49,9 @@ struct AirParams {
     // the frame before keeps behind them.
     others: vec4<f32>,
     // .x points of the sun's map a cell asks in place of its blocks (a test's; 0: none),
-    // .y blocks along that map (air_sheet.wgsl; 0: none). .z 0 where nobody knows how far the frame before saw
-    // (air_seen.wgsl), .w how many columns around each count there, and past the point the depth it had of
-    // what is too near for them.
+    // .y blocks along that map (air_sheet.wgsl; 0: none). Where this frame has drawn the depth of what hides the
+    // most (air_seen.wgsl), .z and .w say what that depth is at a view depth (`behind_all` in air_sun.wgsl). 0 and
+    // 0 elsewhere: every cell asks for all of itself.
     sun_map: vec4<f32>,
     // Of each layer of the sun's map: .xy from a place in it to the one in the sheet of its blocks. A
     // quarter of them may be of an older map (gpu/air_block_turns.zig): what to add then, across, down and
@@ -337,14 +337,25 @@ fn only_the_sun(uv: vec2<f32>, depth: f32) -> bool {
 }
 
 /// The light from all around at a point in the air. The one place the air asks
-/// for it: the sky's mean today, probes when there are any.
+/// for it: the sky's mean, and where light bounces what the probes know instead,
+/// so that a closed room has no fog that glows with the sky.
 fn light_around(point: vec3<f32>) -> vec3<f32> {
-    return max(env.sh[0].rgb * 0.282095, vec3<f32>(0.0)) * env.lighting.y * air.others.y;
+    let sky = max(env.sh[0].rgb * 0.282095, vec3<f32>(0.0)) * env.lighting.y;
+    if (!PROBE_LIT) {
+        return sky * air.others.y;
+    }
+    let found = probe_mean(point);
+    let light = found.rgb + sky * found.w;
+    if (probe_lacks() > 0.0) {
+        return probe_comes(light, sky) * air.others.y;
+    }
+    return light * air.others.y;
 }
 
-/// The light one unit of fog at `point` sends to the camera. `blur` is half
-/// the cell's size: a lamp inside a cell lights all of it, not one point.
-fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32> {
+/// The light one unit of fog at `point` sends to the camera, `around` of it from
+/// all around. `blur` is half the cell's size: a lamp inside a cell lights all of
+/// it, not one point.
+fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32, around: vec3<f32>) -> vec3<f32> {
     let forward = env.air_forward.w;
     // The cell's own ray, never the way from the camera to the point: far from the
     // middle of the world 32 bits put a near point on the camera itself, no way
@@ -353,7 +364,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
     if (scene.orthographic == 1u) {
         ray = env.air_forward.xyz;
     }
-    var sum = light_around(point);
+    var sum = around;
     let cluster = cluster_offsets[cluster_of(uv, depth)];
     for (var i = 0u; i < cluster.count; i = i + 1u) {
         let index = cluster_light_indices[cluster.offset + i];
@@ -474,6 +485,9 @@ fn cs_light(
         samples = select(max(air.cells.w, 2u), 2u, seen_before(cell_point(middle.xy, ahead)).w > 0.5);
     }
     let start = air.jitter.xyz + cell_offset(cell);
+    // Asked for once a cell, and only where there is fog: it changes over metres. At the cell's near end:
+    // where a wall goes through the cell, that is on the camera's side of it.
+    var around = vec4<f32>(0.0);
     // Of the first slice only its near part (below).
     sun_asked_of(middle.xy, air_slice_depth(f32(cell.z) / cells.z), air_slice_depth((f32(cell.z) + select(1.0, 0.25, cell.z == 0u)) / cells.z));
     for (var i = 0u; i < samples; i = i + 1u) {
@@ -501,7 +515,10 @@ fn cs_light(
         }
         if (fog.w > 1e-7) {
             let blur = 0.5 * (air_slice_depth((f32(cell.z) + 1.0) / cells.z) - air_slice_depth(f32(cell.z) / cells.z));
-            sum = sum + vec4<f32>(fog.rgb * light_at(point, at.xy, depth, blur), fog.w);
+            if (around.w == 0.0) {
+                around = vec4<f32>(light_around(cell_point(middle.xy, air_slice_depth(f32(cell.z) / cells.z))), 1.0);
+            }
+            sum = sum + vec4<f32>(fog.rgb * light_at(point, at.xy, depth, blur, around.rgb), fog.w);
         }
     }
     let made = min(sum / f32(samples), vec4<f32>(60000.0));

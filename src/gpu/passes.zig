@@ -22,8 +22,9 @@ const gpu_timings = @import("../harness/gpu_timings.zig");
 
 const native = builtin.cpu.arch != .wasm32;
 
-/// Passes timed in one frame; the ones after it run untimed.
-const max_slots = 256;
+/// Passes timed in one frame; the ones after it run untimed. A picture with everything in it has
+/// close to 300.
+pub const max_slots = 512;
 /// Frames whose answers may be on their way at once: a window is at most
 /// this far ahead of its GPU. With none free, a frame goes unmeasured.
 const readback_count = 4;

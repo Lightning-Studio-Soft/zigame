@@ -9,6 +9,8 @@ const api = @import("../ops/api.zig");
 const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
 const answer_budget = @import("answer_budget.zig");
+const editor_settings = @import("../project/editor_settings.zig");
+const shell_word = @import("../util/shell_word.zig");
 const perf_mod = @import("../harness/perf.zig");
 const frame_report = @import("../harness/frame_report.zig");
 const max_passes = @import("../harness/gpu_timings.zig").max_passes;
@@ -111,6 +113,37 @@ pub fn defaultScreenshotPath(ctx: Context) error{OutOfMemory}![]const u8 {
     return std.fmt.allocPrint(ctx.arena, ".zigame/screenshots/{d}.png", .{name});
 }
 
+/// Refuse a path-traced picture nobody should have to wait for here, and name the
+/// command that makes it. A saved view is its slot in there: its name is a text out of
+/// the project, which a shell could read as more than a word.
+fn checkPaths(ctx: Context, args: Args, request: api.ScreenshotRequest, samples: u32) CallError!void {
+    const most = api.PathTraced.mostInEditor(request.width, request.height);
+    // A size no picture has is refused as for any other.
+    if (samples <= most or @max(request.width, request.height) > api.max_render_side) return;
+    const limit = if (most == 0) "3840x2160 is the largest here" else try std.fmt.allocPrint(args.arena, "{d} paths a pixel are the most here at this size", .{most});
+    const camera = if (request.bookmark) |name| blk: {
+        const slot = try slotOfView(ctx, name) orelse return args.fail("no saved camera view is called \"{s}\": list_camera_bookmarks has them", .{name});
+        break :blk try std.fmt.allocPrint(args.arena, "{d}", .{slot});
+    } else @tagName(request.camera);
+    return args.fail(
+        "a path-traced picture of {d}x{d} with {d} paths a pixel takes too long to wait for: {s}. The command line makes it, of the project as it is saved: zigame screenshot . --size {d}x{d} --path-traced={d} --camera {f}",
+        .{ request.width, request.height, samples, limit, request.width, request.height, @min(samples, api.PathTraced.most_samples), shell_word.of(camera) },
+    );
+}
+
+/// The slot of the saved view that `key`, a name or a slot, stands for.
+fn slotOfView(ctx: Context, key: []const u8) CallError!?u8 {
+    const json = ctx.ops.listCameraBookmarks(ctx.arena) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+    const View = struct { slot: u8, name: []const u8 };
+    const views = std.json.parseFromSliceLeaky([]const View, ctx.arena, json, .{ .ignore_unknown_fields = true }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+    const wanted = std.mem.trim(u8, key, " \t");
+    const number = editor_settings.slotOf(wanted);
+    for (views) |*view| {
+        if (if (number) |slot| view.slot == slot else std.ascii.eqlIgnoreCase(view.name, wanted)) return view.slot;
+    }
+    return null;
+}
+
 /// The `screenshot` tool.
 pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const defaults: api.ScreenshotRequest = .{ .path = "" };
@@ -137,7 +170,9 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .debug_draw = debug_draw,
         .view = view,
         .seen = &seen,
+        .path_traced = if (try args.optionalU32("path_traced", 0) == 0) null else .{ .samples = try args.optionalU32("path_traced", 0) },
     };
+    if (request.path_traced) |wanted| try checkPaths(ctx, args, request, wanted.samples);
     ctx.ops.screenshot(request) catch |err| return writeOpsError(out, err);
     // The PNG is returned inline too, so a client that cannot read files still
     // sees the frame; if the read fails the path alone is still a valid answer.

@@ -37,6 +37,8 @@ struct Shell {
     @location(8) tangent: vec3<f32>,
     @location(9) height: f32,
     @location(10) @interpolate(flat) sample_info: vec2<f32>,
+    // Where the skin is that this hair grows from.
+    @location(11) skin: vec3<f32>,
 };
 
 fn fur_tap(packed_uv: u32) -> f32 {
@@ -95,12 +97,14 @@ fn shell_vertex(v: FurIn, m: mat4x4<f32>) -> Shell {
     let along = fur_unit(basis*turn) * length(turn);
     let curve = base + along * (0.72*h);
     let tangent = fur_unit(base + along * (1.44*h));
-    let world = (m * vec4<f32>(v.position,1.0)).xyz + curve*height;
+    let skin = (m * vec4<f32>(v.position,1.0)).xyz;
+    let world = skin + curve*height;
     var o: Shell;
     o.normal = normal;
     o.tangent = tangent;
     o.height = height;
     o.world = world;
+    o.skin = skin;
     o.clip = fur_clip(world);
     o.uv = v.uv;
     o.size = v.size;

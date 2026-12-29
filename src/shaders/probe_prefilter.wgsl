@@ -17,18 +17,20 @@
 // probe reflects at most `max_radiance`).
 
 struct Capture {
-    // .x cos, .y sin of the scene's HDRI yaw (1, 0 without one); .zw unused.
+    // .x cos, .y sin of the scene's HDRI yaw (1, 0 without one); .z how much of the capture the panorama has, for one that
+    // goes over from `before`; .w unused.
     rotation: vec4<f32>,
 };
 
 struct Level {
-    // .x roughness (0 at mip 0), .y samples, .zw unused.
+    // .x roughness (0 at mip 0), .y samples, .z the mip, .w unused.
     params: vec4<f32>,
 };
 
 @group(0) @binding(0) var probe_cube: texture_cube<f32>;
 @group(0) @binding(1) var probe_sampler: sampler;
 @group(0) @binding(2) var<uniform> capture: Capture;
+@group(0) @binding(3) var before: texture_2d<f32>;
 @group(1) @binding(0) var<uniform> level: Level;
 
 struct PrefilterOut {
@@ -135,12 +137,30 @@ fn sample_ggx(point: vec2<f32>, normal: vec3<f32>, roughness: f32) -> vec3<f32> 
     return normalize(tangent * half_tangent.x + bitangent * half_tangent.y + normal * half_tangent.z);
 }
 
+// `probe_seen` and `probe_comes` in light_probes.wgsl: about how bright light is on the screen, and evenly from one to the other.
+const SEEN_ROOT: f32 = 0.8;
+const SEEN_HALF: f32 = 0.25;
+fn seen(light: vec3<f32>) -> vec3<f32> {
+    let root = pow(max(light, vec3<f32>(0.0)), vec3<f32>(SEEN_ROOT));
+    return root / (root + SEEN_HALF);
+}
+
 @fragment
 fn fs_main(in: PrefilterOut) -> @location(0) vec4<f32> {
+    let found = filtered(in);
+    if (capture.rotation.z >= 1.0) {
+        return vec4<f32>(found, 1.0);
+    }
+    let was = textureLoad(before, vec2<i32>(in.clip_position.xy), i32(level.params.z)).rgb;
+    let between = mix(seen(was), seen(found), capture.rotation.z);
+    return vec4<f32>(pow(SEEN_HALF * between / (1.0 - between), vec3<f32>(1.0 / SEEN_ROOT)), 1.0);
+}
+
+fn filtered(in: PrefilterOut) -> vec3<f32> {
     let normal = world_of_panorama(direction_of_uv(in.uv));
     let roughness = level.params.x;
     if (roughness <= 0.0) {
-        return vec4<f32>(captured(normal), 1.0);
+        return captured(normal);
     }
     // The lobe around `normal`, with V = N (the split sum's assumption, as
     // the sky's chain makes it).
@@ -157,7 +177,7 @@ fn fs_main(in: PrefilterOut) -> @location(0) vec4<f32> {
         }
     }
     if (weight <= 0.0) {
-        return vec4<f32>(captured(normal), 1.0);
+        return captured(normal);
     }
-    return vec4<f32>(total / weight, 1.0);
+    return total / weight;
 }

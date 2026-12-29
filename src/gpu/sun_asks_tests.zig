@@ -74,8 +74,8 @@ test "sun asks: a soft sun's rays stand in a game's shader once, and again only 
     const arena = arena_state.allocator();
 
     for ([_]bool{ false, true }) |skinned| {
-        const plain = try custom_module.compose(arena, plain_file, skinned);
-        const water = try custom_module.compose(arena, water_file, skinned);
+        const plain = try custom_module.compose(arena, plain_file, skinned, .both);
+        const water = try custom_module.compose(arena, water_file, skinned, .both);
         for ([_][]const u8{ "fs_custom", "fs_custom_hdr" }) |entry| {
             try testing.expectEqual(Copies{ .rays = 1, .hard = 3 }, try copiesIn(arena, plain, entry));
             // Its own question, and that of the rain's film on it.
@@ -84,10 +84,102 @@ test "sun asks: a soft sun's rays stand in a game's shader once, and again only 
     }
 }
 
+/// A lit shader for both suns and for a hard one alone.
+pub const Pair = struct { both: []const u8, hard: []const u8, entry: []const u8 };
+
+/// That the second has none of a soft sun's rays, `reads` of a hard edge's and no name that the first lacks.
+pub fn expectHardAlone(arena: Allocator, pair: Pair, reads: usize) !void {
+    errdefer std.debug.print("{s}\n", .{pair.entry});
+    try testing.expect((try copiesIn(arena, pair.both, pair.entry)).rays > 0);
+    const calls = try callsOf(arena, pair.hard);
+    try testing.expect(!calls.contains("sun_meets_rays"));
+    try testing.expectEqual(reads, copies(calls, pair.entry, "sun_meets_hard"));
+
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    var declared: wgsl.Declarations = .{ .tokens = .{ .text = pair.both } };
+    while (declared.next()) |each| try names.put(arena, each.name, {});
+    declared = .{ .tokens = .{ .text = pair.hard } };
+    while (declared.next()) |each| try testing.expect(names.contains(each.name));
+}
+
+test "sun asks: a game's shader for a hard sun alone has none of the rays, no more of the hard reads and no name the other lacks" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ plain_file, water_file }) |file| {
+        // Light by light, from either side of a leaf.
+        const both = try custom_module.compose(arena, file, false, .both);
+        const pair = Pair{ .both = both, .hard = try custom_module.compose(arena, file, false, .hard), .entry = "fs_custom" };
+        try expectHardAlone(arena, pair, 2);
+        try testing.expectEqualStrings(pair.hard, sun_asks.hardOnly(arena, both).?);
+        // What is short of the rays already is handed back as it is.
+        try testing.expectEqual(null, sun_asks.hardOnly(arena, pair.hard));
+    }
+}
+
+test "sun asks: a game's shader that uses a soft sun's part itself keeps it" {
+    try testing.expect(!sun_asks.namesTheRays(plain_file));
+    try testing.expect(!sun_asks.namesTheRays(water_file));
+    try testing.expect(!sun_asks.namesTheRays("// sun_pcss(\nfn sun_glow(x: f32) -> f32 { return x; } fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(sun_glow(sample_sun_shadow(in.world_position, in.normal, 1.0))); }"));
+    try testing.expect(sun_asks.namesTheRays("fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(sun_around(vec2<i32>(0), 1.0, 0.0, 512), 0.0, 1.0); }"));
+}
+
+test "sun asks: the questions of a game's shader are counted as its compiler has them, each function put in where it is called" {
+    const Case = struct { asks: usize, file: []const u8 };
+    for ([_]Case{
+        .{ .asks = 1, .file = plain_file },
+        .{ .asks = 1, .file = water_file },
+        .{ .asks = 0, .file = "fn surface(in: Surface) -> vec4<f32> { return in.base_color; } // pbr_lighting(in)\n" },
+        // One that nobody calls, and one that is called twice.
+        .{ .asks = 0, .file = "fn lit(s: Surface) -> vec3<f32> { return pbr_lighting(s); } fn surface(in: Surface) -> vec4<f32> { return in.base_color; }" },
+        .{ .asks = 4, .file = "fn both(s: Surface) -> vec3<f32> { return pbr_lighting(s) + direct_light(s); }\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(both(in) * both(in), 1.0); }" },
+        .{ .asks = 3, .file = "fn surface(in: Surface) -> vec4<f32> { let a = sample_sun_shadow(in.world_position, in.normal, 1.0); for (var i = 0u; i < 4u; i++) { a += light_shadow(lights[i], i, in.world_position, in.normal, true); } return vec4<f32>(a + direct_light(in).x); }" },
+        // A name of the file's own hides the engine's.
+        .{ .asks = 0, .file = "fn direct_light(s: Surface) -> f32 { return 1.0; } fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(direct_light(in)); }" },
+        .{ .asks = 0, .file = "fn surface(in: Surface) -> vec4<f32>" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.file});
+        if (case.asks > 0) try testing.expect(sun_asks.asksMoreThan(case.file, case.asks - 1));
+        try testing.expect(!sun_asks.asksMoreThan(case.file, case.asks));
+    }
+    // One that calls itself, and one whose functions call each other a billion times: no compiler gets through those.
+    try testing.expect(sun_asks.asksMoreThan("fn surface(in: Surface) -> vec4<f32> { return surface(in); }", 2));
+    var file: std.ArrayList(u8) = .empty;
+    defer file.deinit(testing.allocator);
+    try file.appendSlice(testing.allocator, "fn f0() {} fn surface(in: Surface) -> vec4<f32> { f30(); return in.base_color; }");
+    for (1..31) |index| try file.print(testing.allocator, " fn f{d}() {{ f{d}(); f{d}(); }}", .{ index, index - 1, index - 1 });
+    try testing.expect(sun_asks.asksMoreThan(file.items, 2));
+}
+
+test "sun asks: on a graphics card a shader has a soft sun's rays that asks about its own place twice at most, with the film of water" {
+    const twice = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(0.5 * (pbr_lighting(in) + direct_light(in)), 1.0); }";
+    const thrice = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in) + direct_light(in) + direct_light(in), 1.0); }";
+    for ([_]bool{ false, true }) |has_weather| {
+        errdefer std.debug.print("a weather: {}\n", .{has_weather});
+        try testing.expect(sun_asks.raysAreWorthIt(plain_file, has_weather));
+        try testing.expectEqual(!has_weather, sun_asks.raysAreWorthIt(twice, has_weather));
+        try testing.expect(!sun_asks.raysAreWorthIt(thrice, has_weather));
+        try testing.expect(!sun_asks.raysAreWorthIt(water_file, has_weather));
+    }
+}
+
+test "sun asks: how often a shader may ask a soft sun where Windows draws in software hangs on what the scene puts into it" {
+    const none = "fn surface(in: Surface) -> vec4<f32> { return in.base_color; }";
+    const twice = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(0.5 * (pbr_lighting(in) + direct_light(in)), 1.0); }";
+    for ([_]bool{ false, true }) |has_weather| {
+        errdefer std.debug.print("a weather: {}\n", .{has_weather});
+        try testing.expect(sun_asks.raysAreRight(none, has_weather));
+        // The film of water asks as well.
+        try testing.expectEqual(!has_weather, sun_asks.raysAreRight(plain_file, has_weather));
+        try testing.expect(!sun_asks.raysAreRight(twice, has_weather));
+        try testing.expect(!sun_asks.raysAreRight(water_file, has_weather));
+    }
+}
+
 test "sun asks: the lines of a game's file are where they were, whichever way the engine's part ends" {
     const allocator = testing.allocator;
     for ([_][]const u8{ plain_file, water_file }) |file| {
-        const text = try custom_module.compose(allocator, file, false);
+        const text = try custom_module.compose(allocator, file, false, .both);
         defer allocator.free(text);
         try testing.expect(std.mem.startsWith(u8, text[custom_module.custom_prefix.len..], file));
     }
@@ -200,7 +292,7 @@ test "sun asks: all of the engine's that asks the sun about a place is known by 
 test "sun asks: what the sun's functions find in its map they hand back in one place" {
     // With two, Direct3D 12 gave a soft sun's ground a value that nobody had set: black in the open, partly lit in a closed room
     // (docs/RENDERING.md -> "Traps").
-    var tokens: wgsl.Tokens = .{ .text = @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") };
+    var tokens: wgsl.Tokens = .{ .text = @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/sun_soft.wgsl") ++ @embedFile("../shaders/pbr.wgsl") };
     var looked_at: usize = 0;
     while (true) {
         const token = tokens.next();

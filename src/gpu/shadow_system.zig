@@ -818,6 +818,7 @@ test {
     // Contact-hardening shadows on a device (docs/RENDERING.md -> "Soft shadows").
     _ = @import("pcss_render_tests.zig");
     // And beside the surface itself (docs/RENDERING.md -> "The sun meets what throws the shadow").
+    _ = @import("sun_hard_render_tests.zig");
     _ = @import("sun_meets_render_tests.zig");
     _ = @import("glass_shadow_render_tests.zig");
 }

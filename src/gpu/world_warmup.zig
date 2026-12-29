@@ -14,7 +14,9 @@ const std = @import("std");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
+const bounced_light = @import("bounced_light.zig");
 const custom_ahead = @import("custom_ahead.zig");
+const light_behind = @import("light_behind.zig");
 const forward = @import("forward_pipeline.zig");
 const lit_ahead = @import("lit_ahead.zig");
 const post_pipeline = @import("post_pipeline.zig");
@@ -54,16 +56,27 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     const seen = self.warmed.world == epoch;
     if (seen and (self.warmed.whole or self.assets.pendingCount() > 0)) return;
     self.warmed = .{ .world = epoch, .whole = seen };
-    // Which of them it asks for: a scene with a `Weather` has its own.
-    world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
+    const builder = &self.pipeline.builder;
+    builder.begin(self.allocator, true);
+    // A window goes without light that bounces while that is made.
+    const environment = components.environment_mod.active(world);
+    const asked: components.EnvironmentBouncedLight = if (environment) |component| component.bounced_light else .off;
+    _ = light_behind.ready(self, asked, wait and !seen);
+    const bounced = light_behind.shownOf(self, asked);
+    // Which of them it asks for: a scene with a `Weather` has its own, and one with
+    // bounced light too. Both are known first, or a host that warmed up makes them twice.
+    var pictures = Pictures.of(world, settings);
+    pictures.bounced = bounced != .off;
+    const probes = self.pipeline.probes;
+    defer self.pipeline.probes = probes;
+    self.pipeline.probes = pictures.bounced;
+    world_downfall.choose(self, world, environment != null, settings);
     // And one whose sun has a size.
     const sun = world_lighting.castingSun(world);
     self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
     if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
     if (!seen) self.pipeline.new_scene = true;
 
-    const builder = &self.pipeline.builder;
-    builder.begin(self.allocator, true);
     // All of it is asked for before any of it is waited for.
     builder.gathers = true;
     defer builder.gathers = false;
@@ -80,7 +93,12 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     defer self.surface_wear = null;
 
     _ = self.frame_arena.reset(.retain_capacity);
-    var walk = Walk{ .renderer = self, .prefabs = prefabs, .arena = self.frame_arena.allocator(), .pictures = .of(world, settings) };
+    var walk = Walk{ .renderer = self, .prefabs = prefabs, .arena = self.frame_arena.allocator(), .pictures = pictures };
+    // The plain ones for light probes, which a host that warmed up lacks until a
+    // scene has them.
+    self.pipeline.useProbes(pictures.bounced);
+    // And what makes their light. With no room for it the frame tells.
+    if (!seen and self.pipeline.lit.plain_ready) bounced_light.warmUp(self, bounced) catch {};
     // With no memory left the frames ask.
     walk.gather(world) catch {};
     // First, so that they are made beside all else.
@@ -118,6 +136,8 @@ const Pictures = struct {
     probes: bool,
     /// Up to how rough a thing mirrors the screen; 0, nothing does.
     mirrors: f32 = 0,
+    /// The light from around is the light probes' (`ForwardPipeline.probes`).
+    bounced: bool = false,
 
     fn of(world: *const World, settings: rendering_settings.Settings) Pictures {
         const probes = world.entitiesWith(components.ReflectionProbe).len > 0;
@@ -235,7 +255,9 @@ const Walk = struct {
                 },
                 .lit = decal.lit,
                 .surfaces = false,
+                .hard_sun = decal.lit and self.renderer.pipeline.hardSunOnly(),
             };
+            variant.probes = variant.lit and self.pictures.bounced;
             if (self.pictures.probes) self.askForDecal(variant);
             variant.surfaces = variant.lit or self.answered;
             for ([_]bool{ false, true }) |hdr| if (self.pictures.cameras[@intFromBool(hdr)]) {
@@ -327,6 +349,7 @@ const Walk = struct {
             .double_sided = material.double_sided,
             .uv1 = mesh.uv1,
             .occlusion_map = thing.separateOcclusion(material),
+            .probes = self.pictures.bounced,
             .weather = if (translucent) .none else owner.weathered,
             .soft_sun = owner.soft_sun,
         };
@@ -401,6 +424,7 @@ const Walk = struct {
             .hdr = hdr,
             .translucent = translucent,
             .double_sided = material.double_sided,
+            .probes = self.pictures.bounced,
             .weather = if (translucent) .none else owner.weathered,
             .soft_sun = owner.soft_sun,
         });

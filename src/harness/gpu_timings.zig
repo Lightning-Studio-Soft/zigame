@@ -13,7 +13,7 @@ const steady = @import("steady.zig");
 
 /// Passes a frame is split into, by name; a frame with more folds the rest
 /// into `other`.
-pub const max_passes = 64;
+pub const max_passes = 80;
 
 /// Entities a frame's passes are told apart by: the sun and every light that
 /// can have a shadow of its own, with room to spare.

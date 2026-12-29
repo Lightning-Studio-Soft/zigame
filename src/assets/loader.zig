@@ -40,10 +40,22 @@ pub const Job = struct {
     /// The work. Called exactly once, on the loader's thread or — through
     /// `claim` — on the caller's, with that thread's `std.Io`.
     run: *const fn (job: *Job, io: std.Io) void,
+    /// Written through `become`, and read under the loader's lock or through `isIdle`.
     state: State = .idle,
     next: ?*Job = null,
 
-    pub const State = enum { idle, queued, running, done };
+    pub const State = enum(u8) { idle, queued, running, done };
+
+    /// Whether no loader has it: never submitted, or taken back. For the thread that
+    /// submits it and takes it back, without the lock: a worker may write `running` or
+    /// `done` meanwhile, but `idle` is only ever that thread's own word.
+    pub fn isIdle(self: *const Job) bool {
+        return @atomicLoad(State, &self.state, .monotonic) == .idle;
+    }
+
+    fn become(self: *Job, state: State) void {
+        @atomicStore(State, &self.state, state, .monotonic);
+    }
 };
 
 /// The most workers a loader runs: a decoded 4K texture and its chain is 85 MB,
@@ -188,10 +200,10 @@ pub const Loader = struct {
     /// Queue `job` for a worker. It must be idle (never submitted, or taken
     /// back with `takeDone` / `claim` / `takeQueued`).
     pub fn submit(self: *Loader, job: *Job) void {
-        std.debug.assert(job.state == .idle);
+        std.debug.assert(job.isIdle());
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        job.state = .queued;
+        job.become(.queued);
         self.queue.push(job);
         self.wake.signal(self.io);
     }
@@ -211,7 +223,7 @@ pub const Loader = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const job = self.done.pop() orelse return null;
-        job.state = .idle;
+        job.become(.idle);
         return job;
     }
 
@@ -220,7 +232,7 @@ pub const Loader = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const job = self.queue.pop() orelse return null;
-        job.state = .idle;
+        job.become(.idle);
         return job;
     }
 
@@ -232,7 +244,7 @@ pub const Loader = struct {
         defer self.mutex.unlock(self.io);
         if (job.state != .queued) return false;
         _ = self.queue.remove(job);
-        job.state = .idle;
+        job.become(.idle);
         return true;
     }
 
@@ -249,10 +261,10 @@ pub const Loader = struct {
             },
             .queued => {
                 _ = self.queue.remove(job);
-                job.state = .running;
+                job.become(.running);
                 self.mutex.unlock(self.io);
                 job.run(job, io);
-                job.state = .idle;
+                job.become(.idle);
                 return;
             },
             .running => {
@@ -261,7 +273,7 @@ pub const Loader = struct {
             .done => {},
         }
         _ = self.done.remove(job);
-        job.state = .idle;
+        job.become(.idle);
         self.mutex.unlock(self.io);
     }
 
@@ -283,13 +295,13 @@ pub const Loader = struct {
             while (!self.stopping and self.queue.len == 0) self.wake.waitUncancelable(self.io, &self.mutex);
             if (self.stopping) return;
             const job = self.queue.pop().?;
-            job.state = .running;
+            job.become(.running);
             self.running += 1;
             self.mutex.unlock(self.io);
             job.run(job, io);
             self.mutex.lockUncancelable(self.io);
             self.running -= 1;
-            job.state = .done;
+            job.become(.done);
             self.done.push(job);
             self.completed += 1;
             self.finished.broadcast(self.io);

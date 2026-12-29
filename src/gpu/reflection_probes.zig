@@ -23,6 +23,7 @@ const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
+const Entity = @import("../ecs/world.zig").Entity;
 const asset_cache = @import("../assets/cache.zig");
 const texture_need = @import("../assets/texture_need.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
@@ -32,6 +33,18 @@ const ibl = @import("../environment/ibl.zig");
 pub const level_count: u32 = ibl.level_count;
 /// The panorama's format, the sky's (`environment_maps.map_format`).
 pub const panorama_format = wgpu.WGPUTextureFormat_RGBA16Float;
+/// How well the bounced light somewhere was known at some time.
+pub const Light = struct {
+    /// Light bounced at all.
+    bounced: bool = false,
+    /// How often it had come to rest by then (`BouncedLight.settled`).
+    settled: u32 = 0,
+    /// The camera was near, and the light probes around it had learned.
+    near: bool = false,
+    /// It was the light of a picture that is measured, which has its own.
+    measured: bool = false,
+};
+
 /// The captured faces' format: what every LDR render writes.
 pub const face_format = wgpu.WGPUTextureFormat_RGBA8Unorm;
 /// GGX samples per panorama texel above mip 0.
@@ -61,6 +74,9 @@ pub const Prefilter = struct {
     cube_layout: wgpu.WGPUBindGroupLayout,
     level_layout: wgpu.WGPUBindGroupLayout,
     sampler: wgpu.WGPUSampler,
+    /// What a capture that nothing goes over to reads in place of `Capture.Before`.
+    nothing: wgpu.WGPUTexture,
+    nothing_view: wgpu.WGPUTextureView,
     level_buffer: wgpu.WGPUBuffer,
     level_groups: [level_count]wgpu.WGPUBindGroup,
 
@@ -73,7 +89,7 @@ pub const Prefilter = struct {
         const shader = pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = .{ .data = "probe_prefilter", .length = 15 } });
         defer pipeline_share.releaseShaderModule(shader);
 
-        var cube_entries: [3]wgpu.WGPUBindGroupLayoutEntry = .{ std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry), std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry), std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry) };
+        var cube_entries: [4]wgpu.WGPUBindGroupLayoutEntry = @splat(std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry));
         cube_entries[0].binding = 0;
         cube_entries[0].visibility = wgpu.WGPUShaderStage_Fragment;
         cube_entries[0].texture = .{ .sampleType = wgpu.WGPUTextureSampleType_Float, .viewDimension = wgpu.WGPUTextureViewDimension_Cube };
@@ -83,6 +99,9 @@ pub const Prefilter = struct {
         cube_entries[2].binding = 2;
         cube_entries[2].visibility = wgpu.WGPUShaderStage_Fragment;
         cube_entries[2].buffer = .{ .type = wgpu.WGPUBufferBindingType_Uniform, .minBindingSize = 16 };
+        cube_entries[3].binding = 3;
+        cube_entries[3].visibility = wgpu.WGPUShaderStage_Fragment;
+        cube_entries[3].texture = .{ .sampleType = wgpu.WGPUTextureSampleType_Float, .viewDimension = wgpu.WGPUTextureViewDimension_2D };
         const cube_layout = pipeline_share.bindGroupLayout(device, &.{ .entryCount = cube_entries.len, .entries = &cube_entries });
 
         var level_entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
@@ -123,11 +142,12 @@ pub const Prefilter = struct {
         var level_groups: [level_count]wgpu.WGPUBindGroup = undefined;
         for (&level_groups, 0..) |*group, index| {
             const roughness = @as(f32, @floatFromInt(index)) / @as(f32, @floatFromInt(level_count - 1));
-            const params = [4]f32{ roughness, @floatFromInt(prefilter_samples), 0, 0 };
+            const params = [4]f32{ roughness, @floatFromInt(prefilter_samples), @floatFromInt(index), 0 };
             wgpu.wgpuQueueWriteBuffer(queue, level_buffer, slot_stride * index, &params, @sizeOf([4]f32));
             const entry = wgpu.WGPUBindGroupEntry{ .binding = 0, .buffer = level_buffer, .offset = slot_stride * index, .size = 16 };
             group.* = wgpu.wgpuDeviceCreateBindGroup(device, &.{ .layout = level_layout, .entryCount = 1, .entries = &entry });
         }
+        const nothing = createPanorama(device, "probe_nothing", .{ 1, 1 }, 1, wgpu.WGPUTextureUsage_TextureBinding);
         return .{
             .device = device,
             .queue = queue,
@@ -135,6 +155,8 @@ pub const Prefilter = struct {
             .cube_layout = cube_layout,
             .level_layout = level_layout,
             .sampler = sampler,
+            .nothing = nothing,
+            .nothing_view = wgpu.wgpuTextureCreateView(nothing, null),
             .level_buffer = level_buffer,
             .level_groups = level_groups,
         };
@@ -144,6 +166,9 @@ pub const Prefilter = struct {
         for (self.level_groups) |group| wgpu.wgpuBindGroupRelease(group);
         wgpu.wgpuBufferRelease(self.level_buffer);
         wgpu.wgpuSamplerRelease(self.sampler);
+        wgpu.wgpuTextureViewRelease(self.nothing_view);
+        wgpu.wgpuTextureDestroy(self.nothing);
+        wgpu.wgpuTextureRelease(self.nothing);
         pipeline_share.releaseRenderPipeline(self.pipeline);
         pipeline_share.releaseBindGroupLayout(self.cube_layout);
         pipeline_share.releaseBindGroupLayout(self.level_layout);
@@ -151,9 +176,10 @@ pub const Prefilter = struct {
 
     /// Draw every mip of `capture`'s panorama from its cube, the panorama
     /// turned by the scene's HDRI yaw (`cos_yaw`, `sin_yaw`) so it lines up
-    /// with the sky's lookup. One encoder, one submit.
+    /// with the sky's lookup. One that goes over from what it had before has `shows` of it.
+    /// One encoder, one submit.
     pub fn run(self: *const Prefilter, capture: *Capture, cos_yaw: f32, sin_yaw: f32) void {
-        const rotation = [4]f32{ cos_yaw, sin_yaw, 0, 0 };
+        const rotation = [4]f32{ cos_yaw, sin_yaw, capture.shows, 0 };
         wgpu.wgpuQueueWriteBuffer(self.queue, capture.rotation_buffer, 0, &rotation, @sizeOf([4]f32));
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .label = .{ .data = "probe_prefilter", .length = 15 } });
         for (capture.mip_views, 0..) |view, index| {
@@ -167,7 +193,7 @@ pub const Prefilter = struct {
             };
             const pass = passes.beginRender(encoder, &.{ .label = .{ .data = "probe_prefilter", .length = 15 }, .colorAttachmentCount = 1, .colorAttachments = &attachment });
             wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.pipeline);
-            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, capture.cube_group, 0, null);
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, if (capture.before) |before| before.group else capture.cube_group, 0, null);
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, self.level_groups[index], 0, null);
             wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
             passes.endRender(pass);
@@ -175,6 +201,28 @@ pub const Prefilter = struct {
         submit.submitEncoder(self.queue, encoder, "probe_prefilter");
     }
 };
+
+fn createPanorama(device: wgpu.WGPUDevice, name: []const u8, size: [2]u32, levels: u32, usage: wgpu.WGPUTextureUsage) wgpu.WGPUTexture {
+    return wgpu.wgpuDeviceCreateTexture(device, &.{
+        .label = .{ .data = name.ptr, .length = name.len },
+        .usage = usage,
+        .dimension = wgpu.WGPUTextureDimension_2D,
+        .size = .{ .width = size[0], .height = size[1], .depthOrArrayLayers = 1 },
+        .format = panorama_format,
+        .mipLevelCount = levels,
+        .sampleCount = 1,
+    });
+}
+
+/// The captures of a world's probes, by the probe's entity.
+pub const Captures = std.AutoHashMapUnmanaged(Entity, Capture);
+
+/// Give back every one of `captures`.
+pub fn dropCaptures(captures: *Captures, allocator: std.mem.Allocator) void {
+    var each = captures.valueIterator();
+    while (each.next()) |capture| capture.deinit();
+    captures.clearAndFree(allocator);
+}
 
 /// One probe's GPU state: its cube, its panorama, its `EnvUniforms` and the
 /// group-0 variant a draw inside its box binds.
@@ -201,19 +249,31 @@ pub const Capture = struct {
     /// What the capture shows (the probe's world matrix and resolution, bit
     /// for bit); a change recaptures.
     captured_key: ?[18]u32 = null,
+    /// The bounced light it was captured in.
+    light: Light = .{},
+    /// How much of the capture its panorama has, from 0 to 1, since the picture at `shown_at`: a light that comes into a
+    /// window comes into its mirrors as slowly (`Field.shows`). And what it goes over from.
+    shows: f32 = 1,
+    shown_at: f32 = 0,
+    before: ?Before = null,
     /// What was still on its way when it was taken: it is taken again once that
     /// is there.
     without: asset_cache.Coming = .nothing,
+    /// Some of a soft sun's shadows in it have a hard edge, for their shaders were still being
+    /// made (`ForwardPipeline.hardStandsIn`): it is taken again with them.
+    hard_edges: bool = false,
     /// How its pictures were last taken, for one that takes them every frame:
     /// which levels of their textures they need (`world_textures.askRow`).
     sees: ?texture_need.View = null,
-    /// The capture on its way, one face a frame: the next face to draw, what
-    /// it will show, how much had been missing from a picture
+    /// The capture on its way, one face a frame: the next face to draw, what it
+    /// will show and in which light, how much had been missing from a picture
     /// (`Builder.lacked`) when it began, and what was on its way then.
     next_face: usize = 0,
     coming_key: [18]u32 = @splat(0),
+    coming_light: Light = .{},
     coming_lacked: u64 = 0,
     coming_without: asset_cache.Coming = .nothing,
+    coming_hard_edges: bool = false,
     /// Captures taken, ever — what a test reads.
     captures: u32 = 0,
     /// The box a draw must stand in: its inverse (world → box, a unit cube
@@ -223,6 +283,20 @@ pub const Capture = struct {
     intensity: f32 = 1,
     /// The last frame the probe's entity was seen.
     seen: u64 = 0,
+
+    /// What the panorama had before the light, and the prefilter's group with it.
+    pub const Before = struct {
+        panorama: wgpu.WGPUTexture,
+        view: wgpu.WGPUTextureView,
+        group: wgpu.WGPUBindGroup,
+
+        fn deinit(self: *const Before) void {
+            wgpu.wgpuBindGroupRelease(self.group);
+            wgpu.wgpuTextureViewRelease(self.view);
+            wgpu.wgpuTextureDestroy(self.panorama);
+            wgpu.wgpuTextureRelease(self.panorama);
+        }
+    };
 
     pub fn init(device: wgpu.WGPUDevice, prefilter: *const Prefilter, resolution: u32) Capture {
         const cube = wgpu.wgpuDeviceCreateTexture(device, &.{
@@ -255,15 +329,7 @@ pub const Capture = struct {
                 .aspect = wgpu.WGPUTextureAspect_All,
             });
         }
-        const panorama = wgpu.wgpuDeviceCreateTexture(device, &.{
-            .label = .{ .data = "probe_panorama", .length = 14 },
-            .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_TextureBinding,
-            .dimension = wgpu.WGPUTextureDimension_2D,
-            .size = .{ .width = resolution * 2, .height = resolution, .depthOrArrayLayers = 1 },
-            .format = panorama_format,
-            .mipLevelCount = level_count,
-            .sampleCount = 1,
-        });
+        const panorama = createPanorama(device, "probe_panorama", .{ resolution * 2, resolution }, level_count, wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_CopySrc);
         const panorama_view = wgpu.wgpuTextureCreateView(panorama, null);
         var mip_views: [level_count]wgpu.WGPUTextureView = undefined;
         for (&mip_views, 0..) |*view, mip| {
@@ -278,12 +344,6 @@ pub const Capture = struct {
             });
         }
         const rotation_buffer = createBuffer(device, "probe_rotation", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, 16);
-        const entries = [_]wgpu.WGPUBindGroupEntry{
-            .{ .binding = 0, .textureView = cube_view },
-            .{ .binding = 1, .sampler = prefilter.sampler },
-            .{ .binding = 2, .buffer = rotation_buffer, .offset = 0, .size = 16 },
-        };
-        const cube_group = wgpu.wgpuDeviceCreateBindGroup(device, &.{ .layout = prefilter.cube_layout, .entryCount = entries.len, .entries = &entries });
         return .{
             .resolution = resolution,
             .cube = cube,
@@ -293,15 +353,61 @@ pub const Capture = struct {
             .panorama_view = panorama_view,
             .mip_views = mip_views,
             .rotation_buffer = rotation_buffer,
-            .cube_group = cube_group,
+            .cube_group = groupOf(prefilter, cube_view, rotation_buffer, prefilter.nothing_view),
             .env_buffer = createBuffer(device, "probe_env", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(env_uniforms.EnvUniforms)),
         };
+    }
+
+    fn groupOf(prefilter: *const Prefilter, cube_view: wgpu.WGPUTextureView, rotation: wgpu.WGPUBuffer, before: wgpu.WGPUTextureView) wgpu.WGPUBindGroup {
+        const entries = [_]wgpu.WGPUBindGroupEntry{
+            .{ .binding = 0, .textureView = cube_view },
+            .{ .binding = 1, .sampler = prefilter.sampler },
+            .{ .binding = 2, .buffer = rotation, .offset = 0, .size = 16 },
+            .{ .binding = 3, .textureView = before },
+        };
+        return wgpu.wgpuDeviceCreateBindGroup(prefilter.device, &.{ .layout = prefilter.cube_layout, .entryCount = entries.len, .entries = &entries });
+    }
+
+    /// From what the panorama has now to what the cube has, from the picture at `time` on (`goOn`).
+    pub fn goOver(self: *Capture, prefilter: *const Prefilter, time: f32) void {
+        self.shows = 0;
+        self.shown_at = time;
+        if (self.before) |*before| before.deinit();
+        const panorama = createPanorama(prefilter.device, "probe_before", .{ self.resolution * 2, self.resolution }, level_count, wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_CopyDst);
+        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(prefilter.device, &.{ .label = .{ .data = "probe_before", .length = 12 } });
+        for (0..level_count) |index| {
+            const level: u5 = @intCast(index);
+            wgpu.wgpuCommandEncoderCopyTextureToTexture(encoder, &.{ .texture = self.panorama, .mipLevel = level, .aspect = wgpu.WGPUTextureAspect_All }, &.{ .texture = panorama, .mipLevel = level, .aspect = wgpu.WGPUTextureAspect_All }, &.{
+                .width = @max((self.resolution * 2) >> level, 1),
+                .height = @max(self.resolution >> level, 1),
+                .depthOrArrayLayers = 1,
+            });
+        }
+        submit.submitEncoder(prefilter.queue, encoder, "probe_before");
+        const view = wgpu.wgpuTextureCreateView(panorama, null);
+        self.before = .{ .panorama = panorama, .view = view, .group = groupOf(prefilter, self.cube_view, self.rotation_buffer, view) };
+    }
+
+    /// The panorama of the picture at `time`, `more` of the cube than in the one before.
+    pub fn goOn(self: *Capture, prefilter: *const Prefilter, cos_yaw: f32, sin_yaw: f32, time: f32, more: f32) void {
+        self.shows = @min(self.shows + more, 1);
+        self.shown_at = time;
+        prefilter.run(self, cos_yaw, sin_yaw);
+        if (self.shows >= 1) self.whole();
+    }
+
+    /// It has all of the cube from now on.
+    pub fn whole(self: *Capture) void {
+        self.shows = 1;
+        if (self.before) |*before| before.deinit();
+        self.before = null;
     }
 
     /// ⚠ Bind groups before the views they hold, and every texture destroyed
     /// AND released (docs/RENDERING.md → "Traps").
     pub fn deinit(self: *Capture) void {
         if (self.scene_group) |group| wgpu.wgpuBindGroupRelease(group);
+        if (self.before) |*before| before.deinit();
         wgpu.wgpuBindGroupRelease(self.cube_group);
         wgpu.wgpuBufferRelease(self.rotation_buffer);
         wgpu.wgpuBufferRelease(self.env_buffer);
@@ -338,6 +444,8 @@ pub fn probeUniforms(scene: ?*const env_uniforms.EnvUniforms, intensity: f32, ma
     if (scene) |uniforms| {
         var out = uniforms.*;
         out.rotation[2] = intensity;
+        // What it shows is what is there, not the open sky.
+        out.probe_flags[0] = 1;
         // Its picture has the clouds already.
         out.clouds_under = @splat(0);
         return out;

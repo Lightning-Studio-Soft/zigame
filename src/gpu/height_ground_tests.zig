@@ -9,6 +9,7 @@
 const std = @import("std");
 const zm = @import("zmath");
 const headless = @import("headless.zig");
+const pipeline_share = @import("pipeline_share.zig");
 const reference_picture = @import("reference_picture.zig");
 const small_copies = @import("small_copies_render_tests.zig");
 const support = @import("render_test_support.zig");
@@ -216,12 +217,17 @@ test "height_ground: a sun that gets its size in the middle of a scene leaves th
     var target: world_renderer.ColorTarget = try .create(device.device, width, height);
     defer target.deinit();
     for (0..3) |_| try renderer.renderWithSettings(&world, stepCamera().camera(), &target, 0, .{});
-    const made = renderer.pipeline.ground.built;
-    try expect(renderer.pipeline.watched and made > 0);
+    try expect(renderer.pipeline.watched and renderer.pipeline.ground.built > 0);
 
     light.shadow_softness = 4;
+    const asked = pipeline_share.asked;
     try renderer.renderWithSettings(&world, stepCamera().camera(), &target, 0, .{});
-    try std.testing.expectEqual(made, renderer.pipeline.ground.built);
+    try std.testing.expectEqual(asked, pipeline_share.asked);
+    if (renderer.pipeline.sparing) {
+        // The one for a hard sun stood in, whose edges are hard, until its own is made behind the frames.
+        renderer.pipeline.builder.catchUp();
+        try renderer.renderWithSettings(&world, stepCamera().camera(), &target, 0, .{});
+    }
     const goes_on = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
     defer allocator.free(goes_on);
     const own = try render(device, &world, stepCamera(), null, null, "ground-soft-sun.png");

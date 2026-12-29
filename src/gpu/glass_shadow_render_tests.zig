@@ -55,6 +55,39 @@ test "a pane throws no shadow, and a solid one in a project that keeps 1.0's, fr
     }
 }
 
+test "where light bounces a pane throws no shadow, in a project that keeps 1.0's glass too" {
+    // Its rays go through clear glass. With a shadow on the floor the walls would be lit by a patch of sun that isn't there.
+    const stage = try lit_stage.Stage.create(.lookingAt(math.vec3(0, 6, 0.1), math.vec3(0, 0, 0)), 160, 90);
+    defer stage.destroy();
+    _ = try stage.box(.{ 0, -0.5, 0 }, .{ 60, 1, 60 });
+    const pane = try stage.box(.{ 0, 1, 0 }, .{ 0.01, 2, 2 });
+    stage.world.glass_lets_light_in = false;
+    const sun = lit_stage.Sun{ .height = 45, .way = -90 };
+    const lamp = lit_stage.Lamp{ .kind = .point, .away = 3 };
+    const Look = struct { bounced: @FieldType(lit_stage.Stage, "bounced"), transmission: f32, dark: bool };
+    for ([_]Look{
+        .{ .bounced = .off, .transmission = 1, .dark = true },
+        .{ .bounced = .low, .transmission = 1, .dark = false },
+        .{ .bounced = .low, .transmission = 0, .dark = true },
+        .{ .bounced = .off, .transmission = 1, .dark = true },
+    }) |look| {
+        stage.bounced = look.bounced;
+        stage.world.getComponentMut(pane, components.MaterialComponent).?.transmission = look.transmission;
+        for ([_]bool{ true, false }) |under_sun| {
+            // The rows of a thing at rest are kept after some frames.
+            for (0..6) |_| allocator.free(if (under_sun) try stage.draw(sun, true) else try stage.light(lamp, true));
+            const picture = if (under_sun) try stage.draw(sun, true) else try stage.light(lamp, true);
+            defer allocator.free(picture);
+            for (0..6) |_| allocator.free(if (under_sun) try stage.draw(sun, null) else try stage.light(lamp, null));
+            const bare = if (under_sun) try stage.draw(sun, null) else try stage.light(lamp, null);
+            defer allocator.free(bare);
+            const apart = Light.between(bare, picture);
+            errdefer std.debug.print("{any} under {s}: {any} apart\n", .{ look, if (under_sun) "the sun" else "a lamp", apart });
+            if (look.dark) try expect(apart.most > 40 and apart.sum > 20_000) else try expect(apart.most <= 2);
+        }
+    }
+}
+
 test "a pane that moves throws no shadow either" {
     // What moves is drawn into a map of its own, over the kept one.
     const stage = try lit_stage.Stage.create(.lookingAt(math.vec3(0, 6, 0.1), math.vec3(0, 0, 0)), 160, 90);

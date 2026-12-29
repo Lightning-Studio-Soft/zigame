@@ -9,6 +9,7 @@ const passes = @import("passes.zig");
 const world_renderer = @import("world_renderer.zig");
 const ops_mod = @import("../ops/ops.zig");
 const api = @import("../ops/api.zig");
+const gpu_timings = @import("../harness/gpu_timings.zig");
 
 const allocator = std.testing.allocator;
 
@@ -406,6 +407,11 @@ test "gpu passes: a frame with everything in it has a row for each, and what mak
         const stats = try scene.session.renderer.?.renderFrame(scene.session, 320, 180);
         const frame = stats.gpu orelse return error.NoPassTimes;
         errdefer for (frame.slice()) |*pass| std.debug.print(" {s}", .{pass.name.slice()});
+        // Past so many the last ones aren't timed at all, whatever rows there are.
+        var timed: u32 = 0;
+        for (frame.slice()) |*pass| timed += pass.count;
+        errdefer std.debug.print("\n{d} passes in {d} rows:", .{ timed, frame.len });
+        try std.testing.expect(timed + 128 <= passes.max_slots);
         for (case.has) |name| {
             errdefer std.debug.print("\nno row for '{s}' in:", .{name});
             const pass = for (frame.slice()) |*pass| {
@@ -417,6 +423,8 @@ test "gpu passes: a frame with everything in it has a row for each, and what mak
             errdefer std.debug.print("\nit is called \"{s}\"", .{said});
             try std.testing.expect(std.mem.find(u8, said, "`resolution`") != null);
         }
+        // And there are some for those that aren't in every picture: a sky that is worked out again, a reflection.
+        try std.testing.expect(frame.len + 8 <= gpu_timings.max_passes);
         for (frame.slice()) |*pass| {
             errdefer std.debug.print("\na row for '{s}' among:", .{pass.name.slice()});
             // Where the passes end up that a frame has no row left for.

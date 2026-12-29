@@ -18,6 +18,7 @@ const ops_mod = @import("../ops/ops.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const headless = @import("../gpu/headless.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
+const pipeline_share = @import("../gpu/pipeline_share.zig");
 const debug_overlay = @import("../gpu/debug_overlay.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
 const gltf = @import("../assets/gltf.zig");
@@ -330,6 +331,8 @@ pub const FlyCamera = struct {
 pub const PreviewScene = struct {
     device: wgpu.WGPUDevice,
     instance: wgpu.WGPUInstance,
+    /// What the device's pipelines are made from is kept for this one (`gpu/pipeline_share.zig`).
+    keeps_pipelines: bool,
     session: *Session,
     renderer: WorldRenderer,
     target: ?ColorTarget = null,
@@ -351,6 +354,10 @@ pub const PreviewScene = struct {
     /// Create the shared renderer over the editor's device (no target yet),
     /// pointed at the session's project for `assets/`.
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, session: *Session) PreviewScene {
+        // Light that bounces comes in behind the frames through what is kept there
+        // (`gpu/light_behind.zig`).
+        const keeps_pipelines = !pipeline_share.isKept(device);
+        if (keeps_pipelines) pipeline_share.enable(device, instance) catch {};
         var renderer = WorldRenderer.init(allocator, device, queue);
         renderer.setAssetRoot(session.project.root);
         // The procedural worlds stream in the Session's pump around the camera
@@ -364,6 +371,7 @@ pub const PreviewScene = struct {
             .device = device,
             .instance = instance,
             .session = session,
+            .keeps_pipelines = keeps_pipelines,
             .renderer = renderer,
             .editor_camera = FlyCamera.lookingAt(math.vec3(4.2, 3.0, 5.2), math.vec3(0, 0.6, 0)),
             .overlay = overlay,
@@ -380,6 +388,7 @@ pub const PreviewScene = struct {
         preview_measure.release(self);
         self.debug.deinit();
         self.renderer.deinit();
+        if (self.keeps_pipelines) pipeline_share.disable(self.device);
     }
 
     /// (Re)create the colour target at `width × height` pixels. The caller must
@@ -518,12 +527,18 @@ pub const PreviewScene = struct {
         return .{ .ctx = self, .vtable = &renderer_vtable };
     }
 
-    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .isMaking = isMaking, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory, .compileNs = preview_measure.compileNs };
+    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .isMaking = isMaking, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory, .compileNs = preview_measure.compileNs, .followPaths = followPathsForSession };
 
     /// Whether a picture of `world` would wait for its screen shader now.
     fn isMaking(ctx: *anyopaque, world: *const @import("../ecs/world.zig").World) bool {
         const self: *PreviewScene = @ptrCast(@alignCast(ctx));
         return self.renderer.screen_shaders.isMaking(&self.renderer, world);
+    }
+
+    /// Go on with the path-traced picture the agent waits for, between two frames.
+    fn followPathsForSession(ctx: *anyopaque, nanoseconds: u64) anyerror!bool {
+        const self: *PreviewScene = @ptrCast(@alignCast(ctx));
+        return headless.followPaths(&self.renderer, nanoseconds);
     }
 
     /// A saved camera view, through the preview's own renderer and HUD — what

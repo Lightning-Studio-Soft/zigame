@@ -162,7 +162,9 @@ const Taken = struct {
 };
 
 /// What one picture took the GPU, in the passes that a suspect has a part in: the
-/// ups and downs of the others are not laid on it.
+/// ups and downs of the others are not laid on it. Nor is the light that bounces
+/// in it: it is learned over many pictures, more of it after whatever was taken
+/// away.
 const Cost = struct {
     /// Those with light in them, and the shadows.
     lit_ns: f64 = 0,
@@ -183,6 +185,7 @@ fn draw(stage: *const Stage) anyerror!Cost {
     var cost = Cost{};
     var all_ns: f64 = 0;
     for (frame.slice()) |*pass| {
+        if (words.followsRays(pass.name.slice())) continue;
         const ns: f64 = @floatFromInt(pass.ns);
         all_ns += ns;
         if (words.isLit(pass.name.slice())) cost.lit_ns += ns;

@@ -3,9 +3,11 @@
 //! crash reports are on (docs/PRIVACY.md → "Crash reports").
 const std = @import("std");
 const wgpu = @import("wgpu");
+const forward = @import("forward_pipeline.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const submit = @import("submit.zig");
 const headless = @import("headless.zig");
+const support = @import("trace_test_support.zig");
 const crash_report = @import("../util/crash_report.zig");
 
 const allocator = std.testing.allocator;
@@ -63,6 +65,31 @@ test "a GPU error marks only the work recorded before the next submit" {
     try std.testing.expect(gpu_errors.takeSuspect());
     try std.testing.expect(!gpu_errors.takeSuspect());
     try std.testing.expectEqual(@as(u32, 1), gpu_errors.count());
+}
+
+test "a frame in pieces of which a GPU error dropped one is dropped from there on" {
+    const device = try headless.sharedDevice();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    const source = buffer(device.device, "source", wgpu.WGPUBufferUsage_CopySrc | wgpu.WGPUBufferUsage_CopyDst);
+    defer wgpu.wgpuBufferRelease(source);
+    const target = buffer(device.device, "target", wgpu.WGPUBufferUsage_CopySrc | wgpu.WGPUBufferUsage_CopyDst);
+    defer wgpu.wgpuBufferRelease(target);
+    wgpu.wgpuQueueWriteBuffer(device.queue, source, 0, &[4]u32{ 7, 7, 7, 7 }, 16);
+    var frame = forward.Submitting{ .encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, null) };
+    defer wgpu.wgpuCommandEncoderRelease(frame.encoder);
+    gpu_errors.report("validation", "a bind group names a released view");
+    frame.cut(device.device, device.queue);
+    try std.testing.expect(!frame.arrived);
+    // Nothing is wrong with the next piece, but the picture it belongs to is not whole.
+    wgpu.wgpuCommandEncoderCopyBufferToBuffer(frame.encoder, source, 0, target, 0, 16);
+    frame.cut(device.device, device.queue);
+    try std.testing.expect(!frame.arrived);
+    const held = try support.readBuffer(allocator, u32, device, target, 4);
+    defer allocator.free(held);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 0, 0, 0 }, held);
+    try std.testing.expectEqual(1, gpu_errors.droppedSubmits());
 }
 
 test "a device destroyed or released on purpose is not a lost one, and every later submit still draws" {

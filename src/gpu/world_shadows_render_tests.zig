@@ -512,6 +512,60 @@ test "shadow atlas: a budget puts lights off, and each has its turn" {
     try reference_picture.expectSame(pictures[0], pictures[2]);
 }
 
+test "shadow atlas: a film's shadows are the same whatever was drawn before it and between its pictures" {
+    const rig = try Rig.create();
+    defer rig.destroy();
+    try rig.furnish(2);
+    _ = try askFor(rig, 64);
+    for (0..8) |index| {
+        const angle = @as(f32, @floatFromInt(index)) * std.math.tau / 8;
+        _ = try rig.light(.{ @sin(angle) * 6, 2.2, @cos(angle) * 6 }, .{ .kind = .point, .intensity = 6, .range = 7 });
+    }
+    const renderer = &rig.renderers[0];
+    // Where the sun's maps were begun and how many texels a lamp's have: few pixels tell of
+    // an edge that lies elsewhere, too few for a card that doesn't draw the same bytes twice.
+    const Maps = struct { suns: [2]math.Vec, sides: [11]u32 };
+    const Shot = struct { picture: []u8, maps: Maps };
+    const Way = struct {
+        /// The picture from `step`: a little to the side, and then down to the crates.
+        fn picture(which: *Rig, step: usize) ![]u8 {
+            const down: f32 = @floatFromInt(step -| 1);
+            const aside: f32 = if (step == 0) 0 else 0.3;
+            const from: world_renderer.EntityCamera = .lookingAt(.{ aside + down, 16 - down * 2, 24 - down * 3, 1 }, .{ aside, 0, 0, 1 });
+            return headless.renderToPixels(allocator, &which.renderers[0], which.device.instance, &which.world, from.camera(), width, height, 0, null);
+        }
+    };
+    var first: [8]Shot = undefined;
+    var shots: usize = 0;
+    defer for (first[0..shots]) |shot| allocator.free(shot.picture);
+    for ([_]u64{ 1, 2 }) |number| for (&first, 0..) |*was, step| {
+        if (number == 2 and step == 2) {
+            // A lamp on its way from one size to the next would be there at once after this.
+            for (&renderer.shadow_maps.atlas.?.slots) |*slot| try expect(slot.before[0] == null);
+            // A still and a frame of the window, both from elsewhere.
+            allocator.free(try Way.picture(rig, 7));
+            try renderer.renderWithSettings(&rig.world, rig.view.camera(), &rig.targets[0], 0, .{});
+        }
+        renderer.film = true;
+        renderer.film_number = number;
+        defer renderer.film = false;
+        var shot = Shot{ .picture = try Way.picture(rig, step), .maps = undefined };
+        for (&shot.maps.suns, renderer.shadow_maps.suns[0..2]) |*begun, sun| begun.* = sun.?.anchor.center;
+        for (&shot.maps.sides, renderer.shadow_maps.atlas.?.slots[0..11]) |*side, *slot| side.* = slot.side;
+        if (number == 1) {
+            was.* = shot;
+            shots += 1;
+            continue;
+        }
+        defer allocator.free(shot.picture);
+        errdefer std.debug.print("\n[shadow atlas] the second film's picture {d}\n", .{step});
+        try expectEqual(was.maps, shot.maps);
+        try reference_picture.expectExact(rig.device.repeats, was.picture, shot.picture);
+    };
+    // Lamps did change their size on the way.
+    try expect(!std.meta.eql(first[1].maps.sides, first[7].maps.sides));
+}
+
 test "shadow atlas: a renderer is no larger for it, since renderers are handed on by value" {
     try expect(@sizeOf(@FieldType(WorldRenderer, "shadow_maps")) < 48 << 10);
 }

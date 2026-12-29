@@ -58,6 +58,56 @@ test "camera views cross MCP: list, set, a screenshot that names one, and delete
     try std.testing.expectEqual(@as(usize, 0), after.array.items.len);
 }
 
+test "a path-traced screenshot too large to wait for is answered with the command that makes it" {
+    var harness = try Harness.start();
+    defer harness.stop();
+    _ = try harness.callTool("set_camera_bookmark", "{\"slot\":4,\"name\":\"The tower\",\"position\":[0,10,20],\"look_at\":[0,0,0]}");
+    const cases = [_]struct { width: u32, height: u32, samples: u32, made: bool }{
+        .{ .width = 1920, .height = 1080, .samples = 256, .made = true },
+        .{ .width = 1280, .height = 720, .samples = 512, .made = true },
+        .{ .width = 1280, .height = 720, .samples = 1024, .made = false },
+        .{ .width = 3840, .height = 2160, .samples = 64, .made = true },
+        .{ .width = 8192, .height = 8192, .samples = 1, .made = false },
+    };
+    for (cases) |case| {
+        const arguments = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\",\"camera\":\"{s}\",\"width\":{d},\"height\":{d},\"path_traced\":{d}}}", .{ try harness.tmpPath("traced.png"), if (case.made) "The moat" else "the tower", case.width, case.height, case.samples });
+        const answer = try harness.callTool("screenshot", arguments);
+        if (case.made) {
+            // Nobody saved such a view: the op was asked, and says so.
+            try std.testing.expect((try answer.field(&.{ "result", "isError" })).bool);
+            continue;
+        }
+        const told = (try answer.field(&.{ "error", "message" })).string;
+        const command = try std.fmt.allocPrint(harness.arena(), "zigame screenshot . --size {d}x{d} --path-traced={d} --camera 4", .{ case.width, case.height, case.samples });
+        errdefer std.debug.print("answered: {s}\n", .{told});
+        try std.testing.expect(std.mem.indexOf(u8, told, command) != null);
+        // What would do instead.
+        try std.testing.expect(std.mem.indexOf(u8, told, if (case.height == 720) "651 paths a pixel" else "3840x2160") != null);
+    }
+}
+
+test "a saved view's name stays out of the command that is suggested, whatever a stranger's project calls it" {
+    var harness = try Harness.start();
+    defer harness.stop();
+    for ([_][]const u8{ "a\\\"; rm x; \\\"", "$(rm x)", "`rm x`", "a' & rm x & '", "The tower" }, 1..) |name, slot| {
+        const written = try harness.callTool("set_camera_bookmark", try std.fmt.allocPrint(harness.arena(), "{{\"slot\":{d},\"name\":\"{s}\",\"position\":[0,10,20],\"look_at\":[0,0,0]}}", .{ slot, name }));
+        try std.testing.expect((try written.field(&.{"result"})).object.get("isError") == null);
+        // By its name and by its slot.
+        for ([_][]const u8{ name, try std.fmt.allocPrint(harness.arena(), "{d}", .{slot}) }) |camera| {
+            const answer = try harness.callTool("screenshot", try std.fmt.allocPrint(harness.arena(), "{{\"camera\":\"{s}\",\"width\":1280,\"height\":720,\"path_traced\":1024}}", .{camera}));
+            const told = (try answer.field(&.{ "error", "message" })).string;
+            errdefer std.debug.print("answered: {s}\n", .{told});
+            const command = try std.fmt.allocPrint(harness.arena(), "zigame screenshot . --size 1280x720 --path-traced=1024 --camera {d}", .{slot});
+            try std.testing.expect(std.mem.endsWith(u8, told, command));
+            try std.testing.expect(std.mem.indexOf(u8, told, "rm x") == null);
+        }
+    }
+    // Nobody saved such a view: no command, and no picture that takes minutes.
+    const answer = try harness.callTool("screenshot", "{\"camera\":\"The moat\",\"width\":1280,\"height\":720,\"path_traced\":1024}");
+    const told = (try answer.field(&.{ "error", "message" })).string;
+    try std.testing.expect(std.mem.indexOf(u8, told, "list_camera_bookmarks") != null and std.mem.indexOf(u8, told, "zigame screenshot") == null);
+}
+
 test "tag colours cross MCP: list, set, refuse, back to automatic; select takes a filter" {
     var harness = try Harness.start();
     defer harness.stop();

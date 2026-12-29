@@ -19,8 +19,10 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const forward = @import("forward_pipeline.zig");
 const passes = @import("passes.zig");
+const pipeline_builder = @import("pipeline_builder.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const submit = @import("submit.zig");
+const sun_asks = @import("sun_asks.zig");
 const texture_mod = @import("../assets/texture.zig");
 const ground_rules = @import("../terrain/ground_rules.zig");
 
@@ -116,17 +118,48 @@ pub const Ground = struct {
     }
 };
 
+/// All that one of these pipelines is made from (`gpu/pipeline_builder.zig`).
+pub const Recipe = struct {
+    base: forward.PipelineBase,
+    layout: wgpu.WGPUBindGroupLayout,
+    /// Null has the shader compiled for this pipeline alone.
+    module: wgpu.WGPUShaderModule,
+    variant: forward.LitVariant,
+
+    pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
+        const own = if (self.module == null) createModule(self.base, self.variant) else null;
+        defer if (own) |module| pipeline_share.releaseShaderModule(module);
+        return self.base.createLayered(own orelse self.module, self.variant, .{
+            .layout = self.layout,
+            .fragment_entry = if (self.variant.hdr) "fs_ground_hdr" else "fs_ground",
+            .constants = &.{},
+        });
+    }
+};
+
+/// Which suns the module of `variant` has to draw. Where light bounces Windows' software
+/// driver drew the ground nearly black with a soft sun's rays in its shader, whichever sun
+/// shone: there it has a hard edge under a soft one too (docs/RENDERING.md -> "Traps"). It has it
+/// before that light is in as well, which comes in shaders made from the same text (`pipeline_share.Twin`).
+pub fn sunsOf(base: forward.PipelineBase, variant: forward.LitVariant) sun_asks.Suns {
+    return if (base.misreads_rays) .hard else base.suns(variant);
+}
+
+fn createModule(base: forward.PipelineBase, variant: forward.LitVariant) wgpu.WGPUShaderModule {
+    return forward.createLitShader(base.device, "height_ground_shader", module_src, sunsOf(base, variant));
+}
+
 /// What a frame with ground materials needs besides the scene's own; one in
 /// every `ForwardPipeline`.
 pub const GroundPipelines = struct {
     made: ?Made = null,
     keys: [max_pipelines]forward.LitVariant = undefined,
-    pipelines: [max_pipelines]wgpu.WGPURenderPipeline = undefined,
+    pipelines: [max_pipelines]pipeline_builder.Slot = undefined,
     built: u32 = 0,
 
     const Made = struct {
         layout: wgpu.WGPUBindGroupLayout,
-        module: ?wgpu.WGPUShaderModule = null,
+        modules: forward.LitModules = .{},
         sampler: wgpu.WGPUSampler,
         mask_sampler: wgpu.WGPUSampler,
         blank_colors: Texture,
@@ -141,13 +174,13 @@ pub const GroundPipelines = struct {
     };
 
     pub fn deinit(self: *GroundPipelines) void {
-        for (self.pipelines[0..self.built]) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        for (self.pipelines[0..self.built]) |*slot| slot.release();
         if (self.made) |*made| {
             if (made.copy) |*copy| copy.deinit();
             made.blank_colors.deinit();
             made.blank_normals.deinit();
             made.blank_masks.deinit();
-            if (made.module) |module| pipeline_share.releaseShaderModule(module);
+            made.modules.deinit();
             wgpu.wgpuSamplerRelease(made.sampler);
             wgpu.wgpuSamplerRelease(made.mask_sampler);
             pipeline_share.releaseBindGroupLayout(made.layout);
@@ -173,32 +206,44 @@ pub const GroundPipelines = struct {
     pub fn pipelineFor(self: *const GroundPipelines, owner: *const forward.ForwardPipeline, draw: forward.DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
         if (draw.ground == null) return null;
         const variant = variantOf(owner, draw, hdr);
-        return self.find(variant) orelse self.find(variant.underOtherSun());
+        return self.ready(variant) orelse self.ready(variant.underOtherSun());
     }
 
     fn variantOf(owner: *const forward.ForwardPipeline, draw: forward.DrawCommand, hdr: bool) forward.LitVariant {
         var variant = owner.litVariant(draw, hdr);
         variant.toon = false;
+        // One pipeline for either sun, whose texts are the same.
+        if (owner.misreads_rays) variant.soft_sun = false;
         return variant;
     }
 
-    fn find(self: *const GroundPipelines, variant: forward.LitVariant) ?wgpu.WGPURenderPipeline {
-        for (self.keys[0..self.built], self.pipelines[0..self.built]) |known, pipeline| if (known == variant) return pipeline;
-        return null;
+    fn find(self: *const GroundPipelines, variant: forward.LitVariant) ?usize {
+        return std.mem.indexOfScalar(forward.LitVariant, self.keys[0..self.built], variant);
     }
 
-    fn ensurePipeline(self: *GroundPipelines, owner: *const forward.ForwardPipeline, variant: forward.LitVariant) void {
-        if (self.built == max_pipelines or self.find(variant) != null or variant.skinned) return;
-        if (owner.makesDo() and self.find(variant.underOtherSun()) != null) return;
+    /// The pipeline of `variant`, if that is there.
+    fn ready(self: *const GroundPipelines, variant: forward.LitVariant) ?wgpu.WGPURenderPipeline {
+        const place = self.find(variant) orelse return null;
+        return if (self.pipelines[place].pipeline) |made| made else null;
+    }
+
+    fn ensurePipeline(self: *GroundPipelines, owner: *forward.ForwardPipeline, variant: forward.LitVariant) void {
+        if (self.ready(variant) != null or variant.skinned) return;
+        const stands = owner.makesDo() and self.ready(variant.underOtherSun()) != null;
+        if (stands and !owner.misses(variant.soft_sun)) return;
+        if (self.find(variant) == null) {
+            if (self.built == max_pipelines) return;
+            self.keys[self.built] = variant;
+            self.pipelines[self.built] = .{};
+            self.built += 1;
+        }
         const made = &self.made.?;
-        if (made.module == null) made.module = forward.createShaderModule(owner.device, "height_ground_shader", module_src);
-        self.keys[self.built] = variant;
-        self.pipelines[self.built] = owner.createLayeredPipeline(made.module.?, variant, .{
-            .layout = made.layout,
-            .fragment_entry = if (variant.hdr) "fs_ground_hdr" else "fs_ground",
-            .constants = &.{},
-        });
-        self.built += 1;
+        const base = owner.base();
+        const module = made.modules.place(sunsOf(base, variant), false);
+        // A thread compiles its own.
+        if (module.* == null and !stands) module.* = createModule(base, variant);
+        const other = if (self.find(variant.underOtherSun())) |place| &self.pipelines[place] else null;
+        _ = owner.eitherOf(&self.pipelines[self.find(variant).?], other, true, .{ .ground = .{ .base = base, .layout = made.layout, .module = module.*, .variant = variant } });
     }
 
     fn ensureMade(self: *GroundPipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) *Made {

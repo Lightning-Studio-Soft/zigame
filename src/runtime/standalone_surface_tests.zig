@@ -404,14 +404,14 @@ test "a game that is closed while pipelines are still made is silent at once, an
     try game.session.ops().playSound(.{ .clip = "assets/coin.wav" });
     const playing = sound.oneShotCount();
     try expect(playing > 0);
-    try expect(!standalone.endsLater(game.session, &made.builder));
+    try expect(!standalone.endsLater(game.session, &graphics.renderer));
     try std.testing.expectEqual(playing, sound.oneShotCount());
 
     // The workers are given something, and are never done with it.
     try first_use.hold(&made.builder);
     made.builder.begin(allocator, true);
     try expect(made.builder.sendAhead(.{ .base = made.base(), .module = null, .variant = .{ .toon = true } }));
-    try expect(standalone.endsLater(game.session, &made.builder));
+    try expect(standalone.endsLater(game.session, &graphics.renderer));
     try std.testing.expectEqual(0, sound.oneShotCount());
 }
 
@@ -468,7 +468,7 @@ test "a match hears of a game whose frame waits for the driver, and a game that 
     try first_use.hold(&made.builder);
     made.builder.begin(allocator, true);
     try expect(made.builder.sendAhead(.{ .base = made.base(), .module = null, .variant = .{ .toon = true } }));
-    try expect(standalone.endsLater(game.session, &made.builder));
+    try expect(standalone.endsLater(game.session, &graphics.renderer));
     try expect(game.session.net_live == null);
     network.advance(16);
     try other.update(now_ms);

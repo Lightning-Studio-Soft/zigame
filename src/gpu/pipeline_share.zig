@@ -20,6 +20,9 @@
 //! **A pipeline is compiled outside the lock**: that takes seconds where the
 //! driver is slow (`lit_ahead.zig`), and only who asks for that same one waits
 //! for it.
+//!
+//! **What reads the light that bounces has a twin that doesn't** (`Twin`): the
+//! share knows the one from the other, and has it made before a frame asks for it.
 const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
@@ -51,13 +54,119 @@ pub const Counts = struct {
     }
 };
 
+/// **The other form of a pipeline that was asked for without the light probes**
+/// (`forward_pipeline.probeConstants`): the same in all else, whatever draws with
+/// it. A window that is to show light that bounces has them made beside its frames
+/// (`light_behind.zig`), and finds each here when it asks for it.
+pub const Twin = struct {
+    room: std.heap.ArenaAllocator,
+    description: union(enum) { render: wgpu.WGPURenderPipelineDescriptor, compute: wgpu.WGPUComputePipelineDescriptor },
+    /// When the one without was last asked for (`now`).
+    asked: u64,
+    state: enum { missing, making, there } = .missing,
+
+    /// The switch, as every shader that has one calls it.
+    pub const name = "PROBE_LIT";
+
+    fn of(kind: Kind, descriptor: *const anyopaque) error{OutOfMemory}!*Twin {
+        const self = try allocator.create(Twin);
+        errdefer allocator.destroy(self);
+        self.* = .{ .room = .init(allocator), .description = undefined, .asked = 0 };
+        errdefer self.room.deinit();
+        const arena = self.room.allocator();
+        switch (kind) {
+            .render_pipeline => {
+                var copy = @as(*const wgpu.WGPURenderPipelineDescriptor, @ptrCast(@alignCast(descriptor))).*;
+                copy.label = try text(arena, copy.label);
+                copy.vertex.entryPoint = try text(arena, copy.vertex.entryPoint);
+                copy.vertex.constants = try switched(arena, copy.vertex.constantCount, copy.vertex.constants);
+                const buffers = try arena.dupe(wgpu.WGPUVertexBufferLayout, slice(wgpu.WGPUVertexBufferLayout, copy.vertex.bufferCount, copy.vertex.buffers));
+                for (buffers) |*buffer| buffer.attributes = (try arena.dupe(wgpu.WGPUVertexAttribute, slice(wgpu.WGPUVertexAttribute, buffer.attributeCount, buffer.attributes))).ptr;
+                copy.vertex.buffers = buffers.ptr;
+                if (copy.depthStencil != null) copy.depthStencil = &(try arena.dupe(wgpu.WGPUDepthStencilState, copy.depthStencil[0..1]))[0];
+                if (copy.fragment != null) {
+                    const fragment = &(try arena.dupe(wgpu.WGPUFragmentState, copy.fragment[0..1]))[0];
+                    fragment.entryPoint = try text(arena, fragment.entryPoint);
+                    fragment.constants = try switched(arena, fragment.constantCount, fragment.constants);
+                    const targets = try arena.dupe(wgpu.WGPUColorTargetState, slice(wgpu.WGPUColorTargetState, fragment.targetCount, fragment.targets));
+                    for (targets) |*target| if (target.blend != null) {
+                        target.blend = &(try arena.dupe(wgpu.WGPUBlendState, target.blend[0..1]))[0];
+                    };
+                    fragment.targets = targets.ptr;
+                    copy.fragment = fragment;
+                }
+                self.description = .{ .render = copy };
+            },
+            .compute_pipeline => {
+                var copy = @as(*const wgpu.WGPUComputePipelineDescriptor, @ptrCast(@alignCast(descriptor))).*;
+                copy.label = try text(arena, copy.label);
+                copy.compute.entryPoint = try text(arena, copy.compute.entryPoint);
+                copy.compute.constants = try switched(arena, copy.compute.constantCount, copy.compute.constants);
+                self.description = .{ .compute = copy };
+            },
+            else => unreachable,
+        }
+        return self;
+    }
+
+    fn destroy(self: *Twin) void {
+        self.room.deinit();
+        allocator.destroy(self);
+    }
+
+    fn text(arena: std.mem.Allocator, view: wgpu.WGPUStringView) error{OutOfMemory}!wgpu.WGPUStringView {
+        const kept_text = try arena.dupe(u8, textOf(view));
+        return .{ .data = if (view.data == null) null else kept_text.ptr, .length = kept_text.len };
+    }
+
+    fn slice(comptime T: type, count: usize, items: [*c]const T) []const T {
+        return if (count == 0) &.{} else items[0..count];
+    }
+
+    fn switched(arena: std.mem.Allocator, count: usize, entries: [*c]const wgpu.WGPUConstantEntry) error{OutOfMemory}![*c]const wgpu.WGPUConstantEntry {
+        const own = try arena.dupe(wgpu.WGPUConstantEntry, slice(wgpu.WGPUConstantEntry, count, entries));
+        for (own) |*entry| {
+            entry.key = try text(arena, entry.key);
+            if (std.mem.eql(u8, textOf(entry.key), name)) entry.value = 1;
+        }
+        return own.ptr;
+    }
+
+    /// Whether what `descriptor` says could read the light and doesn't.
+    fn isWithout(descriptor: anytype) bool {
+        return switch (@typeInfo(@TypeOf(descriptor)).pointer.child) {
+            wgpu.WGPURenderPipelineDescriptor => isOff(descriptor.vertex.constantCount, descriptor.vertex.constants) or
+                (descriptor.fragment != null and isOff(descriptor.fragment.*.constantCount, descriptor.fragment.*.constants)),
+            wgpu.WGPUComputePipelineDescriptor => isOff(descriptor.compute.constantCount, descriptor.compute.constants),
+            else => false,
+        };
+    }
+
+    fn isOff(count: usize, entries: [*c]const wgpu.WGPUConstantEntry) bool {
+        for (slice(wgpu.WGPUConstantEntry, count, entries)) |entry| if (entry.value == 0 and std.mem.eql(u8, textOf(entry.key), name)) return true;
+        return false;
+    }
+};
+
 const Object = struct {
     kind: Kind,
     handle: *anyopaque,
+    /// Of a pipeline without the light probes: the one with them.
+    twin: ?*Twin = null,
     /// References callers have been given and not released.
     refs: usize = 0,
+    /// Of a pipeline: the modules it is made from.
+    modules: [2]?*anyopaque = @splat(null),
     /// Of a pipeline layout: how many bind group layouts it names.
     groups: usize = 0,
+
+    /// Not kept any longer: `key` is what it was kept by.
+    fn drop(self: *Object, key: []const u8) void {
+        _ = kept.remove(@intFromPtr(self.handle));
+        releaseRaw(self.kind, self.handle);
+        allocator.free(key);
+        allocator.destroy(self);
+    }
 };
 
 /// A pipeline that a thread compiles just now.
@@ -82,6 +191,9 @@ const Device = struct {
     making: std.StringHashMapUnmanaged(*Making) = .empty,
     asked: PerKind = .initFill(0),
     made: PerKind = .initFill(0),
+    /// Every `Object.twin`, and how often one of those without was asked for.
+    twins: std.ArrayList(*Twin) = .empty,
+    without: u64 = 0,
 
     fn counts(self: *const Device) Counts {
         var result: Counts = .{ .asked = self.asked, .made = self.made };
@@ -92,9 +204,41 @@ const Device = struct {
         }
         return result;
     }
+
+    fn noteAsked(self: *Device, object: *const Object) void {
+        const twin = object.twin orelse return;
+        self.without += 1;
+        twin.asked = self.without;
+    }
+
+    /// Drop `module` and all that is made from it.
+    fn forget(self: *Device, module: *anyopaque) void {
+        // What is compiled now may be made from it, and is kept by its address.
+        if (self.making.count() > 0) return;
+        for (self.twins.items) |twin| if (twin.state == .making) return;
+        while (self.madeFrom(module)) |key| {
+            const object = self.objects.fetchRemove(key).?.value;
+            if (object.twin) |twin| {
+                _ = self.twins.swapRemove(std.mem.indexOfScalar(*Twin, self.twins.items, twin).?);
+                twin.destroy();
+            }
+            object.drop(key);
+        }
+    }
+
+    /// What something that is `module`, or made from it, is kept by.
+    fn madeFrom(self: *const Device, module: *anyopaque) ?[]const u8 {
+        var objects = self.objects.iterator();
+        while (objects.next()) |pair| {
+            const object = pair.value_ptr.*;
+            if (object.handle == module or std.mem.indexOfScalar(?*anyopaque, &object.modules, module) != null) return pair.key_ptr.*;
+        }
+        return null;
+    }
 };
 
-const allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
+/// For what the pipelines' threads hold a moment too.
+pub const allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
 var devices: std.ArrayList(*Device) = .empty;
 /// Every kept object by its handle, for a key's handles and for `release*`.
 var kept: std.AutoHashMapUnmanaged(usize, *Object) = .empty;
@@ -141,14 +285,10 @@ pub fn disable(device: wgpu.WGPUDevice) void {
         lock();
     }
     entry.making.deinit(allocator);
+    for (entry.twins.items) |twin| twin.destroy();
+    entry.twins.deinit(allocator);
     var objects = entry.objects.iterator();
-    while (objects.next()) |pair| {
-        const object = pair.value_ptr.*;
-        _ = kept.remove(@intFromPtr(object.handle));
-        releaseRaw(object.kind, object.handle);
-        allocator.free(pair.key_ptr.*);
-        allocator.destroy(object);
-    }
+    while (objects.next()) |pair| pair.value_ptr.*.drop(pair.key_ptr.*);
     entry.objects.deinit(allocator);
     for (devices.items, 0..) |candidate, index| {
         if (candidate == entry) {
@@ -244,6 +384,73 @@ pub fn computePipeline(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUComp
     return obtain(.compute_pipeline, device, descriptor);
 }
 
+/// Whether what `device` is asked for is kept.
+pub fn isKept(device: wgpu.WGPUDevice) bool {
+    lock();
+    defer unlock();
+    return find(device orelse return false) != null;
+}
+
+/// A moment for `nextTwin`: what is asked for from here on is asked later.
+pub fn now(device: wgpu.WGPUDevice) u64 {
+    lock();
+    defer unlock();
+    const entry = find(device orelse return 0) orelse return 0;
+    return entry.without;
+}
+
+/// How many twins of what was asked for after `since` are not there.
+pub fn twinsLeft(device: wgpu.WGPUDevice, since: u64) usize {
+    lock();
+    defer unlock();
+    const entry = find(device orelse return 0) orelse return 0;
+    var left: usize = 0;
+    for (entry.twins.items) |twin| left += @intFromBool(twin.asked > since and twin.state != .there);
+    return left;
+}
+
+/// One of them that nobody makes yet, for `makeTwin`.
+pub fn nextTwin(device: wgpu.WGPUDevice, since: u64) ?*Twin {
+    lock();
+    defer unlock();
+    const entry = find(device orelse return null) orelse return null;
+    for (entry.twins.items) |twin| if (twin.asked > since and twin.state == .missing) {
+        twin.state = .making;
+        return twin;
+    };
+    return null;
+}
+
+/// Have `twin` there, on whatever thread. One that wgpu refuses is told of when a frame asks.
+pub fn makeTwin(device: wgpu.WGPUDevice, twin: *Twin) void {
+    switch (twin.description) {
+        .render => |*description| if (renderPipeline(device, description)) |made| releaseRenderPipeline(made),
+        .compute => |*description| if (computePipeline(device, description)) |made| releaseComputePipeline(made),
+    }
+    lock();
+    defer unlock();
+    twin.state = .there;
+}
+
+/// A twin that was to be made will not be.
+pub fn dropTwin(twin: *Twin) void {
+    lock();
+    defer unlock();
+    twin.state = .missing;
+}
+
+/// Let go of the shader that `pipeline` is made from, and of all that is made
+/// from it: a game's own, whose file changed. Nobody asks for these again, and
+/// who edits a shader all day would fill the memory with them. What callers
+/// hold stays theirs. While a pipeline is compiled all of it stays.
+pub fn forgetShaderOf(pipeline: wgpu.WGPURenderPipeline) void {
+    lock();
+    defer unlock();
+    const object = kept.get(@intFromPtr(pipeline orelse return)) orelse return;
+    const module = object.modules[0] orelse return;
+    for (devices.items) |entry| entry.forget(module);
+}
+
 /// `wgpuShaderModuleRelease` for what `shaderModule` gave.
 pub fn releaseShaderModule(module: wgpu.WGPUShaderModule) void {
     giveBack(module);
@@ -307,6 +514,11 @@ pub threadlocal var alone = false;
 
 pub fn pipelinesMade() usize {
     return pipelines_made.load(.monotonic);
+}
+
+/// A frame waits for `count` pipelines that threads make for it (`together.zig`).
+pub fn countMade(count: usize) void {
+    _ = pipelines_made.fetchAdd(count, .monotonic);
 }
 
 /// Nanoseconds the threads that draw have waited for pipelines, on every device:
@@ -438,6 +650,7 @@ fn obtain(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Han
     while (true) {
         if (entry.objects.get(key.bytes.items)) |object| {
             defer unlock();
+            entry.noteAsked(object);
             addRef(kind, object.handle);
             object.refs += 1;
             return @ptrCast(object.handle);
@@ -475,6 +688,7 @@ fn obtain(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Han
         return createRaw(kind, device, descriptor);
     }
     const object = keep(kind, entry, key.bytes.items, handle) catch return made;
+    object.modules = modulesOf(kind, descriptor);
     if (kind == .pipeline_layout) object.groups = descriptor.bindGroupLayoutCount;
     addRef(kind, handle);
     object.refs += 1;
@@ -514,9 +728,24 @@ fn compile(comptime kind: Kind, entry: *Device, device: wgpu.WGPUDevice, descrip
         return createRaw(kind, device, descriptor);
     }
     const object = keep(kind, entry, key, handle) catch return made;
+    object.modules = modulesOf(kind, descriptor);
+    if (Twin.isWithout(descriptor)) if (Twin.of(kind, descriptor)) |twin| {
+        if (entry.twins.append(allocator, twin)) object.twin = twin else |_| twin.destroy();
+    } else |_| {};
+    entry.noteAsked(object);
     addRef(kind, handle);
     object.refs += 1;
     return made;
+}
+
+/// Whether wgpu refused `pipeline`, for whoever made it out of a frame's way and has no
+/// error scope to hear it. Never on a device that shares nothing.
+pub fn isRefused(device: wgpu.WGPUDevice, pipeline: wgpu.WGPURenderPipeline) bool {
+    if (pipeline == null) return true;
+    lock();
+    defer unlock();
+    const entry = find(device orelse return false) orelse return false;
+    return !isSound(.render_pipeline, device, entry.instance, pipeline);
 }
 
 /// Whether wgpu made `pipeline`: one that it refused is a handle all the same,
@@ -539,6 +768,14 @@ pub fn isWhole(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance, pipeline: w
     lock();
     defer unlock();
     return isSound(.render_pipeline, device, instance, pipeline);
+}
+
+fn modulesOf(comptime kind: Kind, descriptor: anytype) [2]?*anyopaque {
+    return switch (kind) {
+        .render_pipeline => .{ descriptor.vertex.module, if (descriptor.fragment != null) descriptor.fragment.*.module else null },
+        .compute_pipeline => .{ descriptor.compute.module, null },
+        else => @splat(null),
+    };
 }
 
 fn keep(kind: Kind, entry: *Device, key: []const u8, handle: *anyopaque) error{OutOfMemory}!*Object {
@@ -577,6 +814,12 @@ fn popClean(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance) bool {
     return reply.settled and reply.clean;
 }
 
+fn textOf(view: wgpu.WGPUStringView) []const u8 {
+    if (view.data == null) return "";
+    if (view.length == std.math.maxInt(usize)) return std.mem.span(@as([*:0]const u8, @ptrCast(view.data)));
+    return view.data[0..view.length];
+}
+
 /// A description written out field by field: what two descriptions are
 /// compared by. `describe` answers false for one the share cannot compare.
 const Key = struct {
@@ -600,12 +843,7 @@ const Key = struct {
     }
 
     fn string(self: *Key, view: wgpu.WGPUStringView) void {
-        const text: []const u8 = if (view.data == null)
-            ""
-        else if (view.length == std.math.maxInt(usize))
-            std.mem.span(@as([*:0]const u8, @ptrCast(view.data)))
-        else
-            view.data[0..view.length];
+        const text = textOf(view);
         self.number(@as(u64, text.len));
         self.byte(@intFromBool(view.data != null));
         self.raw(text);

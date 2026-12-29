@@ -1,5 +1,5 @@
 //! **What a soft sun's shadow answers from the blocks of its map is what its reads
-//! would give**, bit for bit but for the last one of a sum (`sun_known` in `pbr.wgsl`,
+//! would give**, bit for bit but for the last one of a sum (`sun_known` in `sun_soft.wgsl`,
 //! docs/RENDERING.md → "Soft shadows"), also where a picture seldom looks: a search that
 //! ends just past what a level of the blocks knows, a pixel on the line between two texels
 //! or at the map's edge, a surface a hair before or behind another. A compute pass asks
@@ -58,12 +58,14 @@ const Found = extern struct {
     lit: u32 = 0,
     dark: u32 = 0,
     between: u32 = 0,
+    /// Those that hang on the last bit of a sum (`lookup_hair`).
+    rounded: u32 = 0,
     /// Of the first that is wrong: where it is, in texels, its depth, how wide it searches, and both answers.
     first: [8]f32 = @splat(0),
 };
 
 const places =
-    \\struct LookupFound { wrong: atomic<u32>, lit: atomic<u32>, dark: atomic<u32>, between: atomic<u32>, first: array<f32, 8> };
+    \\struct LookupFound { wrong: atomic<u32>, lit: atomic<u32>, dark: atomic<u32>, between: atomic<u32>, rounded: atomic<u32>, first: array<f32, 8> };
     \\@group(1) @binding(0) var<uniform> lookup_seed: vec4<u32>;
     \\@group(1) @binding(1) var<storage, read_write> lookup_found: LookupFound;
     \\fn lookup_next(state: ptr<function, u32>) -> f32 {
@@ -74,6 +76,11 @@ const places =
     \\// What a point's quad hears of its rays, and what the point makes of them and of the quad's.
     \\var<private> lookup_rays: vec4<f32> = vec4<f32>(0.0);
     \\var<private> lookup_shared: f32 = 0.0;
+    \\// By so many times what a sum may be rounded the point lies deeper.
+    \\var<private> lookup_hair: f32 = 0.0;
+    \\fn lookup_differs(heard: vec4<f32>, known: f32, again: vec4<f32>, read: f32) -> bool {
+    \\    return bitcast<u32>(heard.x) != bitcast<u32>(again.x) || !all(abs(heard - again) <= lookup_close * abs(again)) || !(abs(known - read) <= lookup_close);
+    \\}
     \\@compute @workgroup_size(16, 16)
     \\fn cs_lookup(@builtin(global_invocation_id) id: vec3<u32>) {
     \\    var state = (id.x * 73856093u) ^ (id.y * 19349663u) ^ (lookup_seed.x * 83492791u);
@@ -108,7 +115,18 @@ const places =
     \\    let heard = vec4<f32>(lookup_rays.xyz, lookup_shared);
     \\    let read = lookup_ask(layer, uv, depth, vec4<f32>(params.xyz, 0.0), turned, lookup_tilt);
     \\    let again = vec4<f32>(lookup_rays.xyz, lookup_shared);
-    \\    let differs = bitcast<u32>(heard.x) != bitcast<u32>(again.x) || !all(abs(heard - again) <= lookup_close * abs(again)) || !(abs(known - read) <= lookup_close);
+    \\    var differs = lookup_differs(heard, known, again, read);
+    \\    if (differs) {
+    \\        // A compiler may round a sum one way where the blocks are asked and another where they aren't, and a comparison may hang on
+    \\        // that: of four million answers one on Metal. So what the reads alone say of a point a hair nearer or deeper is right as well.
+    \\        for (var hair = -2; hair <= 2 && differs; hair = hair + 1) {
+    \\            lookup_hair = 0.5 * f32(hair);
+    \\            let beside = lookup_ask(layer, uv, depth, vec4<f32>(params.xyz, 0.0), turned, lookup_tilt);
+    \\            differs = lookup_differs(heard, known, vec4<f32>(lookup_rays.xyz, lookup_shared), beside);
+    \\        }
+    \\        lookup_hair = 0.0;
+    \\        if (!differs) { atomicAdd(&lookup_found.rounded, 1u); }
+    \\    }
     \\    if (read == 1.0) { atomicAdd(&lookup_found.lit, 1u); } else if (read == 0.0) { atomicAdd(&lookup_found.dark, 1u); } else { atomicAdd(&lookup_found.between, 1u); }
     \\    if (differs && atomicAdd(&lookup_found.wrong, 1u) == 0u) {
     \\        lookup_found.first = array<f32, 8>(uv.x * side, uv.y * side, f32(layer), depth, search, known, read, 0.0);
@@ -140,6 +158,8 @@ const slopes =
     \\        slope = vec2<f32>(0.0004, -0.0003);
     \\        stands = 0.6 + dot(at - floor(at / side) * side - 256.5, slope) - pow(10.0, -2.0 - 5.0 * tilt.w);
     \\    }
+    \\    // The last bits of the depth, and of the place in the map times the slope.
+    \\    stands = stands + lookup_hair * (1.2e-7 + 3e-5 * (abs(slope.x) + abs(slope.y)));
     \\    // What throws a shadow may have to lie further before the surface than what is asked about.
     \\    let spare = max(tilt.w - 0.5, 0.0) * pow(10.0, -1.0 - 5.0 * tilt.x);
     \\    // And the surface as much deeper as a point is moved off it.
@@ -262,6 +282,7 @@ fn ask(way: Way) !Found {
         const found: *const Found = @ptrCast(@alignCast(bytes));
         if (sum.wrong == 0) sum.first = found.first;
         sum.wrong += found.wrong;
+        sum.rounded += found.rounded;
         sum.lit += found.lit;
         sum.dark += found.dark;
         sum.between += found.between;
@@ -275,8 +296,10 @@ test "a soft sun's shadow answers from the blocks what its map's reads would giv
 
 fn sameBothWays(way: Way) !void {
     const found = try ask(way);
-    if (found.wrong > 0) std.debug.print("[sun blocks] {s}: {d} of {d} answers differ; the first at texel {d:.4} {d:.4} of layer {d}, depth {d}, a search of {d} texels: {d} from the blocks and {d} from the reads\n", .{ @tagName(way), found.wrong, rounds * across * across, found.first[0], found.first[1], found.first[2], found.first[3], found.first[4], found.first[5], found.first[6] });
+    if (found.wrong > 0) std.debug.print("[sun blocks] {s}: {d} of {d} answers differ and {d} hang on a last bit; the first at texel {d:.4} {d:.4} of layer {d}, depth {d}, a search of {d} texels: {d} from the blocks and {d} from the reads\n", .{ @tagName(way), found.wrong, rounds * across * across, found.rounded, found.first[0], found.first[1], found.first[2], found.first[3], found.first[4], found.first[5], found.first[6] });
     try std.testing.expectEqual(0, found.wrong);
+    errdefer std.debug.print("[sun blocks] {s}: {any}\n", .{ @tagName(way), found });
+    try std.testing.expect(found.rounded <= 8);
     // It asked in the light, in the dark and in the edge between.
     for ([_]u32{ found.lit, found.dark, found.between }) |count| try std.testing.expect(count > rounds * across * across / 20);
 }

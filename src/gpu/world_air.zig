@@ -196,6 +196,9 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .depth = depthOf(projection),
         .sun = sunOf(input.lights),
         .sky_light = .{ mean[0] * sky_scale, mean[1] * sky_scale, mean[2] * sky_scale },
+        .probes = self.bounced.used != null,
+        .bounces = if (self.bounced.used) |field| @backingInt(field.quality) else 0,
+        .coming_in = if (self.bounced.used) |field| field.shows < 1 else false,
         .sun_map = if (sunCasts(input.lights)) .{ self.pipeline.sun_shadow_size, self.pipeline.sun_shadow_layers } else .{ 0, 0 },
         .behind = if (self.pipeline.watched and !self.pipeline.builder.alone) &self.pipeline.builder else null,
     }) orelse {
@@ -211,6 +214,13 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .air = begun.lookup,
         .sky = if (self.full_sky != null) sky_model.lookup(input.environment, &self.atmosphere_frame.?, begun.sky_row, planes.far) else .{},
     };
+}
+
+/// The picture an HDRI sky shows in this frame, where the sky pass has it from:
+/// with air, the air's atlas stands where it was.
+pub fn panoramaOf(self: *const WorldRenderer) wgpu.WGPUTextureView {
+    if (self.pipeline.sky_instead != null) if (self.air) |*state| return state.sky_view;
+    return self.pipeline.env_views[1];
 }
 
 /// What `projection` makes of a view depth: the first of these and the second divided by it, or times it where a
@@ -231,6 +241,7 @@ pub fn warm(self: *WorldRenderer, world: *const World, settings: rendering_setti
     const rows = quality.grid(!adapter_class.isOwnCard()).height;
     if (air_blocks.acrossOf(world_lighting.sunMapSize(world), rows) == 0) return false;
     if (self.air == null) self.air = .{ .air = .init(self.device, self.queue) };
+    self.air.?.air.probes = self.pipeline.probes;
     self.air.?.air.orderBlocks(builder);
     return true;
 }

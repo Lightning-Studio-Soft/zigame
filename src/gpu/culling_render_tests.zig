@@ -243,7 +243,7 @@ test "where shadows are soft, a caster further out of view still darkens the pic
     // three to the right.
     var over: world_renderer.EntityCamera = .{ .pos = .{ 0, 3, 0, 0 }, .forward = .{ 0, -1, 0, 0 }, .up = .{ 0, 0, -1, 0 }, .fov_y = 1, .near = 0.1, .far = 100, .mode = .orthographic, .ortho_size = 2 };
     const device = try headless.sharedDevice();
-    for ([_]components.LightKind{ .directional, .spot }, [_][3]f32{ .{ 0.2, 0.25, 0.3 }, .{ 0.7, 0.8, 0.9 } }) |kind, outs| {
+    for ([_]components.LightKind{ .directional, .spot }, [_][3]f32{ .{ 0.05, 0.1, 0.15 }, .{ 0.7, 0.8, 0.9 } }) |kind, outs| {
         var world = World.init(allocator);
         defer world.deinit();
         const floor = try addMesh(&world, "plane", "white", math.vec3(0, 0, 0), false);

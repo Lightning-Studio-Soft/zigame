@@ -13,7 +13,7 @@
 
 @group(1) @binding(3) var sun_blocks: texture_2d<u32>;
 @group(1) @binding(4) var between_blocks: sampler;
-/// The depth of the farthest thing the frame before saw in each column of cells and those around it.
+/// The farthest depth of what hides the most in this frame, in each column of cells and those around it.
 @group(1) @binding(5) var farthest_seen: texture_2d<f32>;
 
 /// Whether a cell can know which share of it the sun reaches (`plain` in air.wgsl). `air_sun_points.wgsl` says no.

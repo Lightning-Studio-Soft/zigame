@@ -33,7 +33,7 @@ pub const surface_src = @embedFile("../shaders/surface_layout.wgsl") ++ @embedFi
 /// `source` with a slot more at the end of `VertexOut`, which `io` ends with.
 fn handingOnRest(comptime source: []const u8, comptime io: []const u8) []const u8 {
     const close = "};\n";
-    const at = @embedFile("../shaders/scene_uniforms.wgsl").len + @embedFile("../shaders/environment.wgsl").len + io.len - close.len;
+    const at = @embedFile("../shaders/scene_uniforms.wgsl").len + @embedFile("../shaders/environment.wgsl").len + @embedFile("../shaders/light_probes.wgsl").len + io.len - close.len;
     if (!std.mem.eql(u8, source[at..][0..close.len], close) or !std.mem.eql(u8, io[io.len - close.len ..], close)) @compileError("VertexOut is not the last thing of its file");
     return source[0..at] ++ "    @location(12) at_rest: vec3<f32>,\n" ++ source[at..];
 }
@@ -162,7 +162,7 @@ pub const Recipe = struct {
     parts: PartSet,
 
     pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
-        const own = if (self.module == null) createModule(self.base.device, self.variant.skinned) else null;
+        const own = if (self.module == null) createModule(self.base, self.variant) else null;
         defer if (own) |module| pipeline_share.releaseShaderModule(module);
         return self.base.createLayered(own orelse self.module, self.variant, .{
             .layout = self.layout,
@@ -173,8 +173,8 @@ pub const Recipe = struct {
     }
 };
 
-fn createModule(device: wgpu.WGPUDevice, skinned: bool) wgpu.WGPUShaderModule {
-    return forward.createShaderModule(device, "surface_shader", module_src[@intFromBool(skinned)]);
+fn createModule(base: forward.PipelineBase, variant: forward.LitVariant) wgpu.WGPUShaderModule {
+    return forward.createLitShader(base.device, "surface_shader", module_src[@intFromBool(variant.skinned)], base.suns(variant));
 }
 
 /// What a frame with such surfaces needs besides the scene's own.
@@ -218,7 +218,7 @@ pub const SurfacePipelines = struct {
 
     const Made = struct {
         layout: wgpu.WGPUBindGroupLayout,
-        modules: [2]wgpu.WGPUShaderModule = .{ null, null },
+        modules: forward.LitModules = .{},
         params: wgpu.WGPUBuffer,
         params_capacity: u32,
         wears: wgpu.WGPUBuffer,
@@ -235,7 +235,7 @@ pub const SurfacePipelines = struct {
         self.forgetGroups();
         if (self.allocator) |allocator| self.groups.deinit(allocator);
         if (self.made) |*made| {
-            for (made.modules) |module| if (module) |there| pipeline_share.releaseShaderModule(there);
+            made.modules.deinit();
             wgpu.wgpuBindGroupRelease(made.group);
             wgpu.wgpuBufferRelease(made.params);
             wgpu.wgpuBufferRelease(made.wears);
@@ -423,7 +423,8 @@ pub const SurfacePipelines = struct {
     }
 
     fn ensurePipeline(self: *SurfacePipelines, owner: *ForwardPipeline, key: Key) void {
-        if (owner.makesDo() and self.find(key) == null and self.standsIn(key) != null) return;
+        const stands = owner.makesDo() and self.standsIn(key) != null;
+        if (stands and self.find(key) == null and !owner.misses(key.variant.soft_sun)) return;
         const place = self.find(key) orelse place: {
             if (self.built == self.most) self.giveBackSpare(owner.soft_sun);
             if (self.built == self.most) {
@@ -440,10 +441,12 @@ pub const SurfacePipelines = struct {
         const slot = &self.pipelines[place];
         if (slot.pipeline != null) return;
         const made = &self.made.?;
-        const module = &made.modules[@intFromBool(key.variant.skinned)];
+        const base = owner.base();
+        const module = made.modules.place(base.suns(key.variant), key.variant.skinned);
         // Kept where one is made after the other; a thread compiles its own.
-        if (module.* == null and slot.order == null and !owner.builder.beside) module.* = createModule(owner.device, key.variant.skinned);
-        _ = owner.builder.get(slot, .{ .surface = .{ .base = owner.base(), .layout = made.layout, .module = module.*, .variant = key.variant, .parts = key.parts } });
+        if (module.* == null and slot.order == null and !owner.builder.beside) module.* = createModule(base, key.variant);
+        const recipe: pipeline_builder.Recipe = .{ .surface = .{ .base = base, .layout = made.layout, .module = module.*, .variant = key.variant, .parts = key.parts } };
+        if (stands) owner.builder.behind(slot, recipe) else _ = owner.builder.get(slot, recipe);
     }
 
     fn ensureMade(self: *SurfacePipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) *Made {

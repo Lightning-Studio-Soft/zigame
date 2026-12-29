@@ -51,7 +51,7 @@ const stage_spawn = @import("stage_spawn.zig");
 const blender_news = @import("blender_news.zig");
 const art_ops = @import("art_ops.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
-const replay_background = @import("replay_background.zig");
+const path_trace_background = @import("path_trace_background.zig");
 const watcher_mod = @import("../project/watcher.zig");
 const discover = @import("../blender/discover.zig");
 const bridge = @import("../blender/bridge.zig");
@@ -1180,7 +1180,7 @@ pub fn takeNews(ctx: *anyopaque, arena: Allocator) error{OutOfMemory}!?[]const u
 
 /// What `Session.open` installs on its mailbox: a call that needs what Blender
 /// is still writing waits here before anyone takes it, a merge or a test run
-/// too. The rest goes on to `replay_background.zig`, which hands on in turn, down
+/// too. The rest goes on to `path_trace_background.zig`, which hands on in turn, down
 /// to `deferrer`.
 pub fn waitingDeferrer(session: *Session) Mailbox.Deferrer {
     return .{ .ctx = session, .take = takeWaiting, .close = closeWaiting };
@@ -1189,13 +1189,13 @@ pub fn waitingDeferrer(session: *Session) Mailbox.Deferrer {
 fn takeWaiting(ctx: *anyopaque, request: *Request) bool {
     const session: *Session = @ptrCast(@alignCast(ctx));
     if (session.blender_jobs.hold(session, request)) return true;
-    const next = replay_background.deferrer(session);
+    const next = path_trace_background.deferrer(session);
     return next.take(next.ctx, request);
 }
 
 fn closeWaiting(ctx: *anyopaque) void {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    const next = replay_background.deferrer(session);
+    const next = path_trace_background.deferrer(session);
     next.close(next.ctx);
 }
 

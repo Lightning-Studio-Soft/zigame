@@ -32,6 +32,7 @@ const forward = @import("forward_pipeline.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
+const trace_pass = @import("trace_pass.zig");
 const adapter_class = @import("adapter_class.zig");
 const air_behind = @import("air_behind.zig");
 const air_seen = @import("air_seen.zig");
@@ -127,6 +128,12 @@ pub const Frame = struct {
     sun: numbers.Sun,
     /// The mean light from all around.
     sky_light: [3]f32,
+    /// Light bounces, and the scene's group has its probes: they say what comes
+    /// from all around to the cells (docs/RENDERING.md → "Bounced light").
+    probes: bool = false,
+    /// How much light bounces, 0 where none does, and whether it is just coming in. What a cell remembers is of other light then.
+    bounces: u8 = 0,
+    coming_in: bool = false,
     /// Texels along the sun's map and how many layers it has; 0 without a sun
     /// that casts shadows.
     sun_map: [2]u32,
@@ -204,8 +211,9 @@ const View = struct {
     /// Whose it is.
     name: ViewName,
     size: [2]u32 = .{ 0, 0 },
-    /// Frames in a row that the camera has not moved.
+    /// Frames in a row that the camera has not moved and the light that bounces has been the same.
     rested: u32 = 0,
+    bounces: u8 = 0,
     /// `Frame.depth` in a frame whose fog spares the cells nobody sees.
     depth: ?[2]f32 = null,
     shape: Shape,
@@ -252,14 +260,17 @@ const View = struct {
     }
 };
 
+/// What the cells of the first pass ask: the sun's blocks, and the probes of the light that bounces.
+const Asks = struct { by_blocks: bool, probes: bool };
+
 const Pipelines = struct {
     scene_layout: wgpu.WGPUBindGroupLayout,
     light_layout: wgpu.WGPUBindGroupLayout,
     params_layout: wgpu.WGPUBindGroupLayout,
     sum_layout: wgpu.WGPUBindGroupLayout,
     /// The first pass, whose cells ask the sun's map point by point, and the one whose cells ask its blocks: each
-    /// made when a frame is first drawn through it.
-    lights: [2]wgpu.WGPUComputePipeline = .{ null, null },
+    /// for a scene where no light bounces and for one where it does, and made when a frame is first drawn through it.
+    lights: [2][2]wgpu.WGPUComputePipeline = @splat(@splat(null)),
     /// What tells the second of those which cells nobody sees.
     seen: ?air_seen.Passes = null,
     sum: wgpu.WGPUComputePipeline,
@@ -267,9 +278,9 @@ const Pipelines = struct {
     between_blocks: wgpu.WGPUSampler,
 
     fn init(device: wgpu.WGPUDevice, sum_shader: []const u8) Pipelines {
+        const float = wgpu.WGPUTextureSampleType_Float;
         const scene_layout, const light_layout = lightLayouts(device);
         const params_layout = groupLayout(device, "air_params_bgl", &.{bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform)});
-        const float = wgpu.WGPUTextureSampleType_Float;
         const sum_layout = groupLayout(device, "air_sum_bgl", &.{
             textureEntry(0, float, wgpu.WGPUTextureViewDimension_3D),
             textureEntry(1, float, wgpu.WGPUTextureViewDimension_3D),
@@ -299,16 +310,22 @@ const Pipelines = struct {
         };
     }
 
-    fn lightOf(self: *Pipelines, device: wgpu.WGPUDevice, by_blocks: bool, shader: []const u8) wgpu.WGPUComputePipeline {
-        const light = &self.lights[@intFromBool(by_blocks)];
-        if (light.* == null) light.* = lightPipeline(device, .{ self.scene_layout, self.light_layout }, if (by_blocks) shader else point_source);
+    /// Whether there is a first pass of any kind.
+    fn hasLight(self: *const Pipelines) bool {
+        for (self.lights) |kind| for (kind) |light| if (light != null) return true;
+        return false;
+    }
+
+    fn lightOf(self: *Pipelines, device: wgpu.WGPUDevice, asks: Asks, shader: []const u8) wgpu.WGPUComputePipeline {
+        const light = &self.lights[@intFromBool(asks.by_blocks)][@intFromBool(asks.probes)];
+        if (light.* == null) light.* = lightPipeline(device, .{ self.scene_layout, self.light_layout }, if (asks.by_blocks) shader else point_source, asks.probes);
         return light.*;
     }
 
     fn deinit(self: *Pipelines) void {
         wgpu.wgpuSamplerRelease(self.sampler);
         wgpu.wgpuSamplerRelease(self.between_blocks);
-        for (self.lights) |light| if (light != null) pipeline_share.releaseComputePipeline(light);
+        for (self.lights) |kind| for (kind) |light| if (light != null) pipeline_share.releaseComputePipeline(light);
         if (self.seen) |*seen| seen.deinit();
         pipeline_share.releaseComputePipeline(self.sum);
         for ([_]wgpu.WGPUBindGroupLayout{ self.scene_layout, self.light_layout, self.params_layout, self.sum_layout }) |layout| {
@@ -413,9 +430,9 @@ const SkyPasses = struct {
 };
 
 const scene_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl");
-pub const light_source = scene_source ++ @embedFile("../shaders/air.wgsl") ++ air_blocks.sheet_source ++ @embedFile("../shaders/air_sun.wgsl");
+pub const light_source = scene_source ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/air.wgsl") ++ air_blocks.sheet_source ++ @embedFile("../shaders/air_sun.wgsl");
 /// The same without the blocks' part, for a map that isn't cut into any.
-pub const point_source = scene_source ++ @embedFile("../shaders/air.wgsl") ++ @embedFile("../shaders/air_sun_points.wgsl");
+pub const point_source = scene_source ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/air.wgsl") ++ @embedFile("../shaders/air_sun_points.wgsl");
 pub const sum_source = light_source ++ @embedFile("../shaders/air_sum.wgsl");
 const sky_source = scene_source ++ @embedFile("../shaders/sky_tables.wgsl");
 
@@ -431,9 +448,10 @@ pub fn lightLayouts(device: wgpu.WGPUDevice) [2]wgpu.WGPUBindGroupLayout {
     }) };
 }
 
-/// The first pass by `shader`, `light_source` or `point_source`, on whatever thread.
-pub fn lightPipeline(device: wgpu.WGPUDevice, layouts: [2]wgpu.WGPUBindGroupLayout, shader: []const u8) wgpu.WGPUComputePipeline {
-    return computePipeline(device, "air_light", shader, "cs_light", &layouts);
+/// The first pass by `shader`, `light_source` or `point_source`, for a scene where light bounces (`probes`) or for any
+/// other, on whatever thread.
+pub fn lightPipeline(device: wgpu.WGPUDevice, layouts: [2]wgpu.WGPUBindGroupLayout, shader: []const u8, probes: bool) wgpu.WGPUComputePipeline {
+    return trace_pass.pipeline(device, "air_light", shader, "cs_light", &layouts, &.{.{ .name = "PROBE_LIT", .value = if (probes) 1 else 0 }});
 }
 
 pub const Air = struct {
@@ -446,8 +464,10 @@ pub const Air = struct {
     /// The two passes it takes to ask them, while workers make them.
     coming: ?*air_behind.Coming = null,
     views: [max_views + 2]?View = @splat(null),
-    /// The view `begin` readied, until `record` has drawn its air.
+    /// The view `begin` readied, until `record` has drawn its air, and whether
+    /// light bounces in it.
     begun: ?usize = null,
+    probes: bool = false,
     frame: u64 = 0,
     generations: u32 = 0,
     /// A grid in place of the quality's (a test asks for one no card holds).
@@ -500,11 +520,11 @@ pub const Air = struct {
 
     /// Have the two passes made that a cell asks the sun's blocks through, by the workers of `builder`.
     pub fn orderBlocks(self: *Air, builder: *Builder) void {
-        if (self.coming == null and !self.hasBlockPasses()) self.coming = .order(builder, self.device, self.blocks.shader);
+        if (self.coming == null and !self.hasBlockPasses()) self.coming = .order(builder, self.device, self.blocks.shader, self.probes);
     }
 
     fn hasBlockPasses(self: *const Air) bool {
-        return self.blocks.made != null and self.pipelines != null and self.pipelines.?.lights[1] != null and self.pipelines.?.seen != null;
+        return self.blocks.made != null and self.pipelines != null and self.pipelines.?.lights[1][@intFromBool(self.probes)] != null and self.pipelines.?.seen != null;
     }
 
     /// Whether this frame's cells may ask the sun's blocks. A live window's frame goes on without them until the
@@ -512,32 +532,36 @@ pub const Air = struct {
     fn mayAskBlocks(self: *Air, behind: ?*Builder) bool {
         if (!self.hasBlockPasses()) if (behind) |builder| {
             // The first frame with fog makes what it draws it through, and has the processors to itself for that.
-            if (self.coming == null and self.pipelines.?.lights[0] == null) return false;
+            if (self.coming == null and !self.pipelines.?.hasLight()) return false;
             self.orderBlocks(builder);
         };
         const coming = self.coming orelse return true;
         if (behind == null) coming.finish();
-        if (!coming.isThere()) return false;
+        if (!coming.isThere()) return self.hasBlockPasses();
         // Where something went wrong meanwhile the frame makes them once more and sees for itself whether the card
         // refuses them (`begin`): it may have been another's error.
         if (coming.doubted.load(.acquire) and !self.hasBlockPasses()) return true;
-        if (!self.hasBlockPasses()) {
-            const light = &self.pipelines.?.lights[1];
-            if (light.* != null) pipeline_share.releaseComputePipeline(light.*);
+        const light = &self.pipelines.?.lights[1][@intFromBool(coming.probes)];
+        if (light.* == null) {
             light.* = coming.light;
             coming.light = null;
-            const seen = &self.pipelines.?.seen;
-            if (seen.*) |*own| own.deinit();
+        }
+        const seen = &self.pipelines.?.seen;
+        if (seen.* == null) {
             seen.* = coming.seen;
             coming.seen = null;
-            if (self.blocks.made == null) {
-                self.blocks.take(coming.blocks.?);
-                coming.blocks = null;
-            }
         }
+        if (self.blocks.made == null) {
+            self.blocks.take(coming.blocks.?);
+            coming.blocks = null;
+        }
+        // Light began to bounce, or stopped, while the workers made them: a window has the other pass made as well.
+        const others = coming.probes != self.probes and !self.hasBlockPasses();
         coming.destroy();
         self.coming = null;
-        return true;
+        if (!others or behind == null) return true;
+        self.orderBlocks(behind.?);
+        return false;
     }
 
     /// Whether a cell asks for all of itself, of the sun's blocks or of many points, or for each of its points.
@@ -583,6 +607,7 @@ pub const Air = struct {
         self.begun = null;
         if (self.broken) return null;
         self.frame += 1;
+        self.probes = frame.probes;
         const shape = Shape{ .grid = if (frame.fog) self.grid_asked orelse frame.quality.grid(!adapter_class.isOwnCard()) else null, .sky = frame.sky != null };
         const errors = gpu_errors.count();
         if (frame.fog and self.pipelines == null) self.pipelines = .init(self.device, self.sum_shader);
@@ -590,7 +615,7 @@ pub const Air = struct {
             const side = if (air_blocks.wide(frame.size)) 0 else frame.sun_map[0];
             const by_blocks = air_blocks.acrossOf(side, grid.height) > 0 and self.mayAskBlocks(frame.behind);
             self.blocks.resize(if (by_blocks) side else 0, frame.sun_map[1], grid.height);
-            _ = self.pipelines.?.lightOf(self.device, self.asksByCell(), self.light_shader);
+            _ = self.pipelines.?.lightOf(self.device, .{ .by_blocks = self.asksByCell(), .probes = self.probes }, self.light_shader);
             if (by_blocks and self.pipelines.?.seen == null) self.pipelines.?.seen = .init(self.device);
         }
         if (frame.sky != null and self.sky == null) self.sky = .init(self.device);
@@ -624,7 +649,8 @@ pub const Air = struct {
         const volume_count = collectVolumes(&frame, medium.reach, &volumes);
         if (volume_count > 0) wgpu.wgpuQueueWriteBuffer(self.queue, view.volumes, 0, &volumes, volume_count * @sizeOf(numbers.GpuVolume));
 
-        view.rested = if (known and rests(view, &frame)) @min(view.rested + 1, longest_rest) else 0;
+        const relit = frame.coming_in or view.bounces != frame.bounces;
+        view.rested = if (known and !relit and rests(view, &frame)) @min(view.rested + 1, longest_rest) else 0;
         const spread = numbers.jitter(view.frames);
         const rays = numbers.Rays.of(frame.view_proj, frame.eye, frame.forward);
         view.depth = if (self.spares and self.blocks.across > 0 and self.map_points == 0) frame.depth else null;
@@ -653,6 +679,7 @@ pub const Air = struct {
         view.forward = frame.forward;
         view.view_proj = frame.view_proj;
         view.reach = medium.reach;
+        view.bounces = frame.bounces;
         self.begun = index;
         return .{
             .atlas = view.atlas.view,
@@ -730,7 +757,7 @@ pub const Air = struct {
         };
         {
             const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("air_light"), .timestampWrites = null });
-            wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.lightOf(self.device, self.asksByCell(), self.light_shader));
+            wgpu.wgpuComputePassEncoderSetPipeline(pass, pipelines.lightOf(self.device, .{ .by_blocks = self.asksByCell(), .probes = self.probes }, self.light_shader));
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, view.scene_group, 0, null);
             wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, view.light_group, 0, null);
             wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, groups(grid.width, 4), groups(grid.height, 4), groups(grid.slices, 4));
@@ -935,6 +962,7 @@ fn makeView(air: *const Air, name: ViewName, shape: Shape, generation: u32) ?Vie
 /// the scene's own, without its pictures (`air.wgsl`'s look-ups).
 pub fn sceneLayout(device: wgpu.WGPUDevice, name: []const u8) wgpu.WGPUBindGroupLayout {
     const depth = wgpu.WGPUTextureSampleType_Depth;
+    const float = wgpu.WGPUTextureSampleType_Float;
     return groupLayout(device, name, &.{
         bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
         bufferEntry(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
@@ -945,6 +973,8 @@ pub fn sceneLayout(device: wgpu.WGPUDevice, name: []const u8) wgpu.WGPUBindGroup
         textureEntry(6, depth, wgpu.WGPUTextureViewDimension_CubeArray),
         samplerEntry(7, wgpu.WGPUSamplerBindingType_Comparison),
         bufferEntry(8, wgpu.WGPUBufferBindingType_Uniform),
+        textureEntry(11, float, wgpu.WGPUTextureViewDimension_2D),
+        samplerEntry(12, wgpu.WGPUSamplerBindingType_Filtering),
         textureEntry(13, depth, wgpu.WGPUTextureViewDimension_2DArray),
         samplerEntry(15, wgpu.WGPUSamplerBindingType_Comparison),
         bufferEntry(16, wgpu.WGPUBufferBindingType_Uniform),
@@ -962,6 +992,8 @@ pub fn sceneGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, sce
         viewBinding(6, scene.point_shadow_view),
         samplerBinding(7, scene.shadow_sampler),
         bufferBinding(8, scene.env_uniform_buffer, whole_buffer),
+        viewBinding(11, scene.env_views[2]),
+        samplerBinding(12, scene.env_sampler),
         viewBinding(13, scene.spot_shadow_view),
         samplerBinding(15, scene.shadow_wrap_sampler),
         bufferBinding(16, scene.shadow_atlas_buffer, whole_buffer),

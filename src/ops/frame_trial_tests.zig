@@ -161,6 +161,20 @@ test "another program on the card makes most pictures slower and changes no answ
     try testing.expectApproxEqAbs(msOf(6 * fixture_mod.shadow_ns + fixture_mod.shine_ns), suspects[1].ms, 0.001);
 }
 
+test "what light that bounces learns while a thing is gone is not held against the thing" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    _ = try fixture.spawn("Floor", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"}}");
+    const crate = try fixture.spawn("Crate", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"}}");
+    fixture.card.learns = .{ .models = 2, .ns = 5 * std.time.ns_per_ms };
+    var scratch: std.heap.ArenaAllocator = .init(allocator);
+    defer scratch.deinit();
+    const stage = frame_trial.Stage{ .session = fixture.session, .renderer = fixture.card.renderer(), .width = 64, .height = 64 };
+    var suspects = [_]frame_trial.Suspect{.{ .kind = .model, .members = &.{crate} }};
+    try frame_trial.measure(scratch.allocator(), &stage, &suspects);
+    try testing.expectApproxEqAbs(msOf(fixture_mod.model_ns), suspects[0].ms, 0.001);
+}
+
 test "what another program costs a pass is laid on nobody who has no part in it" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

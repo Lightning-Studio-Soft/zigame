@@ -11,6 +11,9 @@
 //! (`lit_ahead.zig`): those no frame has asked for, so nothing here waits for
 //! them but `waitAhead`.
 //!
+//! There too all that asks for a soft sun is ordered here once the sun turns soft in
+//! play, and what was made for a hard one draws until it is there (`behind`).
+//!
 //! A worker gets an `Order` with all it reads in it, so the renderer may move in
 //! memory meanwhile. The frame's own thread takes over what is done, at its
 //! start alone (`begin`): what one frame asks for is there in the next at the
@@ -18,11 +21,16 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const loading = @import("../assets/loader.zig");
+const crowd_draw = @import("crowd_draw.zig");
+const custom_ahead = @import("custom_ahead.zig");
 const decal_pipeline = @import("decal_pipeline.zig");
+const height_ground = @import("height_ground.zig");
+const layered_pipeline = @import("layered_pipeline.zig");
 const LitVariant = @import("forward_pipeline.zig").LitVariant;
 const lit_ahead = @import("lit_ahead.zig");
 const meanwhile = @import("meanwhile.zig");
 const pipeline_share = @import("pipeline_share.zig");
+const shadow_contact = @import("shadow_contact.zig");
 const surface_pass = @import("post_reflection_surface.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
 
@@ -31,6 +39,11 @@ pub const Recipe = union(enum) {
     surface: surface_pipeline.Recipe,
     pass: surface_pass.Recipe,
     decal: decal_pipeline.Recipe,
+    layered: layered_pipeline.Recipe,
+    ground: height_ground.Recipe,
+    crowd: crowd_draw.Recipe,
+    contact: shadow_contact.Recipe,
+    custom: custom_ahead.Recipe,
     /// Of `lit_ahead.zig`: no frame has asked for it.
     lit: lit_ahead.Recipe,
 
@@ -38,6 +51,11 @@ pub const Recipe = union(enum) {
         return switch (self.*) {
             inline else => |*recipe| recipe.make(),
         };
+    }
+
+    /// Give back what it alone holds: a copy of a game's file.
+    fn deinit(self: *const Recipe) void {
+        if (self.* == .custom) self.custom.deinit();
     }
 };
 
@@ -66,6 +84,10 @@ const Order = struct {
     handed: bool = false,
     /// It was for later, and then a frame showed it: that one waits for it.
     put_off: bool = false,
+    /// Its slot is gone (`Builder.drop`).
+    unwanted: bool = false,
+    /// Frames draw with what was made for the other kind of sun meanwhile (`Builder.behind`).
+    stood_for: bool = false,
 
     /// Whether it is a frame's or a scene's own, and not one of `lit_ahead.zig`.
     fn isAskedFor(self: *const Order) bool {
@@ -78,7 +100,7 @@ const Order = struct {
     }
 
     fn run(job: *loading.Job, _: std.Io) void {
-        const self: *Order = @fieldParentPtr("job", job);
+        const self: *Order = @alignCast(@fieldParentPtr("job", job));
         pipeline_share.ordered = true;
         defer pipeline_share.ordered = false;
         self.pipeline = self.recipe.make();
@@ -129,6 +151,7 @@ pub const Builder = struct {
         }
         for (self.orders.items) |order| {
             if (order.pipeline) |made| pipeline_share.releaseRenderPipeline(made);
+            order.recipe.deinit();
             allocator.destroy(order);
         }
         self.orders.deinit(allocator);
@@ -144,8 +167,11 @@ pub const Builder = struct {
         while (workers.takeDone()) |job| {
             // Whoever lent one (`lend`) sees that it is idle.
             if (job.run != &Order.run) continue;
-            const order: *Order = @fieldParentPtr("job", job);
+            const order: *Order = @alignCast(@fieldParentPtr("job", job));
             order.done = true;
+            if (!order.unwanted) continue;
+            if (order.pipeline) |made| pipeline_share.releaseRenderPipeline(made);
+            self.forget(order);
         }
     }
 
@@ -155,6 +181,7 @@ pub const Builder = struct {
         if (slot.pipeline) |there| return there;
         const order = slot.order orelse self.send(slot, recipe) orelse {
             slot.pipeline = recipe.make();
+            recipe.deinit();
             return slot.pipeline;
         };
         if ((order.later or (self.insists and !order.done)) and !self.later) {
@@ -170,6 +197,44 @@ pub const Builder = struct {
         }
         self.require(slot);
         return slot.pipeline;
+    }
+
+    /// Have `slot` there: the frame makes what nobody has ordered.
+    pub fn now(self: *Builder, slot: *Slot, recipe: Recipe) void {
+        if (slot.order != null) return self.require(slot);
+        if (slot.pipeline == null) slot.pipeline = recipe.make();
+        recipe.deinit();
+    }
+
+    /// Let go of what `slot` holds and of what is ordered for it: nobody asks again.
+    pub fn drop(self: *Builder, slot: *Slot) void {
+        const ordered = slot.order;
+        slot.release();
+        const order = ordered orelse return;
+        // None is left after `deinit`.
+        if (std.mem.indexOfScalar(*Order, self.orders.items, order) == null) return;
+        if (order.handed and !order.done) {
+            order.later = true;
+            order.unwanted = true;
+            return;
+        }
+        if (order.pipeline) |made| pipeline_share.releaseRenderPipeline(made);
+        self.forget(order);
+    }
+
+    /// Have `slot` made behind the frames, which do without it.
+    pub fn behind(self: *Builder, slot: *Slot, recipe: Recipe) void {
+        const later = self.later;
+        defer self.later = later;
+        self.later = true;
+        _ = self.get(slot, recipe);
+        if (slot.order) |order| order.stood_for = true;
+    }
+
+    /// Whether something else stands in for one of those still.
+    pub fn standsFor(self: *const Builder) bool {
+        for (self.orders.items) |order| if (order.stood_for and !order.done and !order.unwanted) return true;
+        return false;
     }
 
     /// Go on when what was ordered for `slot` is there.
@@ -188,6 +253,7 @@ pub const Builder = struct {
 
     fn forget(self: *Builder, order: *Order) void {
         _ = self.orders.swapRemove(std.mem.indexOfScalar(*Order, self.orders.items, order).?);
+        order.recipe.deinit();
         self.allocator.?.destroy(order);
     }
 

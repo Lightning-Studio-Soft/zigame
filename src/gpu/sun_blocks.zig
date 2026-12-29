@@ -2,7 +2,7 @@
 //! and the farthest depth around every 8x8 texels of it. A soft shadow's edge
 //! takes 48 reads of the map, spread over 129 texels, and nearly every pixel's
 //! are answered alike: all of them farther than the pixel, or all of them
-//! nearer. `sun_known` in `pbr.wgsl` asks this first, and gives the
+//! nearer. `sun_known` in `sun_soft.wgsl` asks this first, and gives the
 //! very answer the 48 would.
 //!
 //! **Five levels**, by how many texels past its block each knows (`reaches`).
@@ -44,7 +44,7 @@ const source = @embedFile("../shaders/sun_blocks.wgsl");
 /// Texels along a block's side (`BLOCK` in the shader, `SUN_BLOCK` in `pbr.wgsl`).
 pub const block = 8;
 /// How many texels beyond its own a block of each level knows
-/// (`sun_around` in `pbr.wgsl` picks by them).
+/// (`sun_around` in `sun_soft.wgsl` picks by them).
 pub const reaches = [_]i32{ 2, 10, 18, 34, 66 };
 const level_count: u32 = reaches.len;
 /// How far beside a block each level reads the one before it.

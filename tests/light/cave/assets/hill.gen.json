@@ -1,0 +1,16 @@
+{
+  "comment": "One hill whose foot is at z = 5: a slope towards the viewer, rock on it, grass below.",
+  "surface": "relief",
+  "biome": "biome",
+  "materials": ["#2c3a12", "#4a3e31"],
+  "nodes": [
+    {"name": "lumps", "kind": "fbm", "frequency": 0.09, "octaves": 5, "persistence": 0.5, "amplitude": 0.35},
+    {"name": "base", "kind": "constant", "value": 0.62},
+    {"name": "relief", "kind": "add", "inputs": ["base", "lumps"]},
+    {"name": "warm", "kind": "constant", "value": 0},
+    {"name": "biome", "kind": "biome", "temperature": "warm", "moisture": "warm", "rules": [
+      {"id": 0, "height_max": 0.12, "comment": "grass at the foot"},
+      {"id": 1, "comment": "rock"}
+    ]}
+  ]
+}

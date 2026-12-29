@@ -525,7 +525,8 @@ space, so its entity moving back moves its whole world and rebuilds nothing. The
 bodies follow (`procgen_ops.recentreOrigin`): a dynamic body's position is the engine's own,
 so the physics world is made again from the shifted `Transform`s — every dynamic body keeps
 its speed and its spin — and the ground stands again under whatever moves, where the planet now is.
-Garments, a cue's effects and the sounds that are playing follow too: nobody sees or hears a shift.
+Garments, a cue's effects and the sounds that are playing follow too, and bounced light goes along
+with all it knows (docs/RENDERING.md → "How the probes learn"): nobody sees or hears a shift.
 
 **The digest and the network.** The origin is integers in a component, so it is part of the
 state digest, restored by Stop and saved in a replay. It is not hidden from the digest; it is

@@ -21,13 +21,17 @@ const wgsl = @import("wgsl.zig");
 const Allocator = std.mem.Allocator;
 
 /// The engine's part ahead of the file, for a mesh that is not skinned.
-pub const custom_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/custom_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
+pub const custom_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/custom_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
 /// The same for a skinned one.
-pub const custom_skin_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
+pub const custom_skin_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
 /// What comes after the file, where that asks for no other place than it draws.
 pub const custom_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.sides;
 /// And where it may (`sun_asks.mayAskElsewhere`).
 pub const custom_asking_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.elsewhere;
+
+/// The same two for a hard sun alone (`sun_asks.Suns`).
+const custom_hard_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.sides_hard;
+const custom_asking_hard_suffix = @embedFile("../shaders/custom_material.wgsl") ++ sun_asks.elsewhere_hard;
 
 /// The engine's part of a module, on both sides of the file.
 pub const Engine = struct {
@@ -40,10 +44,14 @@ pub const Engine = struct {
     }
 };
 
-/// The text the compiler gets for a project's `file`. Caller frees.
-pub fn compose(allocator: Allocator, file: []const u8, skinned: bool) error{OutOfMemory}![]u8 {
+/// The text the compiler gets for a project's `file`, for such `suns`. Caller frees.
+pub fn compose(allocator: Allocator, file: []const u8, skinned: bool, suns: sun_asks.Suns) error{OutOfMemory}![]u8 {
     var engine: Engine = .of(skinned);
-    if (sun_asks.mayAskElsewhere(file)) engine.after = custom_asking_suffix;
+    const asks = sun_asks.mayAskElsewhere(file);
+    engine.after = switch (suns) {
+        .both => if (asks) custom_asking_suffix else custom_suffix,
+        .hard => if (asks) custom_asking_hard_suffix else custom_hard_suffix,
+    };
     return composeWith(allocator, engine, file);
 }
 

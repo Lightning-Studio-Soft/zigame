@@ -45,30 +45,30 @@ test "what is made behind the frames: what the scene may show next, then what th
     const made: wgpu.WGPURenderPipeline = @ptrFromInt(0x1000);
     var plan = lit_ahead.Plan{};
     // A renderer that never warmed up makes nothing nobody asked for.
-    try expectEqual(null, plan.next(&lit, .none, false, false));
+    try expectEqual(null, plan.next(&lit, .none, false, false, false));
 
     // Noted by a frame, and one from before the weather changed.
     const twin = LitVariant{ .toon = true, .holes = true, .hdr = true };
     plan.expected.set(lit_ahead.placeOf(twin));
     plan.expected.set(lit_ahead.placeOf(.{ .toon = false, .weather = .full }));
-    try expectEqual(twin, plan.next(&lit, .none, false, false).?);
+    try expectEqual(twin, plan.next(&lit, .none, false, false, false).?);
     // In a worker's hands it is not given out again.
     plan.making.set(lit_ahead.placeOf(twin));
-    try expectEqual(null, plan.next(&lit, .none, false, false));
+    try expectEqual(null, plan.next(&lit, .none, false, false, false));
 
     // What the models on a screen need outlasts the scene.
     plan.expected = .empty;
     plan.models.set(lit_ahead.placeOf(.{ .toon = true, .skinned = true }));
-    try expectEqual(LitVariant{ .toon = true, .skinned = true }, plan.next(&lit, .none, false, false).?);
+    try expectEqual(LitVariant{ .toon = true, .skinned = true }, plan.next(&lit, .none, false, false, false).?);
     // And has no weather, whatever the scene has.
-    try expectEqual(LitVariant{ .toon = true, .skinned = true }, plan.next(&lit, .full, false, false).?);
+    try expectEqual(LitVariant{ .toon = true, .skinned = true }, plan.next(&lit, .full, false, false, false).?);
 
     // Everything after a warm-up: 48, none twice, the plainest of the kind of
     // picture that is shown before any of the other.
     plan = .{ .all = true };
     var order: [forward.most_warmed]LitVariant = undefined;
     var count: usize = 0;
-    while (plan.next(&lit, .none, false, true)) |variant| : (count += 1) {
+    while (plan.next(&lit, .none, false, false, true)) |variant| : (count += 1) {
         try expect(lit.get(variant) == null);
         order[count] = variant;
         lit.put(variant, made);
@@ -79,7 +79,7 @@ test "what is made behind the frames: what the scene may show next, then what th
     for (order[24..48]) |variant| try expect(!variant.hdr);
     // A scene with a `Weather` has 32 solid ones of its own; the 16 that blend are there.
     count = 0;
-    while (plan.next(&lit, .full, false, true)) |variant| : (count += 1) {
+    while (plan.next(&lit, .full, false, false, true)) |variant| : (count += 1) {
         try expect(variant.weather == .full);
         lit.put(variant, made);
     }
@@ -87,7 +87,7 @@ test "what is made behind the frames: what the scene may show next, then what th
     // One whose sun has a size has all 48 of its own, and what was noted for the other kind is not made.
     plan.expected.set(lit_ahead.placeOf(.{ .toon = false, .uv1 = true }));
     count = 0;
-    while (plan.next(&lit, .none, true, true)) |variant| : (count += 1) {
+    while (plan.next(&lit, .none, false, true, true)) |variant| : (count += 1) {
         try expect(variant.soft_sun);
         lit.put(variant, made);
     }
@@ -131,7 +131,7 @@ test "what the project's files name is made before what nobody has" {
     var lit = forward.LitPipelines{};
     // Another scene has toon and post-processing; this picture has neither.
     var named: usize = 0;
-    while (plan.next(&lit, .none, false, false)) |variant| : (named += 1) {
+    while (plan.next(&lit, .none, false, false, false)) |variant| : (named += 1) {
         if (!variant.hdr or variant.skinned or variant.translucent or variant.double_sided) break;
         lit.put(variant, @ptrFromInt(0x1000));
     }
@@ -387,10 +387,10 @@ test "nothing else is begun while a frame makes what it needs, and one worker is
     try expectEqual(1, pipeline.builder.ahead);
     // When that one is made the next is given out, though a worker still looks at the project's files.
     var places = pipeline.ahead.making.iterator(.{});
-    pipeline.builder.waitAhead(@bitCast(@as(u11, @intCast(places.next().?))));
+    pipeline.builder.waitAhead(@bitCast(@as(u12, @intCast(places.next().?))));
     lit_ahead.begin(pipeline);
     try expectEqual(0, pipeline.builder.ahead);
-    try expect(pipeline.ahead.look.?.job.state != .idle);
+    try expect(!pipeline.ahead.look.?.job.isIdle());
     lit_ahead.end(pipeline, true, "");
     try expectEqual(1, pipeline.builder.ahead);
 }
@@ -431,7 +431,7 @@ test "what a worker has in hand a frame waits for, and nothing is made twice" {
     // One is ordered and nobody makes it.
     try expectEqual(1, pipeline.builder.ahead);
     var places = pipeline.ahead.making.iterator(.{});
-    const ordered: LitVariant = @bitCast(@as(u11, @intCast(places.next().?)));
+    const ordered = lit_ahead.variantAt(places.next().?);
     try expect(pipeline.lit.get(ordered) == null and !pipeline.builder.busy());
     pipeline.builder.finish();
     try expect(pipeline.lit.get(ordered) == null);

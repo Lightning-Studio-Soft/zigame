@@ -201,7 +201,7 @@ pub const MorphPass = struct {
         if (self.pipeline != null) return true;
         if (self.order) |order| {
             // It is idle once it has run and a frame has begun since.
-            if (order.job.state != .idle) return false;
+            if (!order.job.isIdle()) return false;
             self.pipeline = order.made;
             allocator.destroy(order);
             self.order = null;

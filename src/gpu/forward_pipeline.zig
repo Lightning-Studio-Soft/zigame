@@ -265,6 +265,10 @@ pub const IndirectDraw = struct {
     shadow: ?wgpu.WGPURenderPipeline = null,
     shadow_groups: [indirect_shadow_lists]wgpu.WGPUBindGroup = @splat(null),
     shadow_offsets: [indirect_shadow_lists]u64 = @splat(0),
+    /// The depth of what the camera sees and the way it faces (group 0 its matrix, group 1
+    /// `main_group`), for the picture of the bounced light, or null: it isn't in there and has the
+    /// light in the air.
+    seen: ?wgpu.WGPURenderPipeline = null,
     /// What the velocity pass draws it with, on frames that have one.
     motion: ?IndirectMotion = null,
     /// For a view of what the picture costs (`gpu/frame_views.zig`): which of
@@ -295,6 +299,18 @@ pub const JointStore = struct {
     }
 };
 
+/// What a custom material's pipelines are made for, whatever the kind of picture.
+pub const CustomShape = struct {
+    skinned: bool,
+    /// For frames with light probes (`ForwardPipeline.probes`).
+    probes: bool = false,
+    /// The shader throws pixels away where it likes: those aren't in the depth the picture of
+    /// the bounced light is made from (`light_depth.zig`), so it takes the light in the air.
+    cuts: bool = false,
+    /// A soft sun shines, and the module has its rays.
+    soft_sun: bool = false,
+};
+
 /// The pipelines a custom material compiled to (docs/RENDERING.md → "Custom
 /// materials"): the LDR and HDR twins for one shader file, unskinned or
 /// skinned. Built by `buildCustomPipelines`, owned by the caller.
@@ -302,9 +318,25 @@ pub const CustomPipelines = struct {
     /// `[hdr]`. Null on a card whose driver compiles slowly
     /// (`ForwardPipeline.sparing`) while no picture of that kind was drawn.
     kinds: [2]wgpu.WGPURenderPipeline,
-    skinned: bool,
+    shape: CustomShape,
     /// What the kind that is not there is made from.
     rest: ?Rest = null,
+    /// `kinds` draw a hard sun alone (`sun_asks.Suns`), and these a soft one.
+    soft: ?SoftSun = null,
+
+    /// Made behind the frames once the scene's sun has turned soft.
+    const SoftSun = struct {
+        /// `[hdr]`.
+        kinds: [2]pipeline_builder.Slot = @splat(.{}),
+        /// `[hdr]`: the compiler took the file with a hard sun's part alone.
+        refused: [2]bool = @splat(false),
+        /// And whoever plays was told.
+        said: bool = false,
+        builder: *pipeline_builder.Builder,
+        /// The game's file.
+        source: []u8,
+        allocator: std.mem.Allocator,
+    };
 
     const Rest = struct {
         module: wgpu.WGPUShaderModule,
@@ -312,10 +344,26 @@ pub const CustomPipelines = struct {
         instance: ?wgpu.WGPUInstance,
     };
 
+    /// Its file changed: the device need not keep what was made of it.
+    pub fn forget(self: *const CustomPipelines) void {
+        for (self.kinds) |kind| pipeline_share.forgetShaderOf(kind);
+    }
+
     pub fn deinit(self: *CustomPipelines) void {
         for (self.kinds) |kind| if (kind != null) pipeline_share.releaseRenderPipeline(kind);
         if (self.rest) |rest| pipeline_share.releaseShaderModule(rest.module);
+        if (self.soft) |*soft| {
+            for (&soft.kinds) |*slot| soft.builder.drop(slot);
+            soft.allocator.free(soft.source);
+        }
         self.* = undefined;
+    }
+
+    /// What a draw goes through under a sun of that kind, or null: the compiler
+    /// refused it.
+    pub fn under(self: *const CustomPipelines, soft_sun: bool, hdr: bool) wgpu.WGPURenderPipeline {
+        if (soft_sun) if (self.soft) |soft| if (soft.kinds[@intFromBool(hdr)].pipeline) |there| return there;
+        return self.kinds[@intFromBool(hdr)];
     }
 };
 
@@ -465,7 +513,7 @@ pub const Weathering = enum(u2) {
 };
 
 /// One lit pipeline: which draws go through it.
-pub const LitVariant = packed struct(u11) {
+pub const LitVariant = packed struct(u12) {
     /// With toon and face shading. A GPU gives every pixel the registers of
     /// the shader's worst path, so that code costs a PBR pixel a third of its
     /// time without running: a draw with no toon material goes without it
@@ -493,6 +541,9 @@ pub const LitVariant = packed struct(u11) {
     /// The occlusion is a texture of its own. Off, it is the red channel of
     /// the metallic-roughness map, which the pixel has read anyway.
     occlusion_map: bool = false,
+    /// The light from around comes from the light probes
+    /// (`ForwardPipeline.probes`). Off, no pixel carries any of their code.
+    probes: bool = false,
     /// The scene has a `Weather`, which wets this and snows on it. Off, the
     /// shader holds nothing of the weather. What blends goes without: rain on
     /// glass or on water is not seen as wet glass.
@@ -500,13 +551,15 @@ pub const LitVariant = packed struct(u11) {
     /// The scene's sun has a size, and a pixel asks the blocks of its map
     /// before it reads the map (`gpu/sun_blocks.zig`). Off, the shader holds
     /// nothing of the blocks. Either draws both kinds of sun, and the same
-    /// picture: one stands in for the other until that is made.
+    /// picture: one stands in for the other until that is made. But where the
+    /// driver compiles slowly the one without has none of a soft sun's rays
+    /// (`PipelineBase.suns`), and as long as it stands in edges are hard.
     soft_sun: bool = false,
 
-    /// Whether a scene with this weather draws with it: another's may be noted
-    /// from before the weather changed.
-    pub fn suits(self: LitVariant, weathered: Weathering) bool {
-        return self.translucent or self.weather == weathered;
+    /// Whether a scene with this weather and this sun, and with light probes or
+    /// without, draws with it: another's may be noted from before one of them changed.
+    pub fn suits(self: LitVariant, weathered: Weathering, probes: bool, soft_sun: bool) bool {
+        return self.probes == probes and self.soft_sun == soft_sun and (self.translucent or self.weather == weathered);
     }
 
     /// The one that can stand in for it.
@@ -521,13 +574,15 @@ pub const LitVariant = packed struct(u11) {
 /// asks for it and kept, by `LitVariant`.
 pub const LitPipelines = struct {
     table: [1 << @bitSizeOf(LitVariant)]?wgpu.WGPURenderPipeline = @splat(null),
-    /// The unskinned and the skinned module, parsed once for all of them.
-    modules: [2]?wgpu.WGPUShaderModule = .{ null, null },
+    /// Parsed once for all of them.
+    modules: LitModules = .{},
     /// The variants without toon and without holes are there
     /// (`ForwardPipeline.warmUp`). Until then every draw goes through those
     /// with them, so a host that never warms up (the browser's) compiles what
     /// it always did, and never stalls on a game's first toon material.
     plain_ready: bool = false,
+    /// The same of the variants with light probes, made when those first are on.
+    probes_ready: bool = false,
     /// How many have been made. Each is a full compile in a browser's GPU
     /// process, which the first seconds of a web game wait on.
     built: u32 = 0,
@@ -559,7 +614,22 @@ pub const LitPipelines = struct {
         for (self.table) |built| {
             if (built) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
-        for (self.modules) |made| if (made) |module| pipeline_share.releaseShaderModule(module);
+        self.modules.deinit();
+        self.* = .{};
+    }
+};
+
+/// The modules of one lit shader: for both suns or a hard one alone, unskinned
+/// and skinned, each parsed when the first pipeline asks.
+pub const LitModules = struct {
+    made: [2][2]wgpu.WGPUShaderModule = @splat(@splat(null)),
+
+    pub fn place(self: *LitModules, suns: sun_asks.Suns, skinned: bool) *wgpu.WGPUShaderModule {
+        return &self.made[@backingInt(suns)][@intFromBool(skinned)];
+    }
+
+    pub fn deinit(self: *LitModules) void {
+        for (self.made) |of_suns| for (of_suns) |module| if (module != null) pipeline_share.releaseShaderModule(module);
         self.* = .{};
     }
 };
@@ -569,6 +639,32 @@ pub const LitPipelines = struct {
 pub const AfterShadows = struct {
     context: *anyopaque,
     record: *const fn (*anyopaque, wgpu.WGPUCommandEncoder, *const ForwardPipeline) void,
+};
+
+/// What is recorded of a frame and not submitted yet. After a piece of it that a GPU error dropped the rest is dropped as
+/// well, as if it were one (docs/RENDERING.md → "GPU errors"): the target keeps what it had, and shows no half of a picture.
+pub const Submitting = struct {
+    encoder: wgpu.WGPUCommandEncoder,
+    /// Whether all of what was before that reached the queue.
+    arrived: bool = true,
+
+    /// Submit it, and go on in another one: the driver gives each of them the time that it has for one.
+    pub fn cut(self: *Submitting, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) void {
+        self.end(queue);
+        self.encoder = createEncoder(device);
+    }
+
+    fn end(self: *Submitting, queue: wgpu.WGPUQueue) void {
+        if (self.arrived) {
+            self.arrived = submit.submitEncoderChecked(queue, self.encoder, "frame");
+        } else wgpu.wgpuCommandEncoderRelease(self.encoder);
+    }
+};
+
+/// The light's picture, the last thing before the main pass: it may submit the frame up to there, in several pieces.
+pub const LightStep = struct {
+    context: *anyopaque,
+    record: *const fn (*anyopaque, *Submitting, *const ForwardPipeline) void,
 };
 
 /// What is drawn over a picture in the middle of a frame, in a submit of its own.
@@ -592,15 +688,23 @@ pub const ForwardPipeline = struct {
     lit: LitPipelines = .{},
     /// The pipelines of surfaces with layers; empty until one is drawn.
     layered: layered_pipeline.LayeredPipelines = .{},
+    /// This frame's lit surfaces take the light from around from the light
+    /// probes, whose texture stands at binding 11 (`gpu/light_probes.zig`).
+    /// `useProbes` sets it.
+    probes: bool = false,
     /// The pipelines of surfaces with depth; empty until one is drawn.
     surfaced: surface_pipeline.SurfacePipelines = .{},
     /// The pipelines of terrains with ground materials; empty until one is drawn.
     ground: height_ground.GroundPipelines = .{},
-    /// Makes the pipelines of depth, wear and lit decals, beside the frame in a live window.
+    /// Makes pipelines beside the frame in a live window: those of depth, wear and lit decals, and whatever
+    /// a sun that turns soft asks for.
     builder: pipeline_builder.Builder = .{},
     /// The driver takes seconds for one lit pipeline: a frame has only those made
     /// that it draws with, and the rest come behind it (`gpu/lit_ahead.zig`).
     sparing: bool = false,
+    /// Windows draws in software: its driver gets a soft sun's rays wrong in some shaders of a game's own
+    /// (`keepsHardSun`), and in the ground's (`height_ground.sunsOf`).
+    misreads_rays: bool = false,
     ahead: lit_ahead.Plan = .{},
     /// The picture that is drawn now goes through post-processing
     /// (`WorldRenderer.render` says): the kind of a custom material it needs.
@@ -632,6 +736,9 @@ pub const ForwardPipeline = struct {
     over_sky: ?SkyInstead = null,
     /// The rain's own (`gpu/world_downfall.zig`), after both.
     last_before_main: ?AfterShadows = null,
+    /// The picture of the light that has bounced (`gpu/light_picture.zig`), right before the
+    /// main pass, whose surfaces read it.
+    light_step: ?LightStep = null,
     /// This frame's scene has a `Weather` (`LitVariant.weather`), and what is
     /// out in it is wet enough to mirror (`post_reflection_surface.zig`).
     weathered: Weathering = .none,
@@ -1113,6 +1220,7 @@ pub const ForwardPipeline = struct {
             .width = width,
             .height = height,
         };
+        self.misreads_rays = adapter_class.current().isWindowsSoftware();
         self.sparing = lit_ahead.possible and adapter_class.current().compilesSlowly();
         if (self.sparing) self.builder.least = lit_ahead.least_crew;
         // What any frame can be drawn with, before the first one.
@@ -1254,14 +1362,14 @@ pub const ForwardPipeline = struct {
     pub fn ensureLit(self: *ForwardPipeline, v: LitVariant) void {
         const slot = self.lit.slot(v);
         if (slot.* != null) return;
-        slot.* = self.base().createLit(self.litModule(v.skinned), v);
+        slot.* = self.base().createLit(self.litModule(v), v);
         self.lit.built += 1;
     }
 
     /// Have what a draw goes through there: its own pipeline, but for a frame
     /// that a person watches while another stands in. Then its own is made behind.
     fn ensureDrawn(self: *ForwardPipeline, v: LitVariant) void {
-        if (self.standsIn(v)) lit_ahead.expect(self, v) else self.ensureLit(v);
+        if (self.standsIn(v)) lit_ahead.standIn(self, v) else self.ensureLit(v);
     }
 
     /// Whether a frame that a person watches draws `v` with the pipeline for the
@@ -1276,11 +1384,44 @@ pub const ForwardPipeline = struct {
         return self.watched and !self.new_scene;
     }
 
-    /// The module that every lit pipeline of such a mesh is made from.
-    pub fn litModule(self: *ForwardPipeline, skinned: bool) wgpu.WGPUShaderModule {
-        const module = &self.lit.modules[@intFromBool(skinned)];
-        if (module.* == null) module.* = createLitModule(self.device, skinned);
-        return module.*.?;
+    /// Whether a shader that is made now for the scene's sun can draw no soft one
+    /// (`PipelineBase.suns`): the kind of those that are no `LitVariant`'s.
+    pub fn hardSunOnly(self: *const ForwardPipeline) bool {
+        return self.sparing and !self.soft_sun;
+    }
+
+    /// Whether a pipeline for such a sun has to be made behind the frames in which
+    /// the one for the other kind stands in: that one draws hard edges. Any other
+    /// is as good.
+    pub fn misses(self: *const ForwardPipeline, soft_sun: bool) bool {
+        return self.sparing and soft_sun;
+    }
+
+    /// Whether a picture of this moment has a soft sun's shadows with a hard edge somewhere,
+    /// for as long as their own shaders are being made. What keeps such a picture takes it again.
+    pub fn hardStandsIn(self: *const ForwardPipeline) bool {
+        return self.misses(self.soft_sun) and (lit_ahead.standsFor(self) or self.builder.standsFor());
+    }
+
+    /// What a draw goes through, of two pipelines that are the same but for the sun:
+    /// `own`, which `recipe` makes, or `other`. While a person watches, that one stands
+    /// in, and `own` is made behind the frames if it is `missed`; else the frame makes it.
+    pub fn eitherOf(self: *ForwardPipeline, own: *pipeline_builder.Slot, other: ?*const pipeline_builder.Slot, missed: bool, recipe: pipeline_builder.Recipe) wgpu.WGPURenderPipeline {
+        const stand_in: wgpu.WGPURenderPipeline = if (other) |slot| slot.pipeline else null;
+        if (own.pipeline == null) {
+            if (stand_in == null or !self.makesDo()) {
+                self.builder.now(own, recipe);
+            } else if (missed) self.builder.behind(own, recipe);
+        }
+        return if (own.pipeline) |there| there else stand_in;
+    }
+
+    /// The module that every lit pipeline of such a mesh and sun is made from.
+    pub fn litModule(self: *ForwardPipeline, v: LitVariant) wgpu.WGPUShaderModule {
+        const suns = self.base().suns(v);
+        const module = self.lit.modules.place(suns, v.skinned);
+        if (module.* == null) module.* = createLitModule(self.device, suns, v.skinned);
+        return module.*;
     }
 
     /// `ensureLit` for many at once, each named once, on several threads: a
@@ -1299,13 +1440,13 @@ pub const ForwardPipeline = struct {
                     const v = work.variants[index];
                     const self_ = work.pipeline;
                     const slot = self_.lit.slot(v);
-                    if (slot.* == null) slot.* = self_.base().createLit(self_.lit.modules[@intFromBool(v.skinned)].?, v);
+                    if (slot.* == null) slot.* = self_.base().createLit(self_.lit.modules.place(self_.base().suns(v), v.skinned).*, v);
                 }
             }
         };
         for (variants) |v| {
             // The modules first: the threads only read them.
-            _ = self.litModule(v.skinned);
+            _ = self.litModule(v);
             if (self.lit.get(v) == null) self.lit.built += 1;
         }
         var work = Work{ .pipeline = self, .variants = variants };
@@ -1326,7 +1467,7 @@ pub const ForwardPipeline = struct {
     pub fn ensureLitSet(self: *ForwardPipeline, toon: bool, hdr: bool) void {
         for ([_]bool{ false, true }) |translucent| {
             for ([_]bool{ false, true }) |double_sided| {
-                const v = LitVariant{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .weather = if (translucent) .none else self.weathered, .soft_sun = self.soft_sun };
+                const v = LitVariant{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .probes = self.probes, .weather = if (translucent) .none else self.weathered, .soft_sun = self.soft_sun };
                 // Nobody draws it yet, so the one for the other kind of sun will do.
                 if (self.lit.standing(v) == null) self.ensureLit(v);
             }
@@ -1366,12 +1507,9 @@ pub const ForwardPipeline = struct {
             .material = self.material_bind_group_layout,
             .joints = self.joint_bind_group_layout,
             .formats = .{ self.surface_format, self.hdr_format },
+            .sparing = self.sparing,
+            .misreads_rays = self.misreads_rays,
         };
-    }
-
-    /// `PipelineBase.createLayered` over this one's own.
-    pub fn createLayeredPipeline(self: *const ForwardPipeline, module: wgpu.WGPUShaderModule, v: LitVariant, stage: LayeredStage) wgpu.WGPURenderPipeline {
-        return self.base().createLayered(module, v, stage);
     }
 
     /// What a draw with ground materials, layers or a surface of its own goes
@@ -1393,9 +1531,17 @@ pub const ForwardPipeline = struct {
             .double_sided = draw.double_sided,
             .uv1 = draw.uv_pair_buffer != null,
             .occlusion_map = draw.occlusion_map,
+            .probes = self.probes,
             .weather = if (draw.translucent) .none else self.weathered,
             .soft_sun = self.soft_sun,
         };
+    }
+
+    /// Whether the frame about to be drawn has light probes. A host that warmed
+    /// its pipelines up has these too from the first frame with them.
+    pub fn useProbes(self: *ForwardPipeline, on: bool) void {
+        self.probes = on;
+        if (on and self.lit.plain_ready and !self.lit.probes_ready) self.warmUp();
     }
 
     /// **Every pipeline this object builds on first use, built now**: each
@@ -1415,12 +1561,13 @@ pub const ForwardPipeline = struct {
     /// and the rest are made behind them.
     pub fn warmUp(self: *ForwardPipeline) void {
         self.lit.plain_ready = true;
+        if (self.probes) self.lit.probes_ready = true;
         if (self.sparing) {
             self.ahead.all = true;
             return;
         }
         var variants: [most_warmed]LitVariant = undefined;
-        self.ensureLitTogether(warmedVariants(self.weathered, self.soft_sun, &variants));
+        self.ensureLitTogether(warmedVariants(self.weathered, self.probes, self.soft_sun, &variants));
         // The HDR sky.
         self.ensureLitSet(true, true);
     }
@@ -1806,6 +1953,9 @@ pub const ForwardPipeline = struct {
         self.before_main = null;
         if (self.last_before_main) |step| step.record(step.context, encoder, self);
         self.last_before_main = null;
+        var frame = Submitting{ .encoder = encoder };
+        if (self.light_step) |step| step.record(step.context, &frame, self);
+        self.light_step = null;
 
         // --- Main pass ---
         {
@@ -1847,7 +1997,7 @@ pub const ForwardPipeline = struct {
                 .occlusionQuerySet = null,
                 .timestampWrites = null,
             };
-            const pass = passes.beginRender(encoder, &main_desc);
+            const pass = passes.beginRender(frame.encoder, &main_desc);
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.scene_bind_group, 0, null);
 
             // Only re-set the pipeline when the variant actually changes: with the
@@ -1880,7 +2030,8 @@ pub const ForwardPipeline = struct {
         // Submit, and give both handles back: this runs every frame the
         // preview draws, and it leaked an encoder and a command buffer each
         // time (`submit_tests.zig`).
-        self.arrived = submit.submitEncoderChecked(self.queue, encoder, "frame");
+        frame.end(self.queue);
+        self.arrived = frame.arrived;
     }
 
     /// The `Environment`'s sky, where nothing has been drawn yet. Its layout is
@@ -1925,7 +2076,7 @@ pub const ForwardPipeline = struct {
         // A custom material brings its own pair (docs/RENDERING.md → "Custom
         // materials"), and so do one with layers and a terrain with ground
         // materials (docs/RENDERING.md → "Ground materials").
-        const custom = if (draw.custom) |pair| pair.kinds[@intFromBool(hdr)] else null;
+        const custom = if (draw.custom) |pair| pair.under(self.soft_sun, hdr) else null;
         const grounded = if (draw.custom == null) self.ground.pipelineFor(self, draw, hdr) else null;
         const layered = if (draw.custom == null and grounded == null) self.layered.pipelineFor(self, draw, hdr) else null;
         const surfaced = if (draw.custom == null and grounded == null and layered == null) self.surfaced.pipelineFor(self, draw, hdr) else null;
@@ -2161,16 +2312,22 @@ pub const ForwardPipeline = struct {
     ) error{OutOfMemory}!CustomBuild {
         const answer = try ShaderAnswer.create(allocator);
         ShaderAnswer.push(self.device);
-        const shader = self.createCustomModule(allocator, source, skinned) catch |err| {
+        const soft = self.softSunOf(allocator, source) catch |err| {
             answer.pop(self.device, instance);
             answer.release();
             return err;
         };
-        var pipelines = CustomPipelines{ .kinds = @splat(null), .skinned = skinned };
+        const shader = self.createCustomModule(allocator, source, skinned) catch |err| {
+            if (soft) |held| allocator.free(held.source);
+            answer.pop(self.device, instance);
+            answer.release();
+            return err;
+        };
+        var pipelines = CustomPipelines{ .kinds = @splat(null), .shape = self.shapeOf(source, skinned), .soft = soft };
         for (&pipelines.kinds, [_]bool{ false, true }) |*kind, hdr| {
             // What takes seconds is made for the picture that is drawn now.
             if (self.sparing and hdr != self.picture_hdr) continue;
-            kind.* = self.createCustomKind(shader, skinned, hdr);
+            kind.* = self.createCustomKind(shader, pipelines.shape, hdr);
         }
         answer.pop(self.device, instance);
         if (self.sparing) {
@@ -2179,25 +2336,67 @@ pub const ForwardPipeline = struct {
         return .{ .pipelines = pipelines, .answer = answer };
     }
 
+    /// What the pipelines of `source` are made for in the frames that are drawn now.
+    pub fn shapeOf(self: *const ForwardPipeline, source: []const u8, skinned: bool) CustomShape {
+        return .{ .skinned = skinned, .probes = self.probes, .cuts = std.mem.indexOf(u8, source, "discard") != null, .soft_sun = self.soft_sun and self.customSuns(source) == .both };
+    }
+
+    /// Which suns the module of a game's `source` is made for now. One that asks a
+    /// soft sun's part for something itself has it whatever the sun.
+    fn customSuns(self: *const ForwardPipeline, source: []const u8) sun_asks.Suns {
+        return if ((self.hardSunOnly() or self.keepsHardSun(source)) and !sun_asks.namesTheRays(source)) .hard else .both;
+    }
+
+    /// Whether a game's `source` has a hard edge under a soft sun too, on Direct3D 12: one that asks the sun
+    /// about another place, water's for its bed, or too often about its own, in a `Weather` once less, takes its
+    /// old compiler half a minute with the rays. And Windows' software driver gets them wrong sooner
+    /// (docs/RENDERING.md -> "Traps"). Whether light bounces has no say in it: that comes in later, in shaders
+    /// made from the text of those before it (`pipeline_share.Twin`).
+    fn keepsHardSun(self: *const ForwardPipeline, source: []const u8) bool {
+        const has_weather = self.weathered != .none;
+        if (self.misreads_rays) return !sun_asks.raysAreRight(source, has_weather);
+        return self.sparing and !sun_asks.raysAreWorthIt(source, has_weather);
+    }
+
+    /// What it takes to draw `source` under a soft sun later, if what is made of it now
+    /// cannot.
+    pub fn softSunOf(self: *ForwardPipeline, allocator: std.mem.Allocator, source: []const u8) error{OutOfMemory}!?CustomPipelines.SoftSun {
+        if (self.customSuns(source) == .both or self.keepsHardSun(source)) return null;
+        return .{ .builder = &self.builder, .source = try allocator.dupe(u8, source), .allocator = allocator };
+    }
+
     /// The engine's module with `source` in it, for a mesh of that kind. What the
     /// compiler says of it is in the scope that is open.
     pub fn createCustomModule(self: *ForwardPipeline, allocator: std.mem.Allocator, source: []const u8, skinned: bool) error{OutOfMemory}!wgpu.WGPUShaderModule {
         if (std.mem.indexOf(u8, source, "sun_shadow_map") != null) self.sun_map_read = true;
-        const module_source = try custom_module.compose(allocator, source, skinned);
+        const module_source = try custom_module.compose(allocator, source, skinned, self.customSuns(source));
         defer allocator.free(module_source);
         return createShaderModule(self.device, "custom_material", module_source);
     }
 
     /// The pipeline of such a module for one kind of picture, on whatever thread.
-    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, skinned: bool, hdr: bool) wgpu.WGPURenderPipeline {
-        const format = if (hdr) self.hdr_format else self.surface_format;
-        return createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, format, skinned, self.weathered, self.soft_sun, if (hdr) "fs_custom_hdr" else "fs_custom");
+    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, shape: CustomShape, hdr: bool) wgpu.WGPURenderPipeline {
+        return self.base().createCustom(shader, shape, hdr, self.weathered, shape.soft_sun);
     }
 
     /// Have the kind of a custom material there that this picture asks for. The
     /// compiler has taken its module and the other kind of it; should it refuse
     /// this one all the same, the draw is a plain surface from then on.
     pub fn ensureCustom(self: *ForwardPipeline, custom: *CustomPipelines, hdr: bool) void {
+        self.ensureCustomKind(custom, hdr);
+        if (!self.soft_sun) return;
+        const soft = if (custom.soft) |*soft| soft else return;
+        const own = &soft.kinds[@intFromBool(hdr)];
+        if (own.pipeline != null or soft.refused[@intFromBool(hdr)] or custom.kinds[@intFromBool(hdr)] == null) return;
+        // The order has a copy of its own: the file may change meanwhile.
+        const source = if (own.order == null) pipeline_share.allocator.dupe(u8, soft.source) catch return else &.{};
+        const recipe: pipeline_builder.Recipe = .{ .custom = .{ .base = self.base(), .source = source, .shape = custom.shape, .hdr = hdr, .weather = self.weathered } };
+        // The biggest of all: not even a new scene waits for it.
+        if (self.watched) self.builder.behind(own, recipe) else self.builder.now(own, recipe);
+        if (own.pipeline == null and own.order == null) soft.refused[@intFromBool(hdr)] = true;
+    }
+
+    fn ensureCustomKind(self: *ForwardPipeline, custom: *CustomPipelines, hdr: bool) void {
         const kind = &custom.kinds[@intFromBool(hdr)];
         const rest = custom.rest orelse return;
         if (kind.* != null) return;
@@ -2209,7 +2408,7 @@ pub const ForwardPipeline = struct {
         const answer = ShaderAnswer.create(rest.allocator) catch return;
         defer answer.release();
         ShaderAnswer.push(self.device);
-        const made = self.createCustomKind(rest.module, custom.skinned, hdr);
+        const made = self.createCustomKind(rest.module, custom.shape, hdr);
         answer.pop(self.device, rest.instance);
         if (answer.isIn() and answer.problem() == null) {
             kind.* = made;
@@ -2431,11 +2630,11 @@ pub fn asking(comptime text: []const u8, comptime end: []const u8) []const u8 {
 }
 
 /// The main mesh shader: every unskinned `LitPipelines` variant.
-pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ sun_asks.own;
+pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ sun_asks.own;
 /// The same for what draws no surface of its own, a decal and the contact shadows.
 pub const alone_shader_src = asking(main_shader_src, sun_asks.alone);
 /// The skinned twin: the same `pbr.wgsl` behind the skinning vertex stage.
-pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ sun_asks.own;
+pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sun_meets.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ sun_asks.own;
 /// The sky pass.
 pub const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
 /// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
@@ -2712,7 +2911,7 @@ fn createCustomPipeline(
     material_bgl: wgpu.WGPUBindGroupLayout,
     joint_bgl: wgpu.WGPUBindGroupLayout,
     color_format: wgpu.WGPUTextureFormat,
-    skinned: bool,
+    shape: CustomShape,
     weather: Weathering,
     soft_sun: bool,
     fragment_entry: []const u8,
@@ -2742,7 +2941,7 @@ fn createCustomPipeline(
         .{ .format = wgpu.WGPUVertexFormat_Uint16x4, .offset = 0, .shaderLocation = 14 },
         .{ .format = wgpu.WGPUVertexFormat_Float32x4, .offset = 8, .shaderLocation = 15 },
     };
-    const third: wgpu.WGPUVertexBufferLayout = if (skinned)
+    const third: wgpu.WGPUVertexBufferLayout = if (shape.skinned)
         .{ .arrayStride = @sizeOf(gltf.SkinVertex), .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = skin_attrs.len, .attributes = &skin_attrs }
     else
         .{ .arrayStride = 4, .stepMode = wgpu.WGPUVertexStepMode_Vertex, .attributeCount = color_attrs.len, .attributes = &color_attrs };
@@ -2751,7 +2950,7 @@ fn createCustomPipeline(
         .{ .arrayStride = @sizeOf(InstanceData), .stepMode = wgpu.WGPUVertexStepMode_Instance, .attributeCount = instance_attrs.len, .attributes = &instance_attrs },
         third,
     };
-    const layouts_used: []const wgpu.WGPUBindGroupLayout = if (skinned)
+    const layouts_used: []const wgpu.WGPUBindGroupLayout = if (shape.skinned)
         &[_]wgpu.WGPUBindGroupLayout{ scene_bgl, material_bgl, joint_bgl }
     else
         &[_]wgpu.WGPUBindGroupLayout{ scene_bgl, material_bgl };
@@ -2781,9 +2980,9 @@ fn createCustomPipeline(
         .depthBiasSlopeScale = 0,
         .depthBiasClamp = 0,
     };
-    const vertex_entry: []const u8 = if (skinned) "vs_main" else "vs_custom";
+    const vertex_entry: []const u8 = if (shape.skinned) "vs_main" else "vs_custom";
     // `custom_material.wgsl` hands `shade` style 0: never toon.
-    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned) ++ sunConstants(soft_sun);
+    const lit_constants = litConstants(false, true) ++ probeConstants(shape.probes, shape.cuts) ++ weatherConstants(weather, !shape.skinned) ++ sunConstants(soft_sun);
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "custom_material", .length = 15 },
@@ -3095,9 +3294,18 @@ fn createEncoder(device: wgpu.WGPUDevice) wgpu.WGPUCommandEncoder {
 }
 
 /// `pbr.wgsl` behind the vertex stage of a plain or a skinned mesh.
-pub fn createLitModule(device: wgpu.WGPUDevice, skinned: bool) wgpu.WGPUShaderModule {
-    if (skinned) return createShaderModule(device, "skin_main_shader", skin_main_shader_src);
-    return createShaderModule(device, "main_shader", main_shader_src);
+pub fn createLitModule(device: wgpu.WGPUDevice, suns: sun_asks.Suns, skinned: bool) wgpu.WGPUShaderModule {
+    if (skinned) return createLitShader(device, "skin_main_shader", skin_main_shader_src, suns);
+    return createLitShader(device, "main_shader", main_shader_src, suns);
+}
+
+/// The module of a lit shader, which ends as `sun_asks.zig` has it, for such `suns`.
+pub fn createLitShader(device: wgpu.WGPUDevice, name: []const u8, source: []const u8, suns: sun_asks.Suns) wgpu.WGPUShaderModule {
+    if (suns == .hard) if (sun_asks.hardOnly(pipeline_share.allocator, source)) |shorter| {
+        defer pipeline_share.allocator.free(shorter);
+        return createShaderModule(device, name, shorter);
+    };
+    return createShaderModule(device, name, source);
 }
 
 /// How many `warmedVariants` can be.
@@ -3105,7 +3313,7 @@ pub const most_warmed = 64;
 
 /// Each variant a draw can ask for in a scene with this weather and sun, but for those
 /// with a second UV layout or an occlusion texture of its own.
-pub fn warmedVariants(weathered: Weathering, soft_sun: bool, buffer: *[most_warmed]LitVariant) []const LitVariant {
+pub fn warmedVariants(weathered: Weathering, probes: bool, soft_sun: bool, buffer: *[most_warmed]LitVariant) []const LitVariant {
     var count: usize = 0;
     for (0..buffer.len) |bits| {
         const v = LitVariant{
@@ -3115,6 +3323,7 @@ pub fn warmedVariants(weathered: Weathering, soft_sun: bool, buffer: *[most_warm
             .hdr = bits & 8 != 0,
             .translucent = bits & 16 != 0,
             .double_sided = bits & 32 != 0,
+            .probes = probes,
             // In a scene with a `Weather` no solid draw asks for the others.
             .weather = if (bits & 16 != 0) .none else weathered,
             .soft_sun = soft_sun,
@@ -3146,11 +3355,26 @@ pub const PipelineBase = struct {
     joints: wgpu.WGPUBindGroupLayout,
     /// `[hdr]`.
     formats: [2]wgpu.WGPUTextureFormat,
+    /// (`ForwardPipeline.sparing`)
+    sparing: bool,
+    /// (`ForwardPipeline.misreads_rays`)
+    misreads_rays: bool,
+
+    /// Which suns the module of `v` has to draw. The rays of a soft one are a third
+    /// of what a driver that compiles slowly has to do for a scene without one.
+    pub fn suns(self: PipelineBase, v: LitVariant) sun_asks.Suns {
+        return if (self.sparing and !v.soft_sun) .hard else .both;
+    }
 
     /// `v` of the plain surface, from its module (`createLitModule`).
     pub fn createLit(self: PipelineBase, module: wgpu.WGPUShaderModule, v: LitVariant) wgpu.WGPURenderPipeline {
         const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
         return create(self.device, self.scene, self.material, self.joints, module, self.formats[@intFromBool(v.hdr)], v, null);
+    }
+
+    /// One of a game's own shader, from its module (`custom_module.compose`).
+    pub fn createCustom(self: PipelineBase, module: wgpu.WGPUShaderModule, shape: CustomShape, hdr: bool, weather: Weathering, soft_sun: bool) wgpu.WGPURenderPipeline {
+        return createCustomPipeline(self.device, module, self.scene, self.material, self.joints, self.formats[@intFromBool(hdr)], shape, weather, soft_sun, if (hdr) "fs_custom_hdr" else "fs_custom");
     }
 
     /// A pipeline whose `module` holds more after `pbr.wgsl`: the layers
@@ -3197,8 +3421,16 @@ pub fn litConstants(toon: bool, holes: bool) [2]wgpu.WGPUConstantEntry {
 }
 
 /// Every switch of `pbr.wgsl` that `v` decides.
-fn variantConstants(v: LitVariant) [9]wgpu.WGPUConstantEntry {
-    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ weatherConstants(v.weather, !v.skinned) ++ sunConstants(v.soft_sun);
+fn variantConstants(v: LitVariant) [11]wgpu.WGPUConstantEntry {
+    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ probeConstants(v.probes, v.translucent) ++ weatherConstants(v.weather, !v.skinned) ++ sunConstants(v.soft_sun);
+}
+
+/// Whether the light from around comes from the light probes, for any pipeline
+/// whose module asks for it (`LitVariant.probes`), and whether that is the light in
+/// the air: what isn't in the picture of that light has it (`light_depth.holds`). The
+/// two forms of a pipeline differ in the first alone (`pipeline_share.Twin`).
+pub fn probeConstants(on: bool, in_air: bool) [2]wgpu.WGPUConstantEntry {
+    return .{ constantEntry("PROBE_LIT", on), constantEntry("PROBE_IN_AIR", in_air) };
 }
 
 /// The three switches of the weather on a surface (docs/RENDERING.md → "Wet and
