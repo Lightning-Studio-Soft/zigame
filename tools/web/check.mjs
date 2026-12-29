@@ -387,7 +387,12 @@ async function browser(config) {
     server.close();
     chrome.kill();
     await new Promise((resolve) => (chrome.exitCode !== null ? resolve() : chrome.on("exit", resolve)));
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 });
+    // Chrome's helpers can still write there for a moment. A folder that stays is no fault of what was checked.
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      console.log(`     Chrome's profile folder stays: ${error.message}`);
+    }
   }
 }
 

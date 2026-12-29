@@ -15,7 +15,7 @@
 #   docs    the changelog's check and the docs site
 #   tools   `zig build test:tools`
 #   rest    `zig build test:rest`: the tools' tests, perf-check's and the server's
-#   web     `zig build web-check`
+#   web     `zig build web-check`, and `node tools/web/check.mjs --no-browser`
 # On stderr it says, per path, what it needs.
 #
 # The table below decides; the first rule a path matches wins. A path that no rule names needs
