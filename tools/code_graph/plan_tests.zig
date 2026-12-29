@@ -352,7 +352,7 @@ test "graph plan: with a budget, a test that asks a changed file's type for its 
         .{ "src/shape.zig", "pub const Shape = struct {\n    sides: u8 = 3,\n};\npub const Hue = enum { red, blue };\npub fn area() u8 {\n    return 1;\n}\n" },
         .{ "src/quick_tests.zig", "const shape = @import(\"shape.zig\");\ntest \"quick\" {\n    _ = shape.area();\n}\n" },
         .{ "src/fields_tests.zig", "const std = @import(\"std\");\nconst shape = @import(\"shape.zig\");\ntest \"knows every field\" {\n    _ = std.meta.fieldNames(shape.Shape);\n}\n" },
-        .{ "src/tags_tests.zig", "const T = @import(\"shape.zig\").Shape;\ntest \"another one's fields\" {\n    _ = @typeInfo(T);\n    _ = @typeInfo(Strange);\n}\n" },
+        .{ "src/tags_tests.zig", "const T = @import(\"shape.zig\").Shape;\nconst Hue = enum { mine };\ntest \"its own Hue, not the shape's\" {\n    _ = @typeInfo(T);\n    _ = @typeInfo(Hue);\n}\n" },
         .{ "weights.tsv", "1000000000\tquick_tests\n4000000000\tfields_tests\n2000000000\ttags_tests\n" },
     };
     const args = [_][]const u8{ "--shards", "1", "--procs", "1", "--budget", "4", "--weights", "weights.tsv" };

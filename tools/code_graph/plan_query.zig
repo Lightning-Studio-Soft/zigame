@@ -654,9 +654,11 @@ fn readsTree(ctx: cli.Context, dir: []const u8, path: []const u8, changed: []con
 /// Whether a test file asks a type that a changed file declares for its fields
 /// (`std.meta.fieldNames(gltf.Primitive)`): it holds a list of its own against them, and one
 /// field more breaks it. A budget goes first to what is as near as this, and a file that much
-/// else imports has more importers than there is time for. By the type's name alone.
+/// else imports has more importers than there is time for. By the type's name alone, so not
+/// for a type of the test file's own: many files have a `Step`.
 fn asksFields(ctx: cli.Context, path: []const u8, changed: []const []const u8) bool {
     const text = ctx.source(path) orelse return false;
+    const own = ctx.index.files[ctx.index.find(path) orelse return false].outline.decls;
     for ([_][]const u8{ "fieldNames(", "meta.fields(", "FieldEnum(", "@typeInfo(" }) |call| {
         var rest: []const u8 = text;
         while (std.mem.indexOf(u8, rest, call)) |at| {
@@ -666,14 +668,20 @@ fn asksFields(ctx: cli.Context, path: []const u8, changed: []const []const u8) b
             const chain = rest[0..end];
             const name = chain[if (std.mem.lastIndexOfScalar(u8, chain, '.')) |dot| dot + 1 else 0..];
             // `T` is a type the test's own function is handed.
-            if (name.len < 2) continue;
+            if (name.len < 2 or (name.len == chain.len and declares(own, name))) continue;
             for (changed) |file| {
-                const declaring = ctx.index.files[ctx.index.find(file) orelse continue].outline.decls;
-                for (declaring) |decl| if (decl.has_members and std.mem.eql(u8, decl.name, name)) return true;
+                if (declares(ctx.index.files[ctx.index.find(file) orelse continue].outline.decls, name)) return true;
             }
         }
     }
     return false;
+}
+
+/// Whether one of them is a type of that name with fields or tags, not another name for one.
+fn declares(decls: []const extract.Decl, name: []const u8) bool {
+    return for (decls) |decl| {
+        if (decl.has_members and std.mem.eql(u8, decl.name, name)) break true;
+    } else false;
 }
 
 /// A file's folder and the first word of its name: `src/editor/chat` for
