@@ -275,6 +275,9 @@ pub const Simulation = struct {
     pp_pairs: std.ArrayList(ParticlePair) = .empty,
     pt_pairs: std.ArrayList(ParticleTriPair) = .empty,
     ee_pairs: std.ArrayList(EdgeEdgePair) = .empty,
+    /// Seconds for which it needs more small steps yet, and how many times as many (`stepsTimes`).
+    rushed_for: f32 = 0,
+    rushed_times: u32 = 1,
     /// Live diagnostics from the most recent frame.
     stats: Stats = .{},
 
@@ -428,6 +431,8 @@ pub const Simulation = struct {
         }
         self.pose_initialized = true;
         self.sim_time = 0.0;
+        self.rushed_for = 0;
+        self.rushed_times = 1;
         self.rebuildRenderMesh();
         @memcpy(self.prev_render_vertices, self.render_vertices);
     }
@@ -598,6 +603,53 @@ pub const Simulation = struct {
         }
         self.finalHardBodyProjection(analytical, meshes, inv_frame_dt);
         self.endFrame(analytical, meshes);
+    }
+
+    /// **How far this cloth moves against its pins in a small step of `step_dt` seconds**, as a share
+    /// of a mesh edge: the pins' own turning, and its fastest point. A cloth that a step
+    /// carries across much of an edge winds up on itself before its constraints can answer.
+    /// Nothing for one that is pinned nowhere. Asked for once the frame's pins are set.
+    pub fn rush(self: *const Simulation, step_dt: f32, frame_dt: f32) struct { pins: f32 = 0, points: f32 = 0 } {
+        var carried = math3.zero;
+        var pinned: f32 = 0;
+        for (self.topology.inv_masses, self.pin_prev, self.pin_curr) |inv_mass, from, to| {
+            if (inv_mass != 0) continue;
+            carried = math3.add(carried, math3.sub(to, from));
+            pinned += 1;
+        }
+        if (pinned == 0) return .{};
+        carried = math3.scale(carried, 1 / (pinned * frame_dt));
+        var pins: f32 = 0;
+        var points: f32 = 0;
+        for (self.topology.inv_masses, self.pin_prev, self.pin_curr, self.velocities) |inv_mass, from, to, velocity| {
+            if (inv_mass != 0) {
+                points = @max(points, math3.lenSq(math3.sub(velocity, carried)));
+            } else {
+                pins = @max(pins, math3.lenSq(math3.sub(math3.scale(math3.sub(to, from), 1 / frame_dt), carried)));
+            }
+        }
+        const per_edge = step_dt / @max(self.topology.mean_edge_len, 1e-4);
+        return .{ .pins = @sqrt(pins) * per_edge, .points = @sqrt(points) * per_edge };
+    }
+
+    /// **How many times as many small steps this frame needs for it**: twice or three times,
+    /// after how fast its pins turn, from then until it hangs calm again, a second later at most,
+    /// so a figure that runs on after a turn does not pay for ever. It reads what the garment
+    /// itself holds and nothing else: no clock, no load, no frame rate, so every machine takes the
+    /// same number.
+    pub fn stepsTimes(self: *Simulation, step_dt: f32, frame_dt: f32) u32 {
+        const now = self.rush(step_dt, frame_dt);
+        if (now.pins > most_pin_rush) {
+            const asks: u32 = @intFromFloat(@min(@ceil(now.pins / most_pin_rush), most_times));
+            self.rushed_times = @max(self.rushed_times, asks);
+            self.rushed_for = longest_rush;
+        } else if (now.points < calm_rush) {
+            self.rushed_for = 0;
+        } else {
+            self.rushed_for = @max(0, self.rushed_for - frame_dt);
+        }
+        if (self.rushed_for == 0) self.rushed_times = 1;
+        return self.rushed_times;
     }
 
     /// Prepare one frame: snapshot previous render mesh for smooth-motion presentation,
@@ -1895,6 +1947,17 @@ pub fn gatherLayerPair(
         }
     }
 }
+
+/// How far a cloth's pins may turn in one small step, as a share of a mesh edge
+/// (`Simulation.rush`). A walk and a run stay under 0.03, and a turn once around in 0.8 s
+/// under 0.1 in a skirt of 500 points; from 0.13 on a skirt winds up on itself.
+pub const most_pin_rush: f32 = 0.10;
+/// How far its fastest point goes in one when it hangs calm again: no farther than in a walk.
+pub const calm_rush: f32 = 0.15;
+/// The most seconds that it needs more steps for after its pins turned fast.
+pub const longest_rush: f32 = 1;
+/// The most times as many steps that it takes then: twice from `most_pin_rush` on, three times from twice that.
+pub const most_times: f32 = 3;
 
 /// How two layers push each other apart (`pushLayers`).
 pub const LayerPush = struct {

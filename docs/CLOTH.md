@@ -53,6 +53,7 @@ Add `ClothCollider` to limb, torso, or prop entities (or attach directly to a sk
 What a cloth does so that it hangs still on a figure that stands, and as before after a turn. A game that keeps to 1.0 has it once `cloth_settles` is on (docs/PROJECT_FORMAT.md → "Behaviour").
 
 - **Every edge pulls in every small step**, the diagonal ones too, in an order that runs neither round the waist nor down the skirt. Diagonals that pulled in every second step only, and row by row, kept a standing skirt moving at 0.7 m/s.
+- **Two or three times as many small steps in a rush**: from when the pins of a cloth turn farther than a tenth of a mesh edge in one of its `substeps` (three times from two tenths on) until its fastest point is as slow as in a walk, for a second at most. All cloths step together, so ten figures that turn take no more steps than one, and a frame never takes more than 24. The number comes from the cloth alone, never from the clock or the load, so it is the same on every machine; `cloth_stats` tells it as `substeps`.
 - **Layers rub on each other** with the mean of their `friction`, as each does on a body. Without it a skirt that a turn had set going slid round the petticoat under it and back, at a quarter of a metre a second, for ever.
 - **A push between layers stops what comes nearer and gives no speed back**, and a pinned corner takes its share of it. A share of that speed kept two layers swinging for ever, and beside a waist the whole push fell to the corner that moves, which threw it metres away.
 
@@ -61,6 +62,7 @@ What a cloth does so that it hangs still on a figure that stands, and as before 
 Two cloths over each other are kept apart by the mean of their `thickness`, and the one with the higher `layer` ends outside.
 
 - **The mesh is coarse beside the thickness.** On a figure that walks and turns once around in 0.8 s, two skirts hold while the mean of their `thickness` is under twice the mean edge of the mesh, less 5 cm: 24 mm with 1,000 points each, 11 mm with 1,500, and with 2,000 points each no thickness does. `zigame check` names a cloth whose mesh is finer than that, with the thickness, and the `cols` and `rows`, that would do. In a game that keeps to 1.0 it is a fifth of the mean edge.
+- **A finer mesh stands less of a turn.** Half a turn in 0.1 s holds with up to about 500 points in each of two skirts, a whole turn in half a second with up to 1,000.
 - **No push moves a point faster than 60 m/s** (12.5 cm in one of 8 `substeps`), in every game, so nothing is thrown off a figure. It is the push that is measured, not the point: a figure that races or jumps never meets it.
 
 ## Limits
