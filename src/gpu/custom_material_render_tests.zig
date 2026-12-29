@@ -638,6 +638,18 @@ test "double_sided: a custom shader draws the inside of a sphere only when reque
         const pixel = render_test_support.pixelAt(pixels, width, width / 2, height / 2);
         try std.testing.expectEqual(both and everywhere, pixel[1] > 170 and pixel[0] < 40 and pixel[2] < 40);
     }
+    // The project's behaviour changes, and nothing in the world: what is kept of it is made again.
+    material.double_sided = true;
+    try world.setComponent(globe, components.MaterialComponent, material);
+    for ([_]bool{ true, false, true }) |everywhere| {
+        world.shaders_on_every_surface = everywhere;
+        const pixels = try render(&renderer, device, &world);
+        defer allocator.free(pixels);
+        try std.testing.expect(renderer.kept.ready);
+        const pixel = render_test_support.pixelAt(pixels, width, width / 2, height / 2);
+        errdefer std.debug.print("\nwith the shader on every surface {}, the inside is {any}\n", .{ everywhere, pixel });
+        try std.testing.expectEqual(everywhere, pixel[1] > 170 and pixel[0] < 40 and pixel[2] < 40);
+    }
 }
 
 test "double_sided: the back of a custom shader has its light from the side one sees" {
