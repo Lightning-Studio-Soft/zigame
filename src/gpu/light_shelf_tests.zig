@@ -437,6 +437,67 @@ test "light_shelf: by lamplight the wall under a window's sill has no dark drips
     }
 }
 
+/// How light the wall with the window is, `up` and `along` it, of 255, in a bedroom that stands so far `aside`.
+fn wallLight(live: *Live, picture: []const u8, aside: f32, up: f32, along: f32) f64 {
+    const seen = zm.mul(live.from.viewMatrix(), live.from.projectionMatrix(@as(f32, width) / height));
+    var light: f64 = 0;
+    for (0..4) |beside| for (0..4) |over| {
+        const at = zm.mul(math.vec4(2.2 + aside, up + 0.006 * @as(f32, @floatFromInt(over)), along + 0.01 * @as(f32, @floatFromInt(beside)), 1), seen);
+        const x: usize = @intFromFloat((at[0] / at[3] * 0.5 + 0.5) * width);
+        const y: usize = @intFromFloat((0.5 - at[1] / at[3] * 0.5) * height);
+        for (picture[(y * width + x) * 4 ..][0..3]) |lane| light += @as(f64, @floatFromInt(lane)) / (4 * 4 * 3);
+    };
+    return light;
+}
+
+/// Somebody walks through the bedroom past a desk at its window, and nobody else moves: how much lighter or darker a square of 8 pixels gets from one picture to the next.
+fn walksPast(aside: f32, quality: Quality) !f64 {
+    const live = try bedroom(aside);
+    defer live.deinit();
+    const wood: components.MaterialComponent = .{ .base_color = .{ 0.55, 0.42, 0.3, 1 }, .roughness = 0.95 };
+    _ = try live.build(.{ 2 + aside, 0.9, aside - 0.75 }, .{ 2.3 + aside, 0.94, 1.15 + aside }, .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 });
+    _ = try live.build(.{ 1.2 + aside, 0.72, aside - 0.5 }, .{ 1.9 + aside, 0.76, 0.9 + aside }, wood);
+    const walker = try live.build(.{ aside - 0.225, 0.01, 1.75 + aside }, .{ 0.225 + aside, 1.71, 2.05 + aside }, .{ .base_color = .{ 0.4, 0.42, 0.5, 1 }, .roughness = 0.95 });
+    live.world.getComponentMut(live.world.entitiesWith(components.Environment)[0], components.Environment).?.bounced_light = quality;
+    live.from = .lookingAt(math.vec3(1.5 + aside, 0.95, 1.2 + aside), math.vec3(2.2 + aside, 0.6, 0.9 + aside));
+    live.from.fov_y = math.toRadians(60);
+    try live.frames(400);
+    const side = 8;
+    const Squares = [(width / side) * (height / side)]f64;
+    var before: Squares = undefined;
+    var most: f64 = 0;
+    for (0..132) |step| {
+        live.world.getComponentMut(walker, Transform).?.position = math.vec3(0.35 + aside, 0.86, 1.6 + aside - 0.02 * @as(f32, @floatFromInt(step)));
+        try live.frames(1);
+        const picture = try live.shown();
+        defer allocator.free(picture);
+        var now: Squares = @splat(0);
+        for (0..height / side * side) |row| for (0..width) |column| {
+            for (picture[(row * width + column) * 4 ..][0..3]) |lane| now[row / side * (width / side) + column / side] += @as(f64, @floatFromInt(lane)) / (3 * side * side);
+        };
+        if (step > 0) for (now, before) |light, was| {
+            most = @max(most, @abs(light - was));
+        };
+        before = now;
+    }
+    return most;
+}
+
+test "light_shelf: walks_past: while somebody walks past a desk at a window the light behind it doesn't jump" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Beside who walks the probes measure anew how far they see. What decides by that who sees the wall under the sill has to do so bit by bit: a
+    // rule that turned from no to yes made that wall 10 of 255 darker within one picture.
+    var good = true;
+    for ([_]Quality{ .low, .high }) |quality| for ([_]f32{ 0, 0.37 }) |aside| {
+        const most = try walksPast(aside, quality);
+        lab.say("somebody walks past, {t}, {d:.2} aside: {d:.2} at most from one picture to the next\n", .{ quality, aside, most });
+        if (most < 3) continue;
+        std.debug.print("{t}: while somebody walks past a desk, {d:.2} aside, the light jumps by {d:.2} of 255 from one picture to the next\n", .{ quality, aside, most });
+        good = false;
+    };
+    try testing.expect(good);
+}
+
 test "light_shelf: by day no compartment of a shelf stands out from those beside it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     try testing.expect(try compartmentsAreEven(true));
