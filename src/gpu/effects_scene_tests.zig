@@ -32,6 +32,31 @@ fn unevenness(pixels: []const u8) u8 {
     return out;
 }
 
+/// The same of the means of its little squares: what an eye sees of a thing far off. A single
+/// pixel says less. In a picture of 8 bits each soft puff is rounded, and dithered against
+/// bands, and thirty before one another leave grain of a step or two, on one card more than
+/// on another.
+fn patchiness(pixels: []const u8) f64 {
+    const side = 8;
+    var least: [3]f64 = @splat(255);
+    var most: [3]f64 = @splat(0);
+    var top: usize = high / 5;
+    while (top + side <= high * 4 / 5) : (top += side) {
+        var left: usize = wide / 5;
+        while (left + side <= wide * 4 / 5) : (left += side) for (&least, &most, 0..) |*low, *peak, channel| {
+            var sum: f64 = 0;
+            for (top..top + side) |row| for (left..left + side) |column| {
+                sum += @floatFromInt(pixels[(row * wide + column) * 4 + channel]);
+            };
+            low.* = @min(low.*, sum / (side * side));
+            peak.* = @max(peak.*, sum / (side * side));
+        };
+    }
+    var out: f64 = 0;
+    for (least, most) |low, peak| out = @max(out, peak - low);
+    return out;
+}
+
 const Kind = enum { smoke, sparks, cloth, live };
 
 /// One of each way an effect is drawn, large enough to be seen from afar.
@@ -80,9 +105,20 @@ test "effects: far off, all that they draw is gone in the fog and in the haze, a
             now.air = comptime std.mem.eql(u8, which, "air");
             const veiled = try studio.picture(wide, high);
             defer allocator.free(veiled);
-            errdefer std.debug.print("{t}, {s}: {d} out of the {s}\n", .{ kind, if (as_light) "as light" else "as shown", unevenness(veiled), which });
-            try testing.expect(unevenness(veiled) <= 4);
+            errdefer std.debug.print("{t}, {s}: a patch of {d:.2} out of the {s}, a pixel of {d}\n", .{ kind, if (as_light) "as light" else "as shown", patchiness(veiled), which, unevenness(veiled) });
+            try testing.expect(patchiness(veiled) <= 1.5);
+            try testing.expect(unevenness(veiled) <= 8);
         }
+        // In a fog that leaves a twelfth of it, it is seen: these squares would show what is left.
+        if (kind != .smoke) continue;
+        const thin = studio.world.getComponentMut(sun, components.Environment).?;
+        thin.air = false;
+        thin.fog = .exponential;
+        thin.fog_density = 0.05;
+        const seen = try studio.picture(wide, high);
+        defer allocator.free(seen);
+        errdefer std.debug.print("in a thin fog: a patch of {d:.2}\n", .{patchiness(seen)});
+        try testing.expect(patchiness(seen) > 3);
     };
 }
 

@@ -346,6 +346,26 @@ test "graph plan: a test file made into several stays as near as it was" {
     try expectHas(answer.text, "left out: 1 test file, 1 test: far_tests (1 s)");
 }
 
+test "graph plan: with a budget, a test that asks a changed file's type for its fields comes before the other importers" {
+    // All three import shape.zig and there is time for one: the two others are quicker.
+    const shapes = [_]test_tree.File{
+        .{ "src/shape.zig", "pub const Shape = struct {\n    sides: u8 = 3,\n};\npub const Hue = enum { red, blue };\npub fn area() u8 {\n    return 1;\n}\n" },
+        .{ "src/quick_tests.zig", "const shape = @import(\"shape.zig\");\ntest \"quick\" {\n    _ = shape.area();\n}\n" },
+        .{ "src/fields_tests.zig", "const std = @import(\"std\");\nconst shape = @import(\"shape.zig\");\ntest \"knows every field\" {\n    _ = std.meta.fieldNames(shape.Shape);\n}\n" },
+        .{ "src/tags_tests.zig", "const T = @import(\"shape.zig\").Shape;\ntest \"another one's fields\" {\n    _ = @typeInfo(T);\n    _ = @typeInfo(Strange);\n}\n" },
+        .{ "weights.tsv", "1000000000\tquick_tests\n4000000000\tfields_tests\n2000000000\ttags_tests\n" },
+    };
+    const args = [_][]const u8{ "--shards", "1", "--procs", "1", "--budget", "4", "--weights", "weights.tsv" };
+    const answer = try planWith(&shapes, &(args ++ .{"src/shape.zig"}));
+    defer answer.deinit();
+    try std.testing.expectEqual(@as(u8, 0), answer.code);
+    try expectHas(answer.text, "shard 1: 1 files, 1 tests, 4 s: -Dtest-filter=fields_tests\n");
+    // A change that doesn't reach the type leaves them as far as they were.
+    const other = try planWith(&shapes, &(args ++ .{"src/leaf.zig"}));
+    defer other.deinit();
+    try expectLacks(other.text, "fields_tests");
+}
+
 test "graph plan: --tier all plans both tiers' test files together, the nearest first" {
     // leaf_tests, mid_tests and lazy_tests are the core tier's, one or two imports away; the
     // engine's own test block names core.zig, as src/engine.zig does.

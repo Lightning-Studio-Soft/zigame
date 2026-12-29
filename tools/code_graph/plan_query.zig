@@ -17,7 +17,8 @@
 //! `chat_pane`) is as near as one that imports it. A test file that takes its
 //! tools from another test file is as near as that one, so a test file made
 //! into several stays where it was. The rest are named as left
-//! out, for the run that has the time. One of the nearest goes in even where it
+//! out, for the run that has the time. A test file that asks a type of a changed
+//! file for its fields is as near as the change itself. One of the nearest goes in even where it
 //! takes longer than there is time, and `-Dtest-seconds` ends it.
 //!
 //! `--also` names a test file that runs whatever the change is, before the
@@ -242,7 +243,9 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         // A test that reads the source tree when it runs (a scan of every file
         // under src/) can fail on any change, imported or not.
         for (test_files.items) |tf| {
-            const near = readsTree(ctx, tier.dir, ctx.index.files[tf.file].path, changed) orelse continue;
+            const path = ctx.index.files[tf.file].path;
+            if (distance[tf.file] != unreached and asksFields(ctx, path, changed)) distance[tf.file] = 0;
+            const near = readsTree(ctx, tier.dir, path, changed) orelse continue;
             distance[tf.file] = @min(distance[tf.file], near);
         }
     }
@@ -646,6 +649,31 @@ fn readsTree(ctx: cli.Context, dir: []const u8, path: []const u8, changed: []con
         found = farthest;
     }
     return found;
+}
+
+/// Whether a test file asks a type that a changed file declares for its fields
+/// (`std.meta.fieldNames(gltf.Primitive)`): it holds a list of its own against them, and one
+/// field more breaks it. A budget goes first to what is as near as this, and a file that much
+/// else imports has more importers than there is time for. By the type's name alone.
+fn asksFields(ctx: cli.Context, path: []const u8, changed: []const []const u8) bool {
+    const text = ctx.source(path) orelse return false;
+    for ([_][]const u8{ "fieldNames(", "meta.fields(", "FieldEnum(", "@typeInfo(" }) |call| {
+        var rest: []const u8 = text;
+        while (std.mem.indexOf(u8, rest, call)) |at| {
+            rest = rest[at + call.len ..];
+            var end: usize = 0;
+            while (end < rest.len and (std.ascii.isAlphanumeric(rest[end]) or rest[end] == '_' or rest[end] == '.')) end += 1;
+            const chain = rest[0..end];
+            const name = chain[if (std.mem.lastIndexOfScalar(u8, chain, '.')) |dot| dot + 1 else 0..];
+            // `T` is a type the test's own function is handed.
+            if (name.len < 2) continue;
+            for (changed) |file| {
+                const declaring = ctx.index.files[ctx.index.find(file) orelse continue].outline.decls;
+                for (declaring) |decl| if (decl.has_members and std.mem.eql(u8, decl.name, name)) return true;
+            }
+        }
+    }
+    return false;
 }
 
 /// A file's folder and the first word of its name: `src/editor/chat` for
