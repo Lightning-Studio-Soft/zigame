@@ -1641,7 +1641,7 @@ pub const WorldRenderer = struct {
         self.syncKept(arena, world, camera.position());
         // Its shadow maps from the frames before, where they hold what this one
         // wants (docs/RENDERING.md → "Kept shadow maps").
-        if (try self.chooseShadowMaps(arena, &frame, data.gpu_lights[0..data.light_count], camera.position(), if (environment) |value| value.shadow_lights else 0)) {
+        if (try self.chooseShadowMaps(arena, &frame, data.gpu_lights[0..data.light_count], camera.position(), world)) {
             self.pipeline.uploadShadowData(&frame);
             self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
         } else if (frame.under != null) {

@@ -1178,7 +1178,7 @@ pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report
 pub fn passNext(arena: Allocator, pass: []const u8, passes: []const report.Pass) Text {
     if (std.mem.eql(u8, pass, "hud")) return "Show fewer things on the game's screens at once.";
     if (std.mem.eql(u8, pass, screen_models_pass)) return "Show fewer ModelViews at once, or smaller ones: one that turns (`spin`) or plays a clip is drawn every frame, one that stands still is not.";
-    if (std.mem.eql(u8, pass, lamp_shadows_pass)) return "Lower `shadow_lights` on the Environment, or let lamps and what moves in their light stand still.";
+    if (std.mem.eql(u8, pass, lamp_shadows_pass)) return "Set a lower `shadow_lights` on the Environment (0 can be 16 of them), or let lamps and what moves in their light stand still.";
     if (std.mem.eql(u8, pass, "outlines")) return "Have fewer entities with an Outline.";
     if (sharedWork(pass)) |shared| return sharedNext(arena, shared, passes);
     if (std.mem.eql(u8, pass, "decals")) return "Have fewer Decals, and smaller ones.";

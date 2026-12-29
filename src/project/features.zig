@@ -993,7 +993,7 @@ fn rows(comptime keys: Keys) []const Feature {
             .name = "Shadows from many lamps, and under small things",
             .area = .look,
             .what = "Up to 64 lamps and spots throw a shadow at once, the ones that matter most in the picture first. A fine shadow where a cup or a foot touches the ground keeps things from looking as if they float.",
-            .how = "Ask for it. By hand: Shadow Lights and Contact Shadows in the scene's Environment. A scene starts with eight lamps and eight spots that throw one.",
+            .how = "Ask for it. By hand: Shadow Lights and Contact Shadows in the scene's Environment. A scene starts with eight lamps and eight spots that throw one, and with Bounced Light on one that has more gets up to sixteen.",
             .needs = &.{.agent},
             .ask = "Give every torch in the crypt its own shadow.",
             .also = "many shadow light lights torch torches candle candles spotlight spotlights cast casts casting missing floats floating contact occlusion",

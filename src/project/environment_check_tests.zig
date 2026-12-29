@@ -230,6 +230,42 @@ test "a second Environment is a warning that names the one that draws" {
     try std.testing.expect(validate.isOk(diagnostics));
 }
 
+test "more lamps than have a shadow at once are a warning where light bounces, with the number that helps" {
+    const Case = struct { environment: []const u8, lamps: usize, apart: usize = 0, says: ?[]const u8 };
+    for ([_]Case{
+        // Up to sixteen have theirs by themselves.
+        .{ .environment = "\"bounced_light\": \"medium\"", .lamps = 16, .says = null },
+        .{ .environment = "\"bounced_light\": \"medium\"", .lamps = 17, .says = "the light of 17 lamps and spot lights that cast shadows meets around here, but only 16 have a shadow at once" },
+        .{ .environment = "\"bounced_light\": \"medium\"", .lamps = 17, .says = "set Environment.shadow_lights to 17, or" },
+        .{ .environment = "\"bounced_light\": \"medium\", \"shadow_lights\": 17", .lamps = 17, .says = null },
+        .{ .environment = "\"bounced_light\": \"medium\", \"shadow_lights\": 4", .lamps = 6, .says = "set Environment.shadow_lights to 6, or" },
+        .{ .environment = "\"bounced_light\": \"medium\", \"shadow_lights\": 64", .lamps = 70, .says = "set Environment.shadow_lights to 64 (the most there is), or" },
+        // Forty along a road: the light of five meets.
+        .{ .environment = "\"bounced_light\": \"medium\"", .lamps = 40, .apart = 9, .says = null },
+        // Three metres apart that of thirteen, who all have a shadow.
+        .{ .environment = "\"bounced_light\": \"medium\"", .lamps = 40, .apart = 3, .says = null },
+        .{ .environment = "\"bounced_light\": \"medium\"", .lamps = 40, .apart = 2, .says = "the light of 19 lamps" },
+        // A game from before light bounced looks as it did, and is told nothing.
+        .{ .environment = "\"sky\": \"color\"", .lamps = 17, .says = null },
+    }) |case| {
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Lamps", .{ .git = false });
+        defer project.deinit();
+        var scene: std.Io.Writer.Allocating = .init(allocator);
+        defer scene.deinit();
+        try scene.writer.print("{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 1, \"name\": \"Sky\", \"components\": {{\"Environment\": {{{s}}}}}}}", .{case.environment});
+        // One that casts no shadow is not missed.
+        try scene.writer.writeAll(", {\"id\": 2, \"name\": \"Glow\", \"components\": {\"Transform\": {}, \"Light\": {\"kind\": \"point\", \"cast_shadows\": false}}}");
+        for (0..case.lamps) |index| try scene.writer.print(", {{\"id\": {d}, \"name\": \"Lamp {d}\", \"components\": {{\"Transform\": {{\"position\": [{d}, 0, 0]}}, \"Light\": {{\"kind\": \"{s}\", \"range\": 10}}}}}}", .{ index + 3, index, index * case.apart, if (index % 3 == 0) "spot" else "point" });
+        try scene.writer.writeAll("]}");
+        const diagnostics = try checkScene(&project, scene.written());
+        defer validate.freeDiagnostics(allocator, diagnostics);
+        errdefer for (diagnostics) |diagnostic| std.debug.print("\n{d} lamps, {s}: {s}\n", .{ case.lamps, case.environment, diagnostic.message });
+        if (case.says) |fragment| try std.testing.expect(has(diagnostics, .warn, fragment)) else try std.testing.expect(!mentions(diagnostics, "at once"));
+    }
+}
+
 test "out-of-range numbers are refused by the scene loader, naming the field" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

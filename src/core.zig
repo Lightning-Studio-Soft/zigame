@@ -424,6 +424,8 @@ test {
     // How much of its glow a thing throws on others: pure, and `zigame check` asks it too.
     _ = @import("gpu/glow_groups.zig");
     _ = @import("gpu/glow_share.zig");
+    // How many lamps have a shadow at once: pure, and `zigame check` asks it too.
+    _ = @import("gpu/lamp_count.zig");
     _ = @import("gpu/painted_glows.zig");
     // A kept texture, level by level: pure, and only the texture cook reads it.
     _ = @import("assets/level_file.zig");
