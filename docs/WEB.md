@@ -137,7 +137,13 @@ is in a browser. One command checks all of it:
 
 ```
 node tools/web/check.mjs            # [--zigame zig-out/bin/zigame] [--chrome <path>] [--out <dir>]
+node tools/web/check.mjs --no-browser   # layout and imports alone: no Chrome, no graphics card, no zigame
 ```
+
+GitHub runs the second for every change that can reach the browser build, so the programs of the check go on
+compiling between two runs of the whole. A function that the engine calls and the bridge has not got stops a game
+in the browser at that call and nowhere else: `src/web/bridge_tests.zig` (core tier) holds every `wgpu.wgpu…` call
+in `src/` against the bridge as text, with a list of what only a native build calls and why.
 
 | File | What it is |
 | --- | --- |
@@ -149,6 +155,8 @@ node tools/web/check.mjs            # [--zigame zig-out/bin/zigame] [--chrome <p
 | `tools/web/gen-wgpu.mjs` | regenerates both generated files (`--check` fails when either is stale) |
 | `tools/web/check.mjs`, `tools/web/gpu-check/` | the check: Node + headless Chrome, no npm packages |
 | `src/web/wgpu_smoke.zig`, `wgpu_render_check.zig`, `wgpu_imports_probe.zig` | the programs the check compiles and runs |
+| `tools/web/shader_build.zig`, `zmath_options.zig` | the modules that `build.zig` makes for those programs, for the check calls the compiler itself |
+| `src/web/bridge_tests.zig` | the bridge has what the engine calls, on any machine |
 
 ### Using it from a page
 
@@ -261,7 +269,7 @@ preferred canvas format `bgra8unorm`), 37 checks, and since then the wall and th
 
 - **layout** — the generated files are current; the wasm32 layout tests pass (6/6).
 - **imports** — every implemented function's JS arity equals its wasm import's (all 228
-  through `wgpu_imports_probe.zig`), every i64 result is a BigInt, all 98 functions `src/gpu`,
+  through `wgpu_imports_probe.zig`), every i64 result is a BigInt, all 103 functions `src/gpu`,
   `src/runtime`, `src/platform`, `src/assets` and dvui's wgpu backend call are implemented,
   and a `-1n` size means the whole buffer.
 - **(a) `wgpu_smoke.wasm`** (13 KB) — adapter and device before their calls return; every limit
@@ -314,10 +322,10 @@ DevTools protocol).
 
 ### Not implemented
 
-110 of the module's 228 functions are stubs that throw *"wgpuX is not implemented by the
+109 of the module's 228 functions are stubs that throw *"wgpuX is not implemented by the
 WebGPU bridge"* — the engine and dvui call none in a browser: labels (`*SetLabel`), debug markers
 and groups, render bundles, query sets and timestamps, occlusion and pipeline-statistics
-queries, indirect dispatch and multi-draw, `ClearTexture`, async pipeline creation,
+queries, multi-draw, `ClearTexture`, async pipeline creation,
 `ShaderModuleGetCompilationInfo` (the bridge reads compilation messages itself),
 `InstanceWaitAny`, `QueueSubmitForIndex`, an adapter's limits, feature and WGSL-feature enumeration,
 `BufferRead/WriteMappedRange`, external textures, immediates (push constants), SPIR-V and

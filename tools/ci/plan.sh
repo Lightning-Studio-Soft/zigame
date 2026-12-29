@@ -37,7 +37,7 @@ cd "$(dirname "$0")/../.."
 readers='
 ^docs/[^/]+\.md$                      src/components/docs_tests.zig src/project/engine_docs_tests.zig src/project/agent_guide_tests.zig src/knowhow/knowhow_tests.zig src/knowhow/knowhow_lua_tests.zig src/web/download_tests.zig
 ^(THIRD_PARTY_NOTICES\.md|LICENSE)$   src/project/bundled_fonts_tests.zig src/package/notices_icons_tests.zig
-^web/                                 src/package/web_tests.zig src/package/web_archive_tests.zig src/package/web_wasm_tests.zig src/web/faces_tests.zig src/web/download_tests.zig
+^web/                                 src/package/web_tests.zig src/package/web_archive_tests.zig src/package/web_wasm_tests.zig src/web/faces_tests.zig src/web/download_tests.zig src/web/bridge_tests.zig
 '
 if [ "${1:-}" = --readers ]; then
     echo "$readers"
@@ -92,6 +92,7 @@ src/util/shared_file_tests.zig
 src/util/shell_word_tests.zig
 src/util/staged_file_tests.zig
 src/util/steady_memory_tests.zig
+src/web/bridge_tests.zig
 '
 if [ "${1:-}" = --tables ]; then
     echo "$tables"

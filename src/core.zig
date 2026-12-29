@@ -672,6 +672,8 @@ test {
     _ = @import("cli/blender_command.zig");
     // What the editor writes into projects stays out of a browser build.
     _ = @import("web/download_tests.zig");
+    // And a page has every WebGPU function that the engine calls.
+    _ = @import("web/bridge_tests.zig");
     // `ask_person`: the agent's questions on the question card — the op and
     // the tool through the agent's handler.
     // Named so a filter finds them.
