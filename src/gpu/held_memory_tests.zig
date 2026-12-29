@@ -73,6 +73,10 @@ fn expectAll(before: headless.Census, after: headless.Census, list: anytype) !vo
         for (list.held.items) |*held| std.debug.print("  {t} \"{s}\" {d} bytes\n", .{ held.kind, held.name, held.room.card });
         return error.NotInTheList;
     }
+    testing.expectEqual(0, list.unknown) catch |err| {
+        std.debug.print("{d} textures have a format that gpu/held_memory.zig doesn't know (`blockOf`): their bytes are a guess\n", .{list.unknown});
+        return err;
+    };
 }
 
 test "every texture and every buffer the renderer made is in the list, once" {
@@ -156,6 +160,33 @@ test "a texture of every coding counts what its levels take" {
         const texture: texture_mod.Texture = .{ .texture = handle, .view = null, .width = 64, .height = 32, .space = .linear, .mip_levels = levels, .coding = coding };
         try list.use("a texture", handle);
         try testing.expectEqual(texture.byteCount(), list.held.items[list.held.items.len - 1].room.card);
+    }
+}
+
+test "a texture counts what its format takes, and the list says of which it doesn't know that" {
+    const shared = try headless.sharedDevice();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    // Four numbers of 32 bits a pixel, as the picture of the light that has bounced has them. They counted for one.
+    for ([_]struct { wgpu.WGPUTextureFormat, u64, usize }{ .{ wgpu.WGPUTextureFormat_RGBA32Uint, 16, 0 }, .{ wgpu.WGPUTextureFormat_RGBA32Float, 16, 0 }, .{ wgpu.WGPUTextureFormat_RG32Uint, 8, 0 }, .{ wgpu.WGPUTextureFormat_R32Uint, 4, 0 }, .{ wgpu.WGPUTextureFormat_RGBA16Uint, 4, 1 } }) |case| {
+        errdefer std.debug.print("format {d}\n", .{case[0]});
+        const handle = wgpu.wgpuDeviceCreateTexture(shared.device, &.{
+            .nextInChain = null,
+            .label = .{ .data = "counted", .length = 7 },
+            .usage = wgpu.WGPUTextureUsage_TextureBinding,
+            .dimension = wgpu.WGPUTextureDimension_2D,
+            .size = .{ .width = 30, .height = 20, .depthOrArrayLayers = 2 },
+            .format = case[0],
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+            .viewFormatCount = 0,
+            .viewFormats = null,
+        });
+        defer wgpu.wgpuTextureRelease(handle);
+        var list: held_memory.List = .init(arena.allocator());
+        try list.use("a texture", handle);
+        try testing.expectEqual(30 * 20 * 2 * case[1], list.held.items[0].room.card);
+        try testing.expectEqual(case[2], list.unknown);
     }
 }
 
@@ -448,6 +479,7 @@ test "the air and the full sky are in the list at every quality, and gone from i
             const after = headless.census(device.instance);
             try testing.expectEqual(after.textures - before.textures, list.textures);
             try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            try testing.expectEqual(0, list.unknown);
             var fog: u64 = 0;
             var sky: u64 = 0;
             for (list.held.items) |*held| {
@@ -485,6 +517,7 @@ test "the clouds are in the list at every quality, a window's and a screenshot's
             const after = headless.census(device.instance);
             try testing.expectEqual(after.textures - before.textures, list.textures);
             try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            try testing.expectEqual(0, list.unknown);
             var clouds: u64 = 0;
             for (list.held.items) |*held| {
                 if (std.mem.eql(u8, held.name, held_memory.cloud_row)) clouds = held.room.card;
@@ -516,6 +549,7 @@ test "rain is in the list with its map from above, a window's and a screenshot's
             const after = headless.census(device.instance);
             try testing.expectEqual(after.textures - before.textures, list.textures);
             try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            try testing.expectEqual(0, list.unknown);
             var rain: u64 = 0;
             for (list.held.items) |*held| {
                 if (std.mem.eql(u8, held.name, held_memory.downfall_row)) rain = held.room.card;

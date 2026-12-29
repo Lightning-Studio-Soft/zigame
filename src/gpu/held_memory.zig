@@ -42,6 +42,9 @@ pub const List = struct {
     seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
     textures: usize = 0,
     buffers: usize = 0,
+    /// Textures of a format `blockOf` doesn't know. They count for four bytes a pixel, which
+    /// may be wrong.
+    unknown: usize = 0,
 
     pub fn init(arena: Allocator) List {
         return .{ .arena = arena };
@@ -74,7 +77,7 @@ pub const List = struct {
     /// slices and tuples of them. What was counted before is 0.
     fn bytesOf(self: *List, part: anytype) Error!u64 {
         const Part = @TypeOf(part);
-        if (Part == wgpu.WGPUTexture) return if (try self.isNew(part)) textureBytes(part.?) else 0;
+        if (Part == wgpu.WGPUTexture) return if (try self.isNew(part)) self.textureBytes(part.?) else 0;
         if (Part == wgpu.WGPUBuffer) return if (try self.isNew(part)) wgpu.wgpuBufferGetSize(part) else 0;
         var total: u64 = 0;
         switch (@typeInfo(Part)) {
@@ -108,33 +111,48 @@ pub const List = struct {
         if (@TypeOf(handle) == wgpu.WGPUTexture) self.textures += 1 else self.buffers += 1;
         return true;
     }
+
+    /// Every level of every layer, as the card keeps them.
+    fn textureBytes(self: *List, texture: *wgpu.struct_WGPUTextureImpl) u64 {
+        const block: Block = blockOf(wgpu.wgpuTextureGetFormat(texture)) orelse unknown: {
+            self.unknown += 1;
+            break :unknown .{ .side = 1, .bytes = 4 };
+        };
+        var width = wgpu.wgpuTextureGetWidth(texture);
+        var height = wgpu.wgpuTextureGetHeight(texture);
+        var level: u64 = 0;
+        for (0..wgpu.wgpuTextureGetMipLevelCount(texture)) |_| {
+            level += @as(u64, (width + block.side - 1) / block.side) * ((height + block.side - 1) / block.side) * block.bytes;
+            width = @max(width / 2, 1);
+            height = @max(height / 2, 1);
+        }
+        return level * wgpu.wgpuTextureGetDepthOrArrayLayers(texture) * wgpu.wgpuTextureGetSampleCount(texture);
+    }
 };
 
-/// Every level of every layer, as the card keeps them.
-fn textureBytes(texture: *wgpu.struct_WGPUTextureImpl) u64 {
-    const block = blockOf(wgpu.wgpuTextureGetFormat(texture));
-    var width = wgpu.wgpuTextureGetWidth(texture);
-    var height = wgpu.wgpuTextureGetHeight(texture);
-    var level: u64 = 0;
-    for (0..wgpu.wgpuTextureGetMipLevelCount(texture)) |_| {
-        level += @as(u64, (width + block.side - 1) / block.side) * ((height + block.side - 1) / block.side) * block.bytes;
-        width = @max(width / 2, 1);
-        height = @max(height / 2, 1);
-    }
-    return level * wgpu.wgpuTextureGetDepthOrArrayLayers(texture) * wgpu.wgpuTextureGetSampleCount(texture);
-}
+/// A square of pixels a format keeps together, and the bytes of it.
+const Block = struct { side: u32, bytes: u32 };
 
-/// A square of pixels the format keeps together, and the bytes of it.
-fn blockOf(format: wgpu.WGPUTextureFormat) struct { side: u32, bytes: u32 } {
+/// Null for a format the engine doesn't draw with yet: add it here with its first texture.
+fn blockOf(format: wgpu.WGPUTextureFormat) ?Block {
     return switch (format) {
         wgpu.WGPUTextureFormat_R8Unorm => .{ .side = 1, .bytes = 1 },
         wgpu.WGPUTextureFormat_R16Float => .{ .side = 1, .bytes = 2 },
         wgpu.WGPUTextureFormat_RGBA16Float, wgpu.WGPUTextureFormat_RG32Uint => .{ .side = 1, .bytes = 8 },
-        wgpu.WGPUTextureFormat_RGBA32Float => .{ .side = 1, .bytes = 16 },
+        wgpu.WGPUTextureFormat_RGBA32Float, wgpu.WGPUTextureFormat_RGBA32Uint => .{ .side = 1, .bytes = 16 },
         wgpu.WGPUTextureFormat_BC4RUnorm => .{ .side = 4, .bytes = 8 },
         wgpu.WGPUTextureFormat_BC7RGBAUnorm, wgpu.WGPUTextureFormat_BC7RGBAUnormSrgb, wgpu.WGPUTextureFormat_BC5RGUnorm => .{ .side = 4, .bytes = 16 },
-        // Every other format the engine draws with, colour or depth.
-        else => .{ .side = 1, .bytes = 4 },
+        wgpu.WGPUTextureFormat_RGBA8Unorm,
+        wgpu.WGPUTextureFormat_RGBA8UnormSrgb,
+        wgpu.WGPUTextureFormat_BGRA8Unorm,
+        wgpu.WGPUTextureFormat_BGRA8UnormSrgb,
+        wgpu.WGPUTextureFormat_RGB10A2Unorm,
+        wgpu.WGPUTextureFormat_RG16Float,
+        wgpu.WGPUTextureFormat_R32Float,
+        wgpu.WGPUTextureFormat_R32Uint,
+        wgpu.WGPUTextureFormat_Depth32Float,
+        => .{ .side = 1, .bytes = 4 },
+        else => null,
     };
 }
 
@@ -344,10 +362,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     try list.usedBy("poses and faces", bodies);
     // The effects time their own passes where no host does.
     var timing: u64 = 0;
-    for ([_]*const passes.FrameClock{ &renderer.frame_clock, &renderer.effect_draw.meter.clock }) |clock| if (clock.timers) |timers| {
-        timing += try list.bytesOf(timers.resolve);
-        for (timers.readbacks) |*readback| timing += try list.bytesOf(readback.buffer);
-    };
+    for ([_]*const passes.FrameClock{ &renderer.frame_clock, &renderer.effect_draw.meter.clock }) |clock| timing += try timedBy(list, clock);
     try list.usedBy("the timing of the passes", timing);
     try small(list, renderer);
 }
@@ -542,7 +557,14 @@ fn metByRays(list: *List, scene: *const trace_scene.TraceScene) Error!u64 {
 }
 
 fn tracedInto(list: *List, tracer: *const path_tracer.PathTracer) Error!u64 {
-    return list.bytesOf(.{ tracer.frame, tracer.shown, tracer.sums, tracer.seen });
+    return try list.bytesOf(.{ tracer.frame, tracer.shown, tracer.sums, tracer.seen }) + try timedBy(list, &tracer.clock);
+}
+
+fn timedBy(list: *List, clock: *const passes.FrameClock) Error!u64 {
+    const timers = clock.timers orelse return 0;
+    var bytes = try list.bytesOf(timers.resolve);
+    for (timers.readbacks) |*readback| bytes += try list.bytesOf(readback.buffer);
+    return bytes;
 }
 
 fn crowdParts(list: *List, renderer: *WorldRenderer) Error!void {

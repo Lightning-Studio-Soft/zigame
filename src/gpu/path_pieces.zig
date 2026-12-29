@@ -8,6 +8,8 @@
 //! nothing but sky. So a tile begins with one sample, a few rows at a time, and goes
 //! on with as much as takes `wanted_ns` by the dearest of its rows. How the work is
 //! cut changes no pixel.
+//!
+//! The time of a piece is the graphics card's own, where it tells it (`CardClock`).
 const std = @import("std");
 
 /// Sides of a tile, a multiple of the shader's workgroup.
@@ -109,6 +111,38 @@ pub const Pieces = struct {
         const wanted: f64 = @floatFromInt(self.wanted_ns);
         const one = @max(self.known, self.dearest) * @as(f64, @floatFromInt(each));
         return @intFromFloat(@min(wanted / one, @as(f64, @floatFromInt(most))));
+    }
+};
+
+/// **What a piece took the graphics card itself.** By the clock on the wall a piece also
+/// takes what other programs draw meanwhile. Beside a few of those the pieces shrank to
+/// eight rows, each waited its turn again, and a picture of a minute took an hour.
+///
+/// But a driver may give the wrong unit for its card's clock, and a clock may stand still or
+/// begin again. By one that says too little the pieces would grow until the card is taken for
+/// hung. So what it misses of the time on the wall, from the end of one piece to the end of the
+/// next, counts as the piece's own. A right one misses nothing, whatever is drawn in between, but
+/// how late the program hears of an end: some milliseconds while the processor is busy, and the
+/// next pieces are that much smaller.
+pub const CardClock = struct {
+    /// The end of the last piece the card told of.
+    since: ?Ends = null,
+
+    const Ends = struct { card_ns: u64, wall_ns: u64 };
+
+    /// What the card says of a piece: how long it was at it, and when it was done.
+    pub const Told = struct { took_ns: u64, ended_ns: u64 };
+
+    /// What a piece counts for that was done at `ended_ns`, `took_ns` after it was given to
+    /// the card, both by the clock on the wall.
+    pub fn counts(self: *CardClock, told: ?Told, took_ns: u64, ended_ns: u64) u64 {
+        const card = told orelse return took_ns;
+        const ends = Ends{ .card_ns = card.ended_ns, .wall_ns = ended_ns };
+        defer self.since = ends;
+        const since = self.since orelse return took_ns;
+        const by_card = ends.card_ns -| since.card_ns;
+        const by_wall = ends.wall_ns -| since.wall_ns;
+        return @min(took_ns, card.took_ns +| (by_wall -| by_card));
     }
 };
 

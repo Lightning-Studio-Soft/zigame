@@ -468,7 +468,12 @@ pub const PassTimers = struct {
             frame.addVertices(readback.frame.names[slot], counts[0]);
             if (readback.frame.owners[slot]) |owner| frame.addOwned(owner, time, counts[0]);
         }
-        frame.span_ns = if (timed < readback.frame.used) null else self.toNs(gpu_timings.covered(spans[0..timed]));
+        if (timed == readback.frame.used) {
+            var ended: u64 = 0;
+            for (spans[0..timed]) |span| ended = @max(ended, span.end);
+            frame.ended_ns = self.toNs(ended);
+            frame.span_ns = self.toNs(gpu_timings.covered(spans[0..timed]));
+        }
         frame.number = readback.frame.number;
         self.latest_frame = frame;
         self.latest_mark = readback.frame.mark;
@@ -485,7 +490,13 @@ pub const PassTimers = struct {
     }
 
     fn toNs(self: *const PassTimers, ticks: u64) u64 {
-        return @intFromFloat(@as(f64, @floatFromInt(ticks)) * self.period);
+        return nsOf(ticks, self.period);
+    }
+
+    /// `ticks` of `period` nanoseconds each. A stamp counts from any moment: one that goes past the end of
+    /// 64 bits is the most there is.
+    pub fn nsOf(ticks: u64, period: f64) u64 {
+        return std.math.lossyCast(u64, @as(f64, @floatFromInt(ticks)) * period);
     }
 
     fn take(self: *PassTimers, label: wgpu.WGPUStringView) ?u32 {

@@ -5393,9 +5393,11 @@ out by hand.
 - After a matte bounce a surface is at least 0.3 rough and the sky a little blurred: bright specks
   from light no picture could show with so few samples stay out of it.
 - The graphics card gets it in pieces of about 50 ms (`gpu/path_pieces.zig`): it draws nothing else
-  while it makes one, and after two seconds a driver takes it for hung. If it stops answering all the
-  same, the picture ends with an error that says so, unless wgpu-native ends the process first ("GPU
-  errors").
+  while it makes one, and after two seconds a driver takes it for hung. A piece counts by the card's own clock,
+  so what other programs draw meanwhile doesn't make the pieces smaller. A card without one, or whose clock
+  doesn't keep pace with the processor's, is timed by the processor's: there the picture takes much longer
+  beside others. If the card stops answering all the same, the picture ends with an error that says so,
+  unless wgpu-native ends the process first ("GPU errors").
 - In the editor the agent's picture is made between the window's frames, for about a third of the time
   and for more of it while the window is hidden (`ops/path_trace_background.zig`, `gpu/path_job.zig`):
   the game goes on and other calls are answered. It shows the moment it was asked for, but for what is

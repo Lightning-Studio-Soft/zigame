@@ -10,6 +10,8 @@ const headless = @import("headless.zig");
 const support = @import("trace_test_support.zig");
 const trace_scene = @import("trace_scene.zig");
 const path_tracer = @import("path_tracer.zig");
+const passes = @import("passes.zig");
+const blocking_io = @import("../util/blocking_io.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const torus = @import("../scene/mesh/torus.zig");
 const light_mod = @import("../scene/light/light.zig");
@@ -291,8 +293,8 @@ test "path_tracer: thousands of things under a thousand lamps, after a tile of s
         .param_z = 1,
     };
     try stage.scene.setLights(&lamps);
-    // Two seconds and more before a piece knew what a lamp costs. The clock on the wall: what
-    // another program draws in the meantime counts as well, so the best of three pictures does.
+    // Two seconds and more before a piece knew what a lamp costs. Where the card doesn't tell its
+    // time, what another program draws in the meantime counts as well: the best of three pictures does.
     var longest: u64 = std.math.maxInt(u64);
     for (0..3) |_| {
         const sums = try stage.sumsOf(.{ 0, 0, 10 }, .{ 0, 0, 0 }, 0.9, 512, .{ .samples = 40 });
@@ -305,6 +307,42 @@ test "path_tracer: thousands of things under a thousand lamps, after a tile of s
         std.debug.print("one piece held the graphics card for {d} ms\n", .{longest});
         return err;
     };
+}
+
+test "path_tracer: a piece counts by the graphics card's own clock, but for a render that somebody times" {
+    var stage = try Stage.init();
+    defer stage.deinit();
+    try stage.lightUp(1);
+    try stage.stand(.{ -4, -1, -4 }, .{ 4, 0, 4 }, matte(0.7));
+    const device = try headless.sharedDevice();
+    const eye = [3]f32{ 2, 2, 3 };
+    const options = path_tracer.Options{ .samples = 200, .piece = 2 };
+    var timed: passes.FrameClock = .{};
+    defer timed.deinit();
+    timed.beginTimes(allocator, device.device, device.queue);
+    const first = try stage.sumsOf(eye, .{ 0, 0.3, 0 }, 0.8, 64, options);
+    defer allocator.free(first);
+    timed.end();
+    timed.finish();
+    // Whoever times the render has every piece, and the tracer took none of them away.
+    try testing.expectEqual(null, stage.tracer.card.since);
+    if (timed.timers == null) return error.SkipZigTest;
+    try testing.expectEqual(100, timed.latest().?.count);
+
+    const second = try stage.sumsOf(eye, .{ 0, 0.3, 0 }, 0.8, 64, options);
+    defer allocator.free(second);
+    try expectSameSums(first, second);
+    const since = stage.tracer.card.since.?;
+    const third = try stage.sumsOf(eye, .{ 0, 0.3, 0 }, 0.8, 64, options);
+    defer allocator.free(third);
+    try expectSameSums(first, third);
+    // The clocks agree on this card: from the end of one picture to the end of the next.
+    const now: u64 = @intCast(std.Io.Timestamp.now(blocking_io.io(), .awake).nanoseconds);
+    const newest = stage.tracer.clock.timers.?.latest_frame;
+    const by_card: f64 = @floatFromInt(newest.ended_ns.? - since.card_ns);
+    const by_wall: f64 = @floatFromInt(now - since.wall_ns);
+    errdefer std.debug.print("{d:.3} ms went by on the wall and {d:.3} on the card\n", .{ by_wall / std.time.ns_per_ms, by_card / std.time.ns_per_ms });
+    try testing.expect(by_card > 0 and by_card < 2 * by_wall and by_wall < 2 * by_card + 50 * std.time.ns_per_ms);
 }
 
 test "path_tracer: far from the world's zero a camera sees what it sees there" {
