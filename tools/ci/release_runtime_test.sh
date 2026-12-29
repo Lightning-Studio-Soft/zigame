@@ -124,11 +124,11 @@ swaps 66000 0 "12G /mnt/more-swap"
 swaps 28700 1 "8G /more-swap"
 swaps 20600 1 none
 swaps 900 1 none
-# A machine that takes no more swap may still get through: a warning, and the build goes on.
+# A machine that takes no more swap may still get through: a warning, and the step goes on to its second `free`.
 for refused in fallocate mkswap swapon; do
     : > "$work/swap-said"
     if said="$(REFUSED="$refused" ROOM=66000 NO_SECOND_DISK=0 RUNNER_TEMP="$work" PATH="$work/bin:$PATH" bash -eo pipefail -c "$swap" 2>&1)" &&
-        grep -q '^::warning title=No more swap::' <<< "$said" && grep -q '^nohup ' "$work/swap-said"; then pass
+        grep -q '^::warning title=No more swap::' <<< "$said" && [ "$(grep -c '^free ' "$work/swap-said")" = 2 ]; then pass
     else fail "when $refused fails there is a warning, and the build goes on (it said \"$said\")"; fi
 done
 
