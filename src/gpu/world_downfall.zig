@@ -243,7 +243,7 @@ pub fn reach(self: *WorldRenderer, world: *const World) void {
     state.volume = .fromViewProj(matrix);
     const count = self.cull_reach.lights.len;
     const lights = world_visibility.roomOf(self).lights;
-    lights[count] = .{ .seen = .{}, .holds = .{ .boxes = (&state.volume)[0..1] } };
+    lights[count] = .{ .seen = .{}, .holds = .{ .boxes = (&state.volume)[0..1] }, .above = true };
     self.cull_reach = .{ .lights = lights[0 .. count + 1] };
 }
 

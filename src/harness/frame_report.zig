@@ -203,6 +203,8 @@ pub const Sort = enum {
     cloth,
     /// The units of the `Crowd`s.
     crowd,
+    /// The copies of a `ModelScatter`, as the graphics card keeps them.
+    copies,
     /// Things nobody placed: what grows on a ground, and whatever else has no
     /// entity of its own.
     scattered,
@@ -964,7 +966,7 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
         if (drawn.sort != .model and blamed == .mesh) {
             try findings.append(arena, .{
                 .kind = switch (drawn.sort) {
-                    .model, .scattered, .thrown => .mesh,
+                    .model, .copies, .scattered, .thrown => .mesh,
                     .planet, .terrain => .ground,
                     .water => .water,
                     .cloth => .cloth,

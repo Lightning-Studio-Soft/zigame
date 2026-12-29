@@ -71,7 +71,8 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
     var all: u64 = 0;
     var pieces: Drawn = .{};
     const thrown = &self.effect_draw.thrown;
-    for (self.draws.items) |*draw| {
+    const copies = &self.height_scatter.models;
+    for (self.draws.items, 0..) |*draw, index| {
         const triangles = trianglesOf(draw);
         if (!draw.shadow_only) all += triangles;
         if (draw.instance_buffer == self.instance_buffer and draw.instance_offset >= thrown.first and draw.instance_offset < thrown.end) {
@@ -81,6 +82,8 @@ pub fn collect(walk: *const Walk, of_models: u64) !Found {
         }
         const owner: Owner = if (draw.indirect) |indirect|
             .{ .whose = .{ .sort = .crowd, .entity = crowdOf(walk, indirect) orelse continue } }
+        else if (copies.ownerOf(index)) |scatter|
+            .{ .whose = .{ .sort = .copies, .entity = scatter } }
         else
             owners.get(@intFromPtr(draw.vertex_buffer)) orelse {
                 if (!draw.shadow_only) unowned += triangles;
@@ -277,6 +280,7 @@ fn nameless(sort: report.Sort) []const u8 {
         .water => "water without a name",
         .cloth => "a cloth without a name",
         .crowd => "a crowd without a name",
+        .copies => "a ModelScatter without a name",
         .model, .scattered, .thrown => "",
     };
 }

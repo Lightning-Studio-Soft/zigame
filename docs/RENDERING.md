@@ -1570,7 +1570,7 @@ shadow reach on the CPU, then selects rows by bounds, distance and detail
 level. A changed selection sends four bytes per pick. An unchanged view
 reuses its selection once fades finish, unless there are active software
 occluders. A changed model or places file replaces its rows. Removing the
-entity releases them.
+entity releases them. `zigame perf` tells what they cost under the scatter's name.
 
 A streamed picture gets the levels the copies show together: the finest one
 any of them needs, asked for in every frame (docs/ASSETS.md → "Streamed
@@ -1597,8 +1597,12 @@ Only copies within 80 m of the eye can cast shadows. In a live view the
 shadow can use a coarser ordinary level with an error of up to 4% of the
 model’s longest side. It never uses more triangles than the visible level.
 Opaque scatter casters share the kept shadow maps. A change of rows or
-level invalidates the old and new bounds. Cutouts and fading copies go
-through the moving layer. See docs/PHYSICS.md for `solid`.
+level invalidates the old and new bounds. While the eye moves, the casters are
+the copies whose shadow can fall into the picture. While it stands still, they
+are all copies within the 80 m, so looking round draws no shadow again: only
+the first turned frame does, once. Where a map is drawn in every frame anyway,
+for cutouts and while a lamp with a shadow map moves, they stay those of the
+picture. Cutouts and fading copies go through the moving layer. See docs/PHYSICS.md for `solid`.
 
 Copies are lit by bounced light like everything else. They throw none themselves
 and hide none from others, for no ray meets them ("The scene rays are traced through").

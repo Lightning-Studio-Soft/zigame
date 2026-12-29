@@ -1404,7 +1404,8 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   waits only for a free swapchain image. So a bench's milliseconds are the dear end of what a
   player sees, and cannot be held against another engine's free-running frame. A Debug host
   leaves the GPU idle for longer still, so its times only compare with a Debug host's. And judge by
-  the passes, not by switching an effect off and subtracting.
+  the passes, not by switching an effect off and subtracting. A Mac does not tell its clock: there, divide
+  each run's `gpu_ms` by its own `postprocess_composite`, which goes by the size of the picture alone.
 
 `gpu/passes.zig` is the one door: a pass begins with `passes.beginRender` or
 `passes.beginCompute` and ends with `passes.endRender` (a compute pass with wgpu's own end), and its label is the name

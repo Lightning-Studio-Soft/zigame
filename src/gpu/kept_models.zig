@@ -169,6 +169,8 @@ const Entry = struct {
     batches: [levels * 3]Batch = @splat(.{}),
     floor: f32 = std.math.inf(f32),
     last: ?u64 = null,
+    /// Where the eye was at the last choice.
+    place: ?Place = null,
     serial: u32 = 0,
     fading: bool = false,
     /// How near the copies of the last choice are to be seen, for their
@@ -236,8 +238,14 @@ const Entry = struct {
         try batch.add(allocator, self.rows.first.? + @as(u32, @intCast(index)), depth, if (pass == .picture) null else box);
     }
 
-    fn choose(self: *Entry, renderer: *Renderer, part: *const models.Part, stamp: u64, streamed: bool) !void {
+    fn choose(self: *Entry, renderer: *Renderer, part: *const models.Part, stamp: u64, place: *const Place, streamed: bool, holes: bool) !void {
         const view = renderer.detail.view.?;
+        // Where the eye only turns, every near copy casts, also those whose shadow falls
+        // outside the picture: one set for all directions, so the kept maps stand. What has
+        // holes is in no kept map: it is drawn in every frame, and more of it would only cost.
+        const stands = if (self.place) |*before| before.same(place) else false;
+        if (!stands) self.place = place.*;
+        const all_cast = stands and !holes and renderer.shadow_maps.choosing and renderer.cull_reach.lights.len != 0;
         const textures = &renderer.texture_view;
         self.seen = .{};
         const casts = part.set.casts and !part.material.params.unlit;
@@ -255,7 +263,7 @@ const Entry = struct {
         for (self.chunks, 0..) |*chunk, n| {
             if (!chunk.inReach(part.camera, part.set.reach)) continue;
             if (renderer.cull_view) |*frustum| {
-                if (!frustum.intersects(chunk.box) and (!casts or !chunk.inReach(part.camera, models.shadow_distance) or !renderer.cull_reach.reaches(chunk.box))) continue;
+                if (!frustum.intersects(chunk.box) and (!casts or !chunk.inReach(part.camera, models.shadow_distance) or !(all_cast or renderer.cull_reach.reaches(chunk.box)))) continue;
             }
             const start = n * packets_per_chunk;
             const end = @min(start + packets_per_chunk, self.packets.len);
@@ -277,7 +285,7 @@ const Entry = struct {
                     const box = packet.at(lane);
                     const shadow = near & bit != 0;
                     const visible = seen & bit != 0 and (!renderer.occlusion_active or !renderer.occludedBox(box));
-                    if (!visible and (!shadow or !renderer.cull_reach.reaches(box))) continue;
+                    if (!visible and (!shadow or !(all_cast or renderer.cull_reach.reaches(box)))) continue;
                     const shown = row.state.step(errors, models.detailAllowance(@as([lanes]f32, pixels)[lane], 2 * packet.radius[lane]) / row.scale, self.serial);
                     const matrix = self.matrices[index];
                     if (shown.leaving != null) {
@@ -339,6 +347,7 @@ fn atLevel(draw: forward.DrawCommand, mesh: *const forward.MeshBuffer, level: us
 }
 
 const Job = struct {
+    owner: u32,
     draw: forward.DrawCommand,
     bounds: Box,
     batch: *Batch,
@@ -355,6 +364,43 @@ const Job = struct {
     }
 };
 
+/// Where the eye is, how fine it sees, how the sun shines and where the lamps are:
+/// what the levels and the shadows of copies go by, whichever way it looks.
+const Place = struct {
+    camera: [3]f32,
+    pixel: f32,
+    flat: bool,
+    sun: ?[3]f32 = null,
+    /// What the lamps' maps hold, in any order. The maps of one that moves are drawn in every frame anyway.
+    lamps: u64 = 0,
+
+    fn of(renderer: *const Renderer, camera: math.Vec) Place {
+        const view = renderer.detail.view.?;
+        var place = Place{ .camera = .{ camera[0], camera[1], camera[2] }, .pixel = view.pixel, .flat = view.flat };
+        for (renderer.cull_reach.lights) |*light| {
+            if (light.sun) |sun| place.sun = sun else if (!light.above) {
+                var h = std.hash.Wyhash.init(0x1a3b);
+                hashMaps(&h, light);
+                place.lamps +%= h.final();
+            }
+        }
+        return place;
+    }
+
+    /// The size of a pixel is worked out of the whole view: its last digits turn with the eye.
+    fn same(self: *const Place, other: *const Place) bool {
+        return std.meta.eql(self.camera, other.camera) and self.flat == other.flat and std.meta.eql(self.sun, other.sun) and self.lamps == other.lamps and
+            @abs(self.pixel - other.pixel) <= self.pixel * 1e-4;
+    }
+};
+
+fn hashMaps(h: *std.hash.Wyhash, light: *const culling.ShadowLight) void {
+    switch (light.holds) {
+        .boxes => |boxes| h.update(std.mem.sliceAsBytes(boxes)),
+        .ball => |ball| h.update(std.mem.asBytes(&ball)),
+    }
+}
+
 /// Only inputs to selection count. A different sun might see a different
 /// offscreen caster. Never hash the unused planes or a pointer to a cascade.
 fn viewStamp(renderer: *const Renderer, camera: math.Vec) u64 {
@@ -366,23 +412,22 @@ fn viewStamp(renderer: *const Renderer, camera: math.Vec) u64 {
     if (renderer.cull_view) |*frustum| h.update(std.mem.asBytes(&frustum.planes));
     for (renderer.cull_reach.lights) |*light| {
         h.update(std.mem.sliceAsBytes(light.seen.planes[0..light.seen.count]));
-        switch (light.holds) {
-            .boxes => |boxes| h.update(std.mem.sliceAsBytes(boxes)),
-            .ball => |ball| h.update(std.mem.asBytes(&ball)),
-        }
+        hashMaps(&h, light);
     }
     return h.final();
 }
 
 /// The standing part of the near shadow. A selection can change without
-/// a scene edit (a level switch, a turn, or crossing 80 metres). Invalidate
+/// a scene edit (a level switch, or crossing 80 metres). Invalidate
 /// both its old and new footprints in the ordinary shadow change log.
+/// Which copies cast at which level counts, not their order in a batch: that is
+/// their depth, and another with every turn of the camera.
 pub const Casters = struct {
     stamp: u64 = 0,
     box: ?Box = null,
 
     fn include(self: *Casters, seed: u64, rows: []const u32, bounds: Box) void {
-        self.stamp +%= std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(rows));
+        for (rows) |row| self.stamp +%= std.hash.int(seed ^ row);
         if (self.box) |*held| {
             for (0..3) |axis| {
                 held.min[axis] = @min(held.min[axis], bounds.min[axis]);
@@ -404,7 +449,9 @@ pub const Cache = struct {
     casters: Casters = .{},
     entries: std.AutoArrayHashMapUnmanaged(Key, *Entry) = .empty,
     jobs: std.ArrayList(Job) = .empty,
+    /// This frame's `viewStamp` and where its eye is, once a scatter asked.
     stamp: ?u64 = null,
+    place: Place = undefined,
     /// Counts for the render tests, cumulative over the life of this cache.
     written: u64 = 0,
     selected: u64 = 0,
@@ -492,7 +539,10 @@ pub const Cache = struct {
         }
         entry.observed = look;
         entry.changed = changed;
-        if (self.stamp == null) self.stamp = viewStamp(renderer, part.camera);
+        if (self.stamp == null) {
+            self.place = .of(renderer, part.camera);
+            self.stamp = viewStamp(renderer, part.camera);
+        }
         var selection = std.hash.Wyhash.init(self.stamp.?);
         selection.update(std.mem.asBytes(&part.set.reach));
         selection.update(std.mem.asBytes(&part.set.casts));
@@ -507,7 +557,7 @@ pub const Cache = struct {
         }
         entry.rows.drawn = pool.frame;
         if (renderer.occlusion_active or entry.last != stamp) {
-            try entry.choose(renderer, part, stamp, streamed);
+            try entry.choose(renderer, part, stamp, &self.place, streamed, made.draw.holes);
             self.selected += 1;
         } else self.reused += 1;
         // In every frame, as a mesh of its own does.
@@ -530,10 +580,16 @@ pub const Cache = struct {
             const shadow_key = if (command.cast_shadows) std.hash.Wyhash.hash(look, std.mem.asBytes(&[_]u64{
                 part.version, grid.version, part.set.owner, part.index, level, @intFromBool(command.double_sided), @intFromBool(command.lets_light),
             })) else 0;
-            try self.jobs.append(renderer.allocator, .{ .draw = command, .bounds = part.box, .batch = batch, .shadow_key = shadow_key, .part_order = part_order });
+            try self.jobs.append(renderer.allocator, .{ .owner = part.set.owner, .draw = command, .bounds = part.box, .batch = batch, .shadow_key = shadow_key, .part_order = part_order });
             self.reserved += n;
         }
         return null;
+    }
+
+    /// Whose copies the frame's draw at `index` is of.
+    pub fn ownerOf(self: *const Cache, index: usize) ?u32 {
+        if (index < self.first_draw or index - self.first_draw >= self.jobs.items.len) return null;
+        return self.jobs.items[index - self.first_draw].owner;
     }
 
     pub fn flush(self: *Cache, renderer: *Renderer) !void {
@@ -599,6 +655,41 @@ test "ModelScatter: kept shadows only invalidate the footprints of changed caste
     const next = changes.count;
     prior.update(.{}, allocator, &changes);
     try std.testing.expectEqual(1, changes.since(next).count());
+}
+
+test "ModelScatter: an eye that turns stands where it was, and one that walks or zooms does not" {
+    const here = Place{ .camera = .{ 3, 2, 1 }, .pixel = 0.0011, .flat = false, .sun = .{ 0, -1, 0 } };
+    var turned = here;
+    turned.pixel = std.math.nextAfter(f32, here.pixel, 1);
+    try std.testing.expect(here.same(&turned));
+    var other = here;
+    other.camera[2] = std.math.nextAfter(f32, 1, 2);
+    try std.testing.expect(!here.same(&other));
+    other = here;
+    other.pixel *= 1.01;
+    try std.testing.expect(!here.same(&other));
+    // The sun of another hour throws other shadows.
+    other = here;
+    other.sun.?[0] = 0.001;
+    try std.testing.expect(!here.same(&other));
+    other.sun = null;
+    try std.testing.expect(!here.same(&other));
+    // So does a lamp somewhere else.
+    other = here;
+    other.lamps = 7;
+    try std.testing.expect(!here.same(&other));
+}
+
+test "ModelScatter: a caster set is the same in every order" {
+    const box = Box{ .min = .{ -1, -2, -3 }, .max = .{ 1, 2, 3 } };
+    var one = Casters{};
+    one.include(2, &.{ 3, 4, 9 }, box);
+    var turned = Casters{};
+    turned.include(2, &.{ 9, 3 }, box);
+    turned.include(2, &.{4}, box);
+    try std.testing.expectEqual(one, turned);
+    turned.include(2, &.{5}, box);
+    try std.testing.expect(one.stamp != turned.stamp);
 }
 
 test "ModelScatter: a skipped chunk cannot omit a long copy's near shadow" {
