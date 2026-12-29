@@ -98,7 +98,7 @@ pub const FrameRate = struct {
         if (!self.on or renderer.readback or renderer.capturing or self.quality.request == null) return;
         const behind = &renderer.bounced.behind;
         const bare = behind.shown == .off;
-        if (bare) self.quality.lack(&self.hold, true);
+        if (bare) self.quality.lack(&self.hold, true) else self.quality.waits();
         if (bare and behind.coming.?.learned == 0 and !self.quality.frozen and renderer.assets.pendingCount() == 0)
             return renderer.frame_clock.mark(self.hold.number);
         renderer.frame_clock.mark(0);

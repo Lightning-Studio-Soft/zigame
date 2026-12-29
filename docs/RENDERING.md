@@ -6962,10 +6962,11 @@ slow device straight to Minimum. There it starts at the smallest allowed size an
 No level turns `bounced_light` off where a scene has it: the sky would then light a closed room. While
 the light for another level is made beside the frames, they keep the one they have and aren't counted.
 
-The first light of a game can take longer than its title. Until it is there Auto may step down from a
-level that is too slow without it, and the scale follows the frames, but no level is final. If the
-gate closes meanwhile, Auto goes on behind it once the light is there, until a level is chosen and a
-frame is in time. From then on it holds both.
+The light can take longer than the title: a game's first one, or the one for the level Auto tries
+next. Until there is any, Auto may step down from a level that is too slow without it, and the scale
+follows the frames, but no level is final. If the gate closes meanwhile, Auto goes on behind it once
+the light is there, through scene loads too, until a level is chosen and a frame is in time. From then
+on it holds both.
 
 Give Auto time to measure a representative view before turning off `menu`. While it is off or
 missing, every scene you load keeps the chosen level and scale, also when the scene's file has `menu`

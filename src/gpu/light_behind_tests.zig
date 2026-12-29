@@ -616,6 +616,51 @@ fn weakCard(renderer: *const WorldRenderer) f32 {
     return picture * rate.hold.scale * rate.hold.scale + bounce(behind.shown) + learns;
 }
 
+/// One frame on that card. The real answer is thrown away, and this one told in its place.
+fn weakFrame(room: *Room) !f32 {
+    const renderer = &room.window.slab.renderer;
+    try room.window.frame();
+    renderer.frame_clock.finish();
+    if (renderer.frame_clock.cannot) return error.SkipZigTest;
+    const cost = weakCard(renderer);
+    room.window.pace = cost / 1000;
+    const auto = &renderer.frame_rate;
+    if (renderer.frame_clock.worked(&auto.heard)) |reply| auto.quality.heardOf(&auto.hold, cost, reply.mark);
+    return cost;
+}
+
+test "light_behind: a level whose own light comes after the title is measured in the game" {
+    var room: Room = undefined;
+    try room.init(.high);
+    defer room.deinit();
+    const renderer = &room.window.slab.renderer;
+    const rate = &renderer.frame_rate;
+    // The driver has kept the first light, and none for a lower level.
+    for (0..4 * enough) |_| {
+        try room.window.frame();
+        if (room.behind().shown == .high) break;
+        light_behind.finish(renderer);
+    }
+    try expectEqual(Quality.high, room.behind().shown);
+    try first_use.hold(&renderer.pipeline.builder);
+    room.window.settings = .{ .resolution = .{ .quality = .auto, .frame_rate = 60, .min_scale = 0.5 } };
+    rate.on = true;
+    for (0..60) |_| _ = try weakFrame(&room);
+    try expectEqual(Quality.high, room.behind().shown);
+    try expect(rate.quality.level == .balanced and !rate.quality.fixed);
+    // The title ends before the light for Balanced is there.
+    room.window.settings.resolution.?.quality_when = "menu";
+    var time: f32 = 0;
+    while (time < 20_000 and !rate.quality.frozen) {
+        time += try weakFrame(&room);
+        if (room.behind().coming != null) light_behind.finish(renderer);
+    }
+    try expect(rate.quality.frozen and rate.quality.fixed);
+    try expectEqual(.low, rate.quality.level);
+    try expectEqual(Quality.low, room.behind().shown);
+    try expect(try weakFrame(&room) < 1000.0 / 60.0);
+}
+
 test "light_behind: a first light that takes longer than the title is a part of what Auto chooses" {
     var room: Room = undefined;
     try room.init(.high);
@@ -625,20 +670,6 @@ test "light_behind: a first light that takes longer than the title is a part of 
     room.window.settings = .{ .resolution = .{ .quality = .auto, .frame_rate = 60, .min_scale = 0.5 } };
     rate.on = true;
     try first_use.hold(&renderer.pipeline.builder);
-    // One frame on that card. The real answer is thrown away, and this one told in its place.
-    const drawn = struct {
-        fn frame(one: *Room) !f32 {
-            const drawer = &one.window.slab.renderer;
-            try one.window.frame();
-            drawer.frame_clock.finish();
-            if (drawer.frame_clock.cannot) return error.SkipZigTest;
-            const cost = weakCard(drawer);
-            one.window.pace = cost / 1000;
-            const auto = &drawer.frame_rate;
-            if (drawer.frame_clock.worked(&auto.heard)) |reply| auto.quality.heardOf(&auto.hold, cost, reply.mark);
-            return cost;
-        }
-    }.frame;
     // The title, while the driver makes the light's passes. Too slow without it is too slow.
     var time: f32 = 0;
     while (time < 3000) time += try weakFrame(&room);

@@ -244,6 +244,44 @@ test "picture quality: light that is on its way makes no level final, and a gate
     try equal(1, hold.scale);
 }
 
+test "picture quality: a scene whose gate is open for a frame ends no choice that waits for the light" {
+    var trial: QualityHold = .{};
+    var hold: ScaleHold = .{};
+    trial.begin(&hold, full_hd, true);
+    trial.lack(&hold, true);
+    frames(&trial, &hold, 10, 20);
+    // The light is here, and too dear.
+    trial.lack(&hold, false);
+    frames(&trial, &hold, 30, 9);
+    try equal(.balanced, trial.level);
+    // The game's scene is drawn once before its script shuts the gate.
+    var next = full_hd;
+    next.world = 2;
+    trial.begin(&hold, next, true);
+    for (0..600) |_| {
+        trial.begin(&hold, next, false);
+        frames(&trial, &hold, 26 * hold.scale * hold.scale, 1);
+    }
+    try expect(trial.fixed and trial.frozen and trial.level != .standard);
+    try expect(26 * hold.scale * hold.scale < 1000.0 / 60.0);
+
+    // The same scene comes when the level is chosen, and its size is not yet.
+    trial = .{};
+    hold = .{};
+    trial.begin(&hold, full_hd, true);
+    trial.lack(&hold, true);
+    trial.lack(&hold, false);
+    while (!trial.fixed) frames(&trial, &hold, if (trial.level == .low) 26 else 60, 1);
+    try expect(trial.late and trial.level == .low);
+    trial.begin(&hold, next, true);
+    for (0..600) |_| {
+        trial.begin(&hold, next, false);
+        frames(&trial, &hold, 26 * hold.scale * hold.scale, 1);
+    }
+    try expect(trial.fixed and trial.frozen and trial.level == .low);
+    try expect(26 * hold.scale * hold.scale < 1000.0 / 60.0);
+}
+
 test "picture quality: a very slow device chosen without the light measures its size with it" {
     var trial: QualityHold = .{};
     var hold: ScaleHold = .{};

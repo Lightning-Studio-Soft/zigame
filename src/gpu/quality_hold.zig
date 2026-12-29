@@ -27,15 +27,16 @@ pub const QualityHold = struct {
     lacking: bool = false,
     /// As far as such frames tell, this level will do. The size follows them meanwhile.
     will_do: bool = false,
-    /// The gate was open while the light was lacking. It can't hold a choice that nobody could
-    /// make, so the trials go on behind it until one is made with the light.
+    /// The gate was open while a light was on its way. It can't hold a choice that nobody could
+    /// make, so the trials go on behind it until one is made with the light. Loading a scene
+    /// makes no choice either.
     late: bool = false,
     samples: [sample_count + 2]f32 = @splat(0),
     count: usize = 0,
     /// The last finished choice, for a gate that shuts before the next one is.
     kept: ?Kept = null,
 
-    const Kept = struct { request: Request, level: Quality, hold: ScaleHold };
+    const Kept = struct { request: Request, level: Quality, hold: ScaleHold, late: bool };
 
     /// Start or resume measurement. A closed gate holds both the quality
     /// and the size, including when delayed replies are still arriving.
@@ -44,15 +45,15 @@ pub const QualityHold = struct {
         // the old request in place makes the next open view start afresh
         // if anything changed while the gate was closed.
         if (self.request == null or (allowed and !std.meta.eql(self.request.?, request))) {
-            const kept: ?Kept = if (self.fixed) .{ .request = self.request.?, .level = self.level, .hold = hold.* } else self.kept;
-            self.* = .{ .request = request, .kept = kept };
+            const kept: ?Kept = if (self.fixed) .{ .request = self.request.?, .level = self.level, .hold = hold.*, .late = self.late } else self.kept;
+            self.* = .{ .request = request, .kept = kept, .late = self.late and !self.fixed };
             self.start(hold, .standard);
         }
         // A loaded scene is drawn once before its scripts can shut the gate,
         // and a pause menu may open it for a moment. That is no new choice.
         if (!allowed and !self.fixed) if (self.kept) |kept| {
             const number = hold.number;
-            self.* = .{ .request = kept.request, .level = kept.level, .fixed = true };
+            self.* = .{ .request = kept.request, .level = kept.level, .fixed = true, .late = kept.late };
             hold.* = kept.hold;
             hold.number = number +% 1;
         };
@@ -64,13 +65,18 @@ pub const QualityHold = struct {
         if (lacking) {
             if (self.fixed) return;
             self.lacking = true;
-            if (!self.frozen) self.late = true;
+            self.waits();
         } else if (self.lacking) {
             self.lacking = false;
             // What fits without the light tells nothing about it. Measure the level anew, at the
             // project's own size. The smallest picture is the last level, and grows by itself.
             if (self.level == .minimum) hold.again() else self.start(hold, self.level);
         }
+    }
+
+    /// The next frames have another light than their level will, or none. They can't choose it.
+    pub fn waits(self: *QualityHold) void {
+        if (!self.fixed and !self.frozen) self.late = true;
     }
 
     pub fn freeze(self: *QualityHold, hold: *ScaleHold, frozen: bool) void {
