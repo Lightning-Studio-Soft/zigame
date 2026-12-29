@@ -49,6 +49,10 @@ fi
 # anywhere can break one of them, and by imports they are far from it, so every change under src/ runs
 # them: all together a few seconds. A slow test file does not belong here: give its table test a file
 # of its own.
+#
+# The second half reads all of src/ (every string is a glyph the fonts have, every submit is named, no
+# file of a test is out of reach). Any file can break one, no import leads there, and the nearest tests
+# fill the time before them. tools/ci/plan_test.sh looks that a new one is in the list.
 tables='
 src/agent/allowlist_tests.zig
 src/cli/args_new_commands_tests.zig
@@ -69,6 +73,23 @@ src/project/engine_docs_tests.zig
 src/project/facts_tests.zig
 src/project/features_tests.zig
 src/schema/schema_tests.zig
+src/agent/launch_scan_tests.zig
+src/assets/fbx_vector_tests.zig
+src/editor/chat_glyph_tests.zig
+src/editor/pane_test_harness_scan_tests.zig
+src/gpu/picture_rule_scan_tests.zig
+src/gpu/shared_device_scan_tests.zig
+src/gpu/submit_scan_tests.zig
+src/runtime/frame_steps_story_tests.zig
+src/test_reachability_tests.zig
+src/util/blocking_io_tests.zig
+src/util/child_run_tests.zig
+src/util/copy_file_tests.zig
+src/util/folder_walk_tests.zig
+src/util/libc_environ_tests.zig
+src/util/shared_file_tests.zig
+src/util/staged_file_tests.zig
+src/util/steady_memory_tests.zig
 '
 if [ "${1:-}" = --tables ]; then
     echo "$tables"
@@ -134,7 +155,7 @@ if [ "$near" = true ]; then
     [ "$mode" = all ] || [ "${#paths[@]}" -gt 0 ] || nothing "no test of the engine reads what this changes"
     if [ "$engine" = true ]; then
         for file in $tables; do also+=(--also "$file"); done
-        echo "$name: with the tests of the engine's tables (tools/ci/plan.sh --tables), which always run" >&2
+        echo "$name: with the tests of the engine's tables and those that read all of src/ (tools/ci/plan.sh --tables), which always run" >&2
     fi
 fi
 
