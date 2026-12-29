@@ -1,6 +1,7 @@
 // The WebGPU bridge's check, one command (docs/WEB.md -> "The WebGPU bridge"):
 //
 //   node tools/web/check.mjs [--zigame zig-out/bin/zigame] [--chrome <path>] [--out <dir>]
+//   node tools/web/check.mjs --no-browser      1 and 2 alone: no Chrome, no graphics card and no zigame
 //
 //  1. layout   src/web/wgpu.zig and web/wgpu-layout.js are what the pinned headers give
 //              (tools/web/gen-wgpu.mjs --check), and the wasm32 layout tests pass under Node
@@ -75,8 +76,8 @@ function build() {
   small("wgpu_smoke");
   small("wgpu_imports_probe");
   zig(["build-exe", ...common, "--dep", "zigame", "--dep", "wgpu", "-Mroot=src/web/wgpu_render_check.zig",
-    "--dep", "zmath", "--dep", "wgpu", "--dep", "scripting_reference", "--dep", "testing_reference", "--dep", "project_format_doc", "-Mzigame=src/engine.zig",
-    "--dep", "zmath_options", "-Mzmath=vendor/zmath/src/root.zig", "-Mzmath_options=tools/web/zmath_options.zig", "-Mwgpu=src/web/wgpu.zig",
+    "--dep", "zmath", "--dep", "wgpu", "--dep", "shader_build", "--dep", "scripting_reference", "--dep", "testing_reference", "--dep", "project_format_doc", "-Mzigame=src/engine.zig",
+    "--dep", "zmath_options", "-Mzmath=vendor/zmath/src/root.zig", "-Mzmath_options=tools/web/zmath_options.zig", "-Mshader_build=tools/web/shader_build.zig", "-Mwgpu=src/web/wgpu.zig",
     "-Mscripting_reference=docs/SCRIPTING.md", "-Mtesting_reference=docs/TESTING.md", "-Mproject_format_doc=docs/PROJECT_FORMAT.md",
     `-femit-bin=${path.join(outDir, "wgpu_render_check.wasm")}`]);
   for (const name of ["wgpu_smoke", "wgpu_imports_probe", "wgpu_render_check"]) {
@@ -119,7 +120,7 @@ function engineCalls() {
   files.push(path.join(pkg, dvui, "src", "backends", "render", "wgpu.zig"));
   const names = new Set();
   for (const file of files) for (const match of fs.readFileSync(file, "utf8").matchAll(/\bwgpu\.(wgpu[A-Z][A-Za-z]+)/g)) names.add(match[1]);
-  return names.difference(nativeOnly);
+  return new Set([...names].filter((name) => !nativeOnly.has(name)));
 }
 
 async function importChecks() {
@@ -386,7 +387,7 @@ async function browser(config) {
     server.close();
     chrome.kill();
     await new Promise((resolve) => (chrome.exitCode !== null ? resolve() : chrome.on("exit", resolve)));
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 });
   }
 }
 
@@ -414,12 +415,20 @@ function compare(web, native) {
 
 const imageFrom = (entry) => ({ width: entry.width, height: entry.height, pixels: new Uint8Array(Buffer.from(entry.rgba, "base64")) });
 
+/** How many of the checks passed, and the end of the program. */
+function finish(also) {
+  const failed = checks.filter((item) => !item.ok);
+  console.log(`\nweb gpu check: ${checks.length - failed.length}/${checks.length} passed; ${also}`);
+  process.exit(failed.length === 0 ? 0 : 1);
+}
+
 async function main() {
   fs.mkdirSync(outDir, { recursive: true });
   layoutChecks();
   await wasmUnitTests();
   build();
   await importChecks();
+  if (args.includes("--no-browser")) finish("no browser was asked");
   const { project, entities } = prepareProject();
   const wallEntities = prepareWall();
   const native = nativeReference(project);
@@ -466,9 +475,7 @@ async function main() {
   }
   console.log(`     info: ${JSON.stringify(page.info)}`);
   if (page.warnings.length) console.log(`     WGSL warnings: ${page.warnings.length} (first: ${page.warnings[0]})`);
-  const failed = checks.filter((item) => !item.ok);
-  console.log(`\nweb gpu check: ${checks.length - failed.length}/${checks.length} passed; captures in ${path.relative(repoRoot, outDir) || outDir}`);
-  process.exit(failed.length === 0 ? 0 : 1);
+  finish(`captures in ${path.relative(repoRoot, outDir) || outDir}`);
 }
 
 main().catch((error) => {

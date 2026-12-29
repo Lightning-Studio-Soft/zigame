@@ -299,6 +299,14 @@ jobs:
         timeout-minutes: 15
         run: bash tools/ci/retry.sh zig build web-check --summary all
 
+      # `node tools/web/check.mjs` draws the engine's scenes in a browser, which a person does by hand: it needs a
+      # graphics card. This much of it needs none: its programs compile by its own lines, and the page's bridge
+      # (web/zigame-webgpu.js) has every WebGPU function that they, the engine and dvui's backend call.
+      - name: The browser check's programs, and what they ask of the page
+        if: needs.changes.outputs.web == 'true'
+        timeout-minutes: 10
+        run: node tools/web/check.mjs --no-browser
+
       # `test:rest` is `test:tools` with perf-check's and the server's tests.
       - name: ${{ needs.changes.outputs.rest == 'true' && 'Tools, perf-check and server tests' || 'Tools tests' }}
         if: needs.changes.outputs.tools == 'true' || needs.changes.outputs.rest == 'true'

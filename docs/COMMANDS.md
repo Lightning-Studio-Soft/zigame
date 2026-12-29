@@ -976,6 +976,7 @@ node tools/web/page-tests.mjs                  # the page's runtime (web/zigame.
 node tools/web/check.mjs                       # the WebGPU bridge: layouts current, every wgpu import implemented with its arity, then headless Chrome runs
                                                # a small wasm program and the engine's WorldRenderer through web/zigame-webgpu.js and compares the frame with
                                                # `zigame screenshot` (needs zig-out/bin/zigame, Node 22, Chrome/Edge with WebGPU) — docs/WEB.md -> "The WebGPU bridge"
+node tools/web/check.mjs --no-browser          # the layouts and the imports alone, as GitHub runs it: no Chrome, no graphics card, no zigame
 node tools/web/gen-wgpu.mjs [--check]          # regenerate src/web/wgpu.zig + web/wgpu-layout.js from the pinned webgpu.h (after a zwgpu bump)
 ```
 

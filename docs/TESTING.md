@@ -3367,12 +3367,12 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 
 | A change to | needs |
 | --- | --- |
-| `src/` | the tests nearest it; zigame's build, its play tests, the server program's build and the compile for Windows and macOS; the docs checks; `zig build web-check` |
+| `src/` | the tests nearest it; zigame's build, its play tests, the server program's build and the compile for Windows and macOS; the docs checks; `zig build web-check` and `node tools/web/check.mjs --no-browser` |
 | `docs/*.md` | the docs checks, the tools' tests, and the tests that read these docs (the engine embeds them) |
 | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks and the tools' tests |
 | `THIRD_PARTY_NOTICES.md`, `LICENSE` | the tests that read them |
-| `web/` | `zig build web-check` and the tests that read it |
-| `tools/web/` | `zig build web-check` |
+| `web/` | `zig build web-check`, `node tools/web/check.mjs --no-browser` and the tests that read it |
+| `tools/web/` | `zig build web-check` and `node tools/web/check.mjs --no-browser` |
 | `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
 | `tools/server/*.zig` | the tools' tests; the builds and compile checks of a change to `src/` (`link_check.zig` reads the server program) |
 | `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, `tools/ci/old_games.sh`, `tools/ci/defender.ps1`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |

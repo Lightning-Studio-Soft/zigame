@@ -1234,6 +1234,9 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
     wgpuComputePassEncoderDispatchWorkgroups(pass, x, y, z) {
       get(pass).dispatchWorkgroups(x >>> 0, y >>> 0, z >>> 0);
     },
+    wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, indirectBuffer, indirectOffset) {
+      get(pass).dispatchWorkgroupsIndirect(get(indirectBuffer), offset64(indirectOffset));
+    },
   };
 
   /** A mapped range, copied into module memory (and back at Unmap when it may be written). */
