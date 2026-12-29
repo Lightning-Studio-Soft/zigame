@@ -36,7 +36,7 @@ pub const QualityHold = struct {
     /// The last finished choice, for a gate that shuts before the next one is.
     kept: ?Kept = null,
 
-    const Kept = struct { request: Request, level: Quality, hold: ScaleHold, late: bool };
+    const Kept = struct { request: Request, level: Quality, hold: ScaleHold, lacking: bool, late: bool };
 
     /// Start or resume measurement. A closed gate holds both the quality
     /// and the size, including when delayed replies are still arriving.
@@ -45,7 +45,7 @@ pub const QualityHold = struct {
         // the old request in place makes the next open view start afresh
         // if anything changed while the gate was closed.
         if (self.request == null or (allowed and !std.meta.eql(self.request.?, request))) {
-            const kept: ?Kept = if (self.fixed) .{ .request = self.request.?, .level = self.level, .hold = hold.*, .late = self.late } else self.kept;
+            const kept: ?Kept = if (self.fixed) .{ .request = self.request.?, .level = self.level, .hold = hold.*, .lacking = self.lacking, .late = self.late } else self.kept;
             self.* = .{ .request = request, .kept = kept, .late = self.late and !self.fixed };
             self.start(hold, .standard);
         }
@@ -53,7 +53,7 @@ pub const QualityHold = struct {
         // and a pause menu may open it for a moment. That is no new choice.
         if (!allowed and !self.fixed) if (self.kept) |kept| {
             const number = hold.number;
-            self.* = .{ .request = kept.request, .level = kept.level, .fixed = true, .late = kept.late };
+            self.* = .{ .request = kept.request, .level = kept.level, .fixed = true, .lacking = kept.lacking, .late = kept.late };
             hold.* = kept.hold;
             hold.number = number +% 1;
         };

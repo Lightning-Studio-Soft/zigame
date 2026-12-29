@@ -283,27 +283,40 @@ test "picture quality: a scene whose gate is open for a frame ends no choice tha
 }
 
 test "picture quality: a very slow device chosen without the light measures its size with it" {
-    var trial: QualityHold = .{};
-    var hold: ScaleHold = .{};
-    trial.begin(&hold, full_hd, true);
-    trial.lack(&hold, true);
-    frames(&trial, &hold, 120, 3);
-    try equal(.minimum, trial.level);
-    // There is time for the largest picture as long as nothing bounces.
-    for (0..30 * 30) |_| {
+    // Also when the game's scene is loaded in between, and drawn once before its script shuts the gate.
+    for ([_]bool{ false, true }) |loads| {
+        var trial: QualityHold = .{};
+        var hold: ScaleHold = .{};
+        var request = full_hd;
+        trial.begin(&hold, request, true);
         trial.lack(&hold, true);
-        frames(&trial, &hold, 18 * hold.scale * hold.scale, 1);
+        frames(&trial, &hold, 120, 3);
+        try equal(.minimum, trial.level);
+        // There is time for the largest picture as long as nothing bounces.
+        for (0..30 * 30) |_| {
+            trial.lack(&hold, true);
+            frames(&trial, &hold, 18 * hold.scale * hold.scale, 1);
+        }
+        try equal(1, hold.scale);
+        if (loads) {
+            request.world = 2;
+            trial.begin(&hold, request, true);
+            trial.lack(&hold, true);
+        }
+        for (0..30) |_| {
+            trial.begin(&hold, request, false);
+            try expect(!trial.frozen);
+            trial.lack(&hold, true);
+            frames(&trial, &hold, 18 * hold.scale * hold.scale, 1);
+        }
+        trial.lack(&hold, false);
+        for (0..240) |_| {
+            trial.begin(&hold, request, false);
+            frames(&trial, &hold, 18 * hold.scale * hold.scale + 20, 1);
+        }
+        try expect(trial.fixed and trial.frozen and trial.level == .minimum and hold.scale < 1);
+        try expect(18 * hold.scale * hold.scale + 20 < 1000.0 / 30.0);
     }
-    try equal(1, hold.scale);
-    trial.begin(&hold, full_hd, false);
-    try expect(!trial.frozen);
-    trial.lack(&hold, false);
-    for (0..240) |_| {
-        trial.begin(&hold, full_hd, false);
-        frames(&trial, &hold, 18 * hold.scale * hold.scale + 15, 1);
-    }
-    try expect(trial.frozen and hold.scale < 1);
-    try expect(18 * hold.scale * hold.scale + 15 < 1000.0 / 30.0);
 }
 
 test "picture quality: a level caps the light that bounces and never turns it off" {
