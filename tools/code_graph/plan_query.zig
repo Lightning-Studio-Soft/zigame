@@ -285,7 +285,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         };
     };
     const shards = if (options.budget_ns) |budget|
-        try fitBudget(ctx, options, selected.items, distance, budget, &left_out)
+        try fitBudget(ctx, options, selected.items, distance, changed, budget, &left_out)
     else
         try deal(ctx, options, selected.items, selected_tests, weights != null);
 
@@ -453,22 +453,33 @@ fn deal(ctx: cli.Context, options: Options, selected: []const TestFile, selected
 
 /// The test files nearest the change that `--shards` shards of `--procs`
 /// processes can run in `budget` nanoseconds each, in as few shards as hold as
-/// much; the others go to `left_out`, the heaviest first. A file is one
+/// much; the others go to `left_out`, the heaviest first. Those that run whatever
+/// the change is (`--also`) come before all: a changed file nobody has timed
+/// passes for quick, and may leave no time for what stands behind it. A file is one
 /// process's. One of the nearest goes in wherever there is time left, and one
 /// of short tests into a process with nothing else: it runs as far as there is
-/// time for (`-Dtest-seconds`), and a test that has started is not stopped.
-fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, distance: []const u32, budget: u64, left_out: *std.ArrayList(TestFile)) ![]Shard {
+/// time for (`-Dtest-seconds`), and a test that has started is not stopped. A
+/// changed file goes in when there is none left too: its new and changed tests
+/// run before every file (`-Dtest-own`), and only a file that is in can.
+fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, distance: []const u32, changed: []const []const u8, budget: u64, left_out: *std.ArrayList(TestFile)) ![]Shard {
     const order = try ctx.arena.dupe(TestFile, selected);
+    const always = try ctx.arena.alloc(bool, ctx.index.files.len);
+    @memset(always, false);
+    for (options.also) |path| if (ctx.index.find(path)) |file| {
+        always[file] = true;
+    };
     const Nearest = struct {
         ctx: cli.Context,
+        always: []const bool,
         distance: []const u32,
         fn lessThan(o: @This(), a: TestFile, b: TestFile) bool {
+            if (o.always[a.file] != o.always[b.file]) return o.always[a.file];
             if (o.distance[a.file] != o.distance[b.file]) return o.distance[a.file] < o.distance[b.file];
             if (a.ns != b.ns) return a.ns < b.ns;
             return std.mem.lessThan(u8, o.ctx.index.files[a.file].path, o.ctx.index.files[b.file].path);
         }
     };
-    std.mem.sort(TestFile, order, Nearest{ .ctx = ctx, .distance = distance }, Nearest.lessThan);
+    std.mem.sort(TestFile, order, Nearest{ .ctx = ctx, .always = always, .distance = distance }, Nearest.lessThan);
 
     var count: usize = 1;
     const shards = while (true) : (count += 1) {
@@ -482,7 +493,10 @@ fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, dis
             const left = budget - loads[lightest];
             const short = tf.ns / @max(tf.tests, 1) <= budget / 8;
             const cut = (left == budget and short) or (left > 0 and distance[tf.file] <= nearest);
-            if (tf.ns > left and !cut) {
+            const own = for (changed) |path| {
+                if (std.mem.eql(u8, path, ctx.index.files[tf.file].path)) break true;
+            } else false;
+            if (tf.ns > left and !cut and !own) {
                 try left_out.append(ctx.arena, tf);
                 continue;
             }

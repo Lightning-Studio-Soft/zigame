@@ -299,6 +299,22 @@ test "graph plan: with a budget, a test file named like the change is as near as
     try expectHas(answer.text, "left out: 1 test file, 1 test: far_tests (1 s)");
 }
 
+test "graph plan: with a budget, a changed test file goes in when no time is left too, as its new tests run before all others" {
+    // slow_tests and long_tests are in the change, and one process has 7 s: slow_tests takes 9.
+    const changed = [_]test_tree.File{
+        .{ "src/pen.zig", "pub fn down() u8 {\n    return 1;\n}\n" },
+        .{ "src/slow_tests.zig", "const pen = @import(\"pen.zig\");\ntest \"slow\" {\n    _ = pen.down();\n}\n" },
+        .{ "src/long_tests.zig", "const pen = @import(\"pen.zig\");\ntest \"long\" {\n    _ = pen.down();\n}\n" },
+        .{ "src/near_tests.zig", "const pen = @import(\"pen.zig\");\ntest \"near\" {\n    _ = pen.down();\n}\n" },
+        .{ "weights.tsv", "9000000000\tslow_tests\n12000000000\tlong_tests\n1000000000\tnear_tests\n" },
+    };
+    const answer = try planWith(&changed, &.{ "--shards", "1", "--procs", "1", "--budget", "7", "--weights", "weights.tsv", "src/pen.zig", "src/slow_tests.zig", "src/long_tests.zig" });
+    defer answer.deinit();
+    try std.testing.expectEqual(@as(u8, 0), answer.code);
+    try expectHas(answer.text, "shard 1: 2 files, 2 tests, 7 s: -Dtest-filter=slow_tests -Dtest-filter=long_tests\n");
+    try expectHas(answer.text, "left out: 1 test file, 1 test: near_tests (1 s)");
+}
+
 test "graph plan: a test file that runs whatever the change is goes first, and brings nothing that is named like it" {
     // list_tests always runs. list_slowly_tests is 2 imports from the change, as far_tests is, and
     // takes 700 s: named like a changed file it would go in and leave no time for far_tests.
@@ -318,6 +334,13 @@ test "graph plan: a test file that runs whatever the change is goes first, and b
     try expectHas(answer.text, "plan: 1 changed file and 1 always run reach 4 of ");
     try expectHas(answer.text, "shard 1: 3 files, 3 tests, 4 s: -Dtest-filter=list_tests -Dtest-filter=pen_tests -Dtest-filter=far_tests\n");
     try expectHas(answer.text, "left out: 1 test file, 1 test: list_slowly_tests (700 s)");
+
+    // A changed test file nobody has timed passes for quick, and still comes after it.
+    const untimed = listed[0 .. listed.len - 1].* ++ [_]test_tree.File{.{ "weights.tsv", "1000000000\tlist_tests\n" }};
+    const slow = try planWith(&untimed, &(flags ++ [_][]const u8{ "--also", "src/list_tests.zig", "src/pen_tests.zig" }));
+    defer slow.deinit();
+    try std.testing.expectEqual(@as(u8, 0), slow.code);
+    try expectHas(slow.text, ": -Dtest-filter=list_tests -Dtest-filter=pen_tests\n");
 
     // One that is not there would go unrun without a word.
     const gone = try planWith(&listed, &(flags ++ [_][]const u8{ "--also", "src/gone_tests.zig", "src/pen.zig" }));
