@@ -1418,7 +1418,7 @@ frame before's end (measured on an M5). Metal also writes no time between two pa
 HUD's is its first pass's, and `not measured` in a frame where dvui began others. Nor does Metal run
 a compute pass that dispatches nothing: that pass has no time, and then the whole frame has none. So
 begin one only when there is something to dispatch. A host that never asks makes no query set. Passes
-with one name add up (`point_shadow` is six faces), and past 80 names the rest are `other`. Not timed yet:
+with one name add up (`point_shadow` is six faces), and past 96 names the rest are `other`. Not timed yet:
 the standalone window, procedural meshing's compute and the copy to the swapchain
 (`gpu/passes_tests.zig`, `harness/gpu_timings_tests.zig`).
 
@@ -3388,7 +3388,9 @@ a workflow changed.
 **The tests nearest a change.** `tools/graph plan` orders the test files by how many imports lie
 between them and a changed file: first the tests of the file's own family (for `chat_transcript.zig`,
 each `chat_*` test file that reaches it), then the test files of what imports it, and so on, the
-quickest first among equals. A test file that takes its tools from another test file is as near as that
+quickest first among equals. A test file that asks a changed file's type for its fields
+(`std.meta.fieldNames(gltf.Primitive)`) comes before all of those: it holds a list against them, and one
+field more breaks it. A test file that takes its tools from another test file is as near as that
 one, so a slow file can be made into several. It takes as many as four processes run in two minutes by lavapipe's
 measured times, and one job runs them in that order, in one binary: `zig build test:engine` holds the
 core tier's tests too. After two minutes no test starts (`-Dtest-seconds`, "Shards" above), as a
@@ -3402,7 +3404,8 @@ it adds the tests that hold a budget or a whole list over one of the engine's ta
 components, settings, tools, commands), because a row added anywhere can break one of them, and the tests
 that read all of `src/`, which a line in any file can break: `tools/ci/plan.sh --tables` prints them all.
 They run first and count as no change (`--also`), so the tests named like them stay as far away as they
-are. A new test of either kind goes in that list, in a file that takes a second or two. To see what a
+are. A new test of either kind goes in that list, in a file that takes a second or two. The recorded picture
+of the features sheet comes with a change to `src/project/features.zig` alone. To see what a
 change would run by its imports alone:
 
 ```bash

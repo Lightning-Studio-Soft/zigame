@@ -101,6 +101,17 @@ answer 0 '{"everything":false,"shards":[],"left_out":[],"unfindable":[]}'
 run $'src/net/wire.zig\n' near changed "${near[@]}"
 check "a change no test file imports runs nothing" "$(line near=false && line near_tests=0 && line near_filters= && [ "$code" = 0 ]; echo $?)"
 
+# A recorded picture of a list of words comes with that list, near or not.
+answer 0 '{"everything":false,"shards":[{"tests":1,"files":1,"filters":["features_picture_tests"]}],"left_out":[],"unfindable":[]}'
+: > "$scratch/args"
+run $'src/image/png.zig\n' near changed "${near[@]}"
+check "a change elsewhere brings no picture of the features" "$(! grep -qF -- "features_picture_tests" "$scratch/args"; echo $?)"
+for how in changed all; do
+    : > "$scratch/args"
+    run $'src/image/png.zig\nsrc/project/features.zig\n' near "$how" "${near[@]}"
+    check "a change to the features' words brings their picture ($how)" "$(grep -qF -- "--also src/editor/features_picture_tests.zig" "$scratch/args"; echo $?)"
+done
+
 # What the engine embeds from outside src/ is no import the graph sees.
 answer 0 '{"everything":false,"shards":[{"tests":1,"files":1,"filters":["engine_docs_tests"]}],"left_out":[],"unfindable":[]}'
 run $'docs/EDITOR.md\ndocs/media/icon.png\n' near changed "${near[@]}"

@@ -12,11 +12,9 @@ const feature_door = @import("feature_door.zig");
 const ui_lint = @import("ui_lint.zig");
 const tour = @import("tour.zig");
 const tour_steps = @import("tour_steps.zig");
-const title_bar = @import("title_bar.zig");
 const chat_pane = @import("chat_pane.zig");
 const ui_dump = @import("ui_dump.zig");
 const harness_mod = @import("pane_test_harness.zig");
-const reference_picture = @import("../gpu/reference_picture.zig");
 const Editor = @import("tour_pane_tests.zig").Editor;
 const Footprint = @import("tour_pane_tests.zig").Footprint;
 const wantsPictures = @import("tour_pane_tests.zig").wantsPictures;
@@ -27,7 +25,7 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
 /// The window with the sheet up.
-fn openSheet(width: f32, height: f32, scale: f32) !*Editor {
+pub fn openSheet(width: f32, height: f32, scale: f32) !*Editor {
     const editor = try Editor.create("sandbox3d", width, height, scale);
     errdefer editor.destroy();
     try editor.frames(ui_dump.Run.settle_frames);
@@ -418,23 +416,4 @@ test "features_sheet: a closed row says one sentence" {
         std.debug.print("the first sentence of \"{s}\" is {d} characters\n", .{ feature.key, sentence.len });
         return error.TooLong;
     }
-}
-
-test "features_sheet: looks like its recorded picture" {
-    // The game of a run for pictures shows through the sheet's glass.
-    if (wantsPictures()) return error.SkipZigTest;
-    // The sheet is as tall as the room under the title bar, which is taller on a
-    // Mac: the window is too, so that one picture stands for every system.
-    const room = 684;
-    const editor = try openSheet(1280, room + title_bar.height, 1.75);
-    defer editor.destroy();
-    editor.harness.drawn = true;
-    editor.scene.preview.features_sheet.reach(features.find("tripo").?);
-    try editor.frames(ui_dump.Run.settle_frames);
-    const full = try editor.harness.readback(allocator);
-    defer allocator.free(full);
-    const sheet = editor.physical(features_sheet.sheet_tag) orelse return error.SheetNotOnScreen;
-    var image = try ui_dump.crop(allocator, full, editor.harness.width, editor.harness.height, .{ .x = sheet.x, .y = sheet.y, .w = sheet.w, .h = sheet.h });
-    defer image.deinit(allocator);
-    try reference_picture.expect(.ui, "features_sheet@1.75", image.picture());
 }

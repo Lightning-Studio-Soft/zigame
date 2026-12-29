@@ -761,4 +761,5 @@ pub const source_files = [_][]const u8{ "features_sheet.zig", "settings_rows.zig
 
 test {
     _ = @import("features_sheet_tests.zig");
+    _ = @import("features_picture_tests.zig");
 }

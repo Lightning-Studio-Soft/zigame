@@ -39,8 +39,13 @@ readers='
 ^(THIRD_PARTY_NOTICES\.md|LICENSE)$   src/project/bundled_fonts_tests.zig src/package/notices_icons_tests.zig
 ^web/                                 src/package/web_tests.zig src/package/web_archive_tests.zig src/package/web_wasm_tests.zig src/web/faces_tests.zig src/web/download_tests.zig src/web/bridge_tests.zig
 '
+# The recorded picture of a list of words, and the list: it runs when the list changes, however many
+# test files are as near. Too slow for the tables below: <ERE over the whole path>  <test files>
+pictures='
+^src/project/features\.zig$           src/editor/features_picture_tests.zig
+'
 if [ "${1:-}" = --readers ]; then
-    echo "$readers"
+    echo "$readers$pictures"
     exit 0
 fi
 
@@ -141,6 +146,9 @@ if [ "$near" = true ]; then
         path="${path%$'\r'}"
         [ -n "$path" ] || continue
         case "$path" in src/*) engine=true ;; esac
+        while read -r re files; do
+            if [ -n "$re" ] && [[ "$path" =~ $re ]]; then for file in $files; do also+=(--also "$file"); done; fi
+        done <<< "$pictures"
         if [ "$mode" = all ]; then
             paths+=("$path")
             continue
