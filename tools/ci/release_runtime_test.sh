@@ -82,8 +82,8 @@ else
     entry_ok "the engine archive" "$temp/pin/web_archive.json" web_archive libzigame-web.a "$work/web/zig-out/web/libzigame-web.a"
 fi
 
-# The runtime builds zigame without the game template. A plain build makes both, about 17 GB
-# each in ReleaseFast; at once they outgrow the 16 GB Linux runner, which is shut down mid-build.
+# The runtime builds zigame without the game template. A plain build makes both at once, and zigame alone
+# takes about 17 GB in ReleaseFast: the 16 GB Linux runner is shut down mid-build.
 # `-j1` doesn't keep them apart: this Zig counts the steps its worker threads run and not the one
 # the main thread runs, so it still runs two. The step runs here with a `zig` that notes what it
 # is given.
@@ -108,6 +108,7 @@ for tool in free mountpoint df sudo nohup; do
 done
 printf 'if [ "$1" = --output=avail ] || [ "$2" = --output=avail ]; then printf "Avail\n %%s\n" "$ROOM"; fi\n' >> "$work/bin/df"
 printf 'exit "$NO_SECOND_DISK"\n' >> "$work/bin/mountpoint"
+printf '[ "$1" != "${REFUSED:-}" ]\n' >> "$work/bin/sudo"
 chmod +x "$work"/bin/*
 swaps() { # <MB free> <0: a second disk at /mnt, 1: none> <the size and the file it makes, or "none">
     : > "$work/swap-said"
@@ -123,6 +124,13 @@ swaps 66000 0 "12G /mnt/more-swap"
 swaps 28700 1 "8G /more-swap"
 swaps 20600 1 none
 swaps 900 1 none
+# A machine that takes no more swap may still get through: a warning, and the build goes on.
+for refused in fallocate mkswap swapon; do
+    : > "$work/swap-said"
+    if said="$(REFUSED="$refused" ROOM=66000 NO_SECOND_DISK=0 RUNNER_TEMP="$work" PATH="$work/bin:$PATH" bash -eo pipefail -c "$swap" 2>&1)" &&
+        grep -q '^::warning title=No more swap::' <<< "$said" && grep -q '^nohup ' "$work/swap-said"; then pass
+    else fail "when $refused fails there is a warning, and the build goes on (it said \"$said\")"; fi
+done
 
 # What was left is said on every run, and is a warning under 4 GB.
 left="$(step "What the build left of the memory")"
@@ -138,7 +146,7 @@ if [ -r /proc/meminfo ]; then
     memory 9000 "^At the worst moment 9000 MB of " 1
     memory 4095 "^At the worst moment 4095 MB of " 0
 fi
-memory "" "^nothing was noted" 1
+memory "" "nothing was noted" 0
 order="$(grep -oE '^      - name: (More swap for the compiler|Build the runtime \(ReleaseFast\)|What the build left of the memory)$' "$workflow" | sed 's/.*name: \(....\).*/\1/' | paste -sd' ')"
 if [ "$order" = "More Buil What" ]; then pass; else fail "the swap is there before the build, and what was left is said after it (the order is \"$order\")"; fi
 

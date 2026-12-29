@@ -348,11 +348,9 @@ jobs:
           if [ "$more" -gt 12 ]; then more=12; fi
           if [ "$more" -lt 1 ]; then
             echo "::warning title=No room for more swap::$at has $room MB free"
-          else
-            sudo fallocate -l "${more}G" "${at}more-swap"
-            sudo chmod 600 "${at}more-swap"
-            sudo mkswap "${at}more-swap"
-            sudo swapon "${at}more-swap"
+          elif ! { sudo fallocate -l "${more}G" "${at}more-swap" && sudo chmod 600 "${at}more-swap" &&
+            sudo mkswap "${at}more-swap" && sudo swapon "${at}more-swap"; }; then
+            echo "::warning title=No more swap::the machine took no more of it, and the build goes on without"
           fi
           free -m
           nohup bash -c 'least=
@@ -361,9 +359,9 @@ jobs:
               if [ -z "$least" ] || [ "$left" -lt "$least" ]; then least="$left"; echo "$least" > "$RUNNER_TEMP/memory-left"; fi
             done' > /dev/null 2>&1 &
 
-      # A plain build also makes the game template, which no release ships and which takes the
-      # compiler about as much memory as zigame. Both compile at the same time (Zig's -j1 still runs
-      # two steps at once), so the template is built from an empty game.
+      # A plain build also makes the game template, which no release ships, and compiles it at the
+      # same time as zigame (Zig's -j1 still runs two steps at once). There is no memory for both, so
+      # the template is built from an empty game.
       - name: Build the runtime (ReleaseFast)
         shell: bash
         run: |
@@ -381,7 +379,7 @@ jobs:
         if: always() && matrix.target == 'linux-x86_64'
         shell: bash
         run: |
-          left="$(cat "$RUNNER_TEMP/memory-left" 2>/dev/null)" || { echo "nothing was noted"; exit 0; }
+          left="$(cat "$RUNNER_TEMP/memory-left" 2>/dev/null)" || { echo "::warning title=Nobody watched the memory::nothing was noted of what the release build left"; exit 0; }
           whole="$(awk '/^(MemTotal|SwapTotal):/ { whole += $2 } END { print int(whole / 1024) }' /proc/meminfo)"
           echo "At the worst moment $left MB of $whole MB of memory and swap were left."
           if [ "$left" -lt 4096 ]; then
