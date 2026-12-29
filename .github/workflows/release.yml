@@ -330,10 +330,40 @@ jobs:
           # The script is the tag's own, and an older tag has none.
           if [ -f tools/ci/packages.sh ]; then bash tools/ci/packages.sh restore; else echo "this tag is from before the script: the build fetches its packages"; fi
 
-      # A plain build also makes the game template, which no release ships. zigame and the
-      # template peak at about 11 GB and 10 GB in ReleaseFast and compile at the same time
-      # (Zig's -j1 still runs two steps at once), which outgrows the 16 GB Linux runner: it is
-      # shut down mid-build. So the template is built from an empty game.
+      # The compiler takes 17 GB for zigame in ReleaseFast, and the Linux runner has 16 GB and 3 GB of
+      # swap: a little more code and it would be shut down mid-build. So it gets up to 12 GB more swap, as
+      # far as 20 GB of its disk stay free. What is left at the worst moment is noted beside the
+      # build, and "What the build left of the memory" says it.
+      - name: More swap for the compiler
+        if: matrix.target == 'linux-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          at=/
+          if mountpoint -q /mnt; then at=/mnt/; fi
+          df -m "$at"
+          room="$(df -m --output=avail "$at" | tail -n 1 | tr -d ' ')"
+          more=$(((room - 20480) / 1024))
+          if [ "$more" -gt 12 ]; then more=12; fi
+          if [ "$more" -lt 1 ]; then
+            echo "::warning title=No room for more swap::$at has $room MB free"
+          else
+            sudo fallocate -l "${more}G" "${at}more-swap"
+            sudo chmod 600 "${at}more-swap"
+            sudo mkswap "${at}more-swap"
+            sudo swapon "${at}more-swap"
+          fi
+          free -m
+          nohup bash -c 'least=
+            while sleep 2; do
+              left="$(awk "/^(MemAvailable|SwapFree):/ { left += \$2 } END { print int(left / 1024) }" /proc/meminfo)"
+              if [ -z "$least" ] || [ "$left" -lt "$least" ]; then least="$left"; echo "$least" > "$RUNNER_TEMP/memory-left"; fi
+            done' > /dev/null 2>&1 &
+
+      # A plain build also makes the game template, which no release ships and which takes the
+      # compiler about as much memory as zigame. Both compile at the same time (Zig's -j1 still runs
+      # two steps at once), so the template is built from an empty game.
       - name: Build the runtime (ReleaseFast)
         shell: bash
         run: |
@@ -345,6 +375,18 @@ jobs:
             echo "::warning::zig build failed; retrying in ${wait}s in case a package fetch dropped"
             sleep "$wait"
           done
+
+      # Said on every run, and as a warning while there is still time to act.
+      - name: What the build left of the memory
+        if: always() && matrix.target == 'linux-x86_64'
+        shell: bash
+        run: |
+          left="$(cat "$RUNNER_TEMP/memory-left" 2>/dev/null)" || { echo "nothing was noted"; exit 0; }
+          whole="$(awk '/^(MemTotal|SwapTotal):/ { whole += $2 } END { print int(whole / 1024) }' /proc/meminfo)"
+          echo "At the worst moment $left MB of $whole MB of memory and swap were left."
+          if [ "$left" -lt 4096 ]; then
+            echo "::warning title=The release build is running out of memory::$left MB of $whole MB of memory and swap were left at the worst moment. Without room the runner is shut down mid-build."
+          fi
 
       # A runtime is only ever used as a packaged game's launcher, so that is the
       # test: package a template with it and play the bundle headless.
