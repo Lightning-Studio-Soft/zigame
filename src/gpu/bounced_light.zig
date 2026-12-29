@@ -834,7 +834,7 @@ pub fn warmUp(renderer: *WorldRenderer, wanted: Wanted) !void {
         const pictures = light_picture.LightPicture.pipeline_count;
 
         pub fn has(work: @This(), place: usize) bool {
-            return if (place < pictures) work.renderer.light_picture.?.hasPipeline(true, place) else work.field.probes.hasPipeline(place - pictures);
+            return if (place < pictures) work.renderer.light_picture.?.hasPipeline(true, work.field.probes.shape.asks.apart, place) else work.field.probes.hasPipeline(place - pictures);
         }
 
         pub fn make(work: @This(), place: usize) void {

@@ -534,6 +534,35 @@ test "light_shelf: desk_gap: between a window's sill and a desk that stands off 
     try testing.expect(good);
 }
 
+test "light_shelf: low_sill: at `low` the wall between a window's sill and a desk has no ragged pale patch" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // A metre apart one probe stands over the desk and one under it. The upper one seemed to see the wall under the sill, for the sill and the
+    // night over it are together as far off as that, and it had all the say: the strip had up to 1.4 times the light of the wall beside it.
+    const live = try bedroom(0);
+    defer live.deinit();
+    _ = try live.build(.{ 2, 0.9, -0.75 }, .{ 2.3, 0.94, 1.15 }, .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 });
+    _ = try live.build(.{ 1.2, 0.72, -0.5 }, .{ 1.9, 0.76, 0.9 }, .{ .base_color = .{ 0.55, 0.42, 0.3, 1 }, .roughness = 0.95 });
+    live.world.getComponentMut(live.world.entitiesWith(components.Environment)[0], components.Environment).?.bounced_light = .low;
+    live.from = .lookingAt(math.vec3(1.5, 0.95, 1.2), math.vec3(2.2, 0.6, 0.9));
+    live.from.fov_y = math.toRadians(60);
+    try live.frames(400);
+    const picture = try live.shown();
+    defer allocator.free(picture);
+    const beside = wallLight(live, picture, 0, 0.8, 1.33);
+    var most: f64 = 0;
+    var mean: f64 = 0;
+    for ([_]f32{ 0.86, 0.82, 0.78, 0.74, 0.7 }) |up| for (0..10) |cell| {
+        const has = wallLight(live, picture, 0, up, -0.27 + 0.1 * @as(f32, @floatFromInt(cell)));
+        most = @max(most, has);
+        mean += has / 50;
+    };
+    lab.say("under the sill at `low`: {d:.0} on average, {d:.0} at most, the wall beside it {d:.0}\n", .{ mean, most, beside });
+    errdefer std.debug.print("at `low` the wall under the sill has {d:.0} of 255 on average and {d:.0} at most, and the open wall beside it {d:.0}\n", .{ mean, most, beside });
+    try testing.expect(beside > 90);
+    try testing.expect(mean < 1.2 * beside);
+    try testing.expect(most < 1.3 * beside);
+}
+
 test "light_shelf: by day no compartment of a shelf stands out from those beside it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     try testing.expect(try compartmentsAreEven(true));

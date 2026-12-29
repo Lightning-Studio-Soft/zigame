@@ -4694,6 +4694,14 @@ the camera's side of it. It takes the eight probes around the point, each by how
   seeing that wall, but not where a texel held the sill alone; and the probes below, which had the say there, stand in the
   shade of a desk. Where they stand less than 0.9 metres apart, one that is in doubt counts in the picture as seeing a
   place on a wall after all where it sees the same wall to both sides of it, a texel away or two (`probe_sees_there`).
+- **At `low` that wall gets the light of both probes, over the desk and under it.** A metre apart the one over the desk had all the say
+  there, and the strip under the sill was a ragged pale patch with up to 1.4 times the light of the wall beside it. The one below sees
+  the strip as well, but has the desk's edge in the same texel. So it counts as seeing it where the one above has two things in its
+  texel and that wall alone neither a texel higher nor lower, and it has the wall itself a texel lower (`probe_has_there`). It takes none
+  of its say from the other: with that the rooms beside this one got blotches. What is left is 1.2 times as light, without an edge. All
+  of these questions go over wide ranges, and its say grows evenly with them (`after_all`): beside somebody who walks past the probes
+  measure anew, and with narrow ranges the wall got 10 of 255 darker from one picture to the next. The two shaders that ask the probes
+  are made once more for this (`PROBE_APART`, `Asks.apart`): in those of the other qualities it cost up to 0.1 ms and was never used.
 - **Farther off a probe has to be sure.** Where they stand more than a metre apart a texel of their
   distances is as wide as that. One outdoors that looks past the edge of a shed with half of a texel
   takes the back wall in there for one it sees: white clouds along the roof and in the corners, from ten
