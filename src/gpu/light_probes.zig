@@ -749,7 +749,7 @@ pub const LightProbes = struct {
         if (number == pipeline_count - 1) return self.known.make();
         const entry: Entry = @fromBackingInt(@intCast(number));
         self.pipelines.set(entry, switch (entry) {
-            .trace_probes => trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{ self.reading, scene }, &.{.{ .name = "PROBE_SHINE", .value = if (self.matte) 0 else 1 }}),
+            .trace_probes => trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{ self.reading, scene }, &.{ .{ .name = "PROBE_SHINE", .value = if (self.matte) 0 else 1 }, .{ .name = "PROBE_TOLD", .value = 1 } }),
             .remember_light, .remember_reach => trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{self.reading}, &.{}),
             else => trace_pass.pipeline(self.device, @tagName(entry), learning_shader, @tagName(entry), &.{self.writing}, &.{}),
         });

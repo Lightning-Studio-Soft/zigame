@@ -841,10 +841,14 @@ fn probe_straight(surface: TraceSurface, leaving: vec3<f32>, chances: vec2<f32>)
     return total;
 }
 
+// What the probes said of the last place that `probe_around` was asked about, and in w how much of it they couldn't tell.
+var<private> probe_said: vec4<f32>;
+
 // What comes to a surface from all around, as far as the probes know. Past the
 // last of them there is only the sky.
 fn probe_around(surface: TraceSurface, back: vec3<f32>) -> vec3<f32> {
     let found = probe_light(surface.position, surface.normal, surface.normal, surface.normal, false, back, 0.0);
+    probe_said = vec4<f32>(found.matte.rgb, found.share);
     let beyond = min(found.share, 1.0 - probe_within(env.probe_size.w - 1.0, surface.position));
     if (beyond <= 0.0) {
         return found.matte.rgb;
@@ -854,6 +858,26 @@ fn probe_around(surface: TraceSurface, back: vec3<f32>) -> vec3<f32> {
     }
     return found.matte.rgb + sh_irradiance(surface.normal) * (env.lighting.y * beyond);
 }
+
+// Where the probe `probe` stands, of all the places that share its slot the one next to `position`.
+fn probe_at(probe: u32, position: vec3<f32>) -> vec3<f32> {
+    let size = vec3<u32>(env.probe_size.xyz + 0.5);
+    let slot = vec3<f32>(vec3<u32>(probe, probe / size.x, probe / (size.x * size.y)) % size);
+    let spacing = env.probe_levels[probe / (size.x * size.y * size.z)].w;
+    let number = floor((position - env.probe_origin.xyz) / spacing - PROBE_SHIFT);
+    let to = slot - probe_slot(number);
+    // The looks nearer to the ray's probe go from three steps below a place to four above it, and at `low` a grid is only eight high.
+    return (number + to - round((to - 0.5) / env.probe_size.xyz) * env.probe_size.xyz + PROBE_SHIFT + probe_stands(probe, false)) * spacing + env.probe_origin.xyz;
+}
+
+// From so many times as much light on as the probe has that a ray is from, a look finds out whether what a wide grid says of its end is so.
+//
+// A probe knows one distance for each way, the mean of what lies there. Where they stand four and eight metres apart that is too coarse for a
+// wall as thick as a hand is long: in a closed corridor by day those outdoors were sure that they see its inside. So for the last probes in there
+// the walls farther on were as light as the day, and a bluish ring lay around the corridor far ahead. A ray can look: when something hides
+// the one the light is from (`probe_teller`), the place has the light of the probe that the ray is from, which surely sees it. In the
+// open both have as much, and nobody looks.
+const PROBE_DOUBTED: f32 = 1.5;
 
 // How many of a round's `asking` rays ask those of the list from number `first` on, every `stride`th.
 fn probe_asking(first: u32, stride: u32, asking: u32, turn: u32) -> u32 {
@@ -887,18 +911,22 @@ fn probe_asks_glow(probe: u32, shares: ProbeLed, asked: ProbeAsked, others: f32,
             weight = 1.0 / (1.0 / probe_stands_for(flat, probe_led_to(probe, shares, at.y * 8u + at.x)) + others * probe_glow_likely(asked, asked.chosen, side.triangle, side.likely, way, far));
         }
     }
-    return probe_ray(light, -weight - 1.0e-7, away, face, way, 2u);
+    return probe_ray(light, -weight - 1.0e-7, away, face, probe_ray_along(way), 2u);
 }
 
-fn probe_ray(light: vec3<f32>, weight: f32, away: f32, face: vec3<f32>, along: vec3<f32>, tells: u32) -> vec4<u32> {
+// Which way a ray goes, as `probe_ray` stores it. The last bits of the direction are as good as none.
+fn probe_ray_along(along: vec3<f32>) -> u32 {
+    return pack2x16snorm(probe_fold(along)) & 0xfffffff8u;
+}
+
+fn probe_ray(light: vec3<f32>, weight: f32, away: f32, face: vec3<f32>, along: u32, tells: u32) -> vec4<u32> {
     // What isn't a number is below none: it brings nothing.
     let counts = select(vec3<f32>(0.0), min(light, vec3<f32>(60000.0)), light < vec3<f32>(1.0e30));
     return vec4<u32>(
         pack2x16float(counts.rg),
         pack2x16float(vec2<f32>(counts.b, weight)),
         (pack2x16float(vec2<f32>(away, 0.0)) & 0xffffu) | (pack4x8snorm(vec4<f32>(probe_fold(face), 0.0, 0.0)) << 16u),
-        // The last bits of the direction are as good as none.
-        (pack2x16snorm(probe_fold(along)) & 0xfffffff8u) | tells,
+        along | tells,
     );
 }
 
@@ -929,6 +957,8 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     let way = probe_way(probe, shares, ray, rays, chances);
 
     let hit = trace_closest(from_here, way.along, TRACE_SUN_FAR);
+    // Now and not at the end: it is one number instead of three from here on.
+    let along = probe_ray_along(way.along);
     var light = vec3<f32>(0.0);
     var away = PROBE_SKY;
     var face = -way.along;
@@ -962,10 +992,27 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
             let asked = probe_glow_ask(from_here, vec3<f32>(0.0), 0.0, first, stride);
             glow /= 1.0 + way.weight * 4.0 * PROBE_PI * f32(same) / f32(rays) * probe_glow_met(asked, hit, way.along);
         }
-        light = glow + color * (probe_straight(surface, trace_leave(surface), picks) + probe_around(surface, from_here - surface.position));
-        glows = probe_brightness(glow) > 0.25 * probe_brightness(light);
+        // As little as can be is kept while the probes are asked: this shader fills its registers, and a few more would let a quarter fewer run at once.
+        light = glow + color * probe_straight(surface, trace_leave(surface), picks);
+        let glowing = probe_brightness(glow);
+        probe_teller_pick = fract(chances.z + f32(local) * 0.6180339887 + f32(group.x % each) * 0.7548776662);
+        light += color * probe_around(surface, from_here - surface.position);
+        if (probe_teller > 0u) {
+            let own_at = probe_light_corner(probe_slot(number), pair.level) + probe_inside(probe_fold(surface.normal), PROBE_LIGHT_TEXELS);
+            let own = probe_lit_known(own_at * env.probe_flags.yz).rgb;
+            if (probe_brightness(probe_said.rgb) > PROBE_DOUBTED * probe_brightness(own)) {
+                // Last of all, when nothing else of the surface is needed any more.
+                let hidden = max(light + color * (own * (1.0 - probe_said.w) - probe_said.rgb), vec3<f32>(0.0));
+                let leaves = trace_leave(surface);
+                let to = probe_at(probe_teller - 1u, surface.position) - leaves;
+                if (trace_blocked(leaves, normalize(to), length(to))) {
+                    light = hidden;
+                }
+            }
+        }
+        glows = glowing > 0.25 * probe_brightness(light);
     }
-    probe_rays[group.x * PROBE_GROUP + local] = probe_ray(light, way.weight, away, face, way.along, select(0u, 1u, moves) | select(0u, 2u, glows) | select(0u, 4u, moves && (thing & TRACE_GOES) != 0u));
+    probe_rays[group.x * PROBE_GROUP + local] = probe_ray(light, way.weight, away, face, along, select(0u, 1u, moves) | select(0u, 2u, glows) | select(0u, 4u, moves && (thing & TRACE_GOES) != 0u));
 }
 
 // What a probe knew of the light that comes along `along`, from the 49 texels that begin at `first`.
