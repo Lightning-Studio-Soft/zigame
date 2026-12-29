@@ -19,14 +19,14 @@ struct Frame {
     // The last sample's column (and row).
     last: vec4u,
     // Per level: where its vertices start to slide, and what a metre is worth.
-    morph: array<vec4f, 8>,
+    morph: array<vec4f, 9>,
 }
 
 struct Tile {
     // First sample's column and row, samples between vertices, level.
     place: vec4u,
-    // 69 x 69 samples from two vertices before the first, two to a word.
-    samples: array<u32>,
+    // 69 x 69 samples from two vertices before the first.
+    samples: array<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -44,8 +44,7 @@ fn sample_of(vertex: vec2i) -> vec2f {
 
 fn height_of(vertex: vec2i) -> f32 {
     let index = u32(vertex.y + 2) * window + u32(vertex.x + 2);
-    let word = tile.samples[index / 2u];
-    return f32((word >> ((index & 1u) * 16u)) & 0xffffu) * frame.eye.w;
+    return tile.samples[index] * frame.eye.w;
 }
 
 fn place_of(vertex: vec2i) -> vec3f {

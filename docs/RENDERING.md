@@ -1395,6 +1395,14 @@ any others lie side by side. `zigame check` names a file that is not there, is n
 square, is too large, or is a tile of another size. The readers are `image/png_gray.zig` and
 `terrain/height_files.zig`; the fuzz target is `height_map`.
 
+**A map with a sample every few metres** stands in flat facets, and what was planted on a rounder
+ground (another tool's, which curves between the samples) floats over them or is buried. `curve` 2
+or 4 gives it that many quads from one sample to the next, their corners on the curve through the
+samples (Catmull-Rom). What is seen, what is solid and what a script is told all follow it. The
+places between are worked out when asked for, so the map takes no more memory; the collision does,
+as for a map that much finer. A map is held to 16,385 places a side, with a warning when `curve` is
+lowered for it.
+
 **The map is kept whole**, two bytes a sample (134 MB for the largest), once however many
 terrains name it: a body, a script and a crowd are answered from it, never from what is drawn.
 `ops/height_terrain_ops.zig` reads it on a worker's thread; until it comes the terrain draws

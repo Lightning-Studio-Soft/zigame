@@ -89,14 +89,25 @@ fn viewOf(map: *const HeightMap, scale: Scale, eye: [3]f32, whole: bool) height_
 }
 
 test "height_terrain: the GPU writes the vertices the arithmetic says, and every shared edge to the bit" {
-    const device = try headless.sharedDevice();
     var map = try groundOf(1025);
     defer map.deinit();
+    try writesWhatIsSaid(&map);
+}
+
+test "height_terrain: the same of a map that curves between its samples" {
+    const side = 257;
+    var map = try HeightMap.initCurved(allocator, side, try landscape.samples(allocator, side, .{}), 4);
+    defer map.deinit();
+    try writesWhatIsSaid(&map);
+}
+
+fn writesWhatIsSaid(map: *const HeightMap) !void {
+    const device = try headless.sharedDevice();
     const scale = Scale.of(1024, 200);
     var field = height_terrain.Field{};
     defer field.deinit(allocator);
     field.begin();
-    const picks = try field.choose(allocator, device.device, device.queue, viewOf(&map, scale, .{ 30, 130, -80 }, true));
+    const picks = try field.choose(allocator, device.device, device.queue, viewOf(map, scale, .{ 30, 130, -80 }, true));
     try expect(picks.len > 20);
     for (picks) |pick| try field.need(allocator, pick);
     field.finish(allocator, device.device, device.queue);
@@ -117,7 +128,7 @@ test "height_terrain: the GPU writes the vertices the arithmetic says, and every
         for (vertices, 0..) |vertex, index| {
             const across: u32 = @intCast(index % height_tiles.tile_vertices);
             const down: u32 = @intCast(index / height_tiles.tile_vertices);
-            const wanted = height_tiles.vertex(&map, scale, chosen.grid, chosen.eye, &chosen.reach, pick.key, across, down);
+            const wanted = height_tiles.vertex(map, scale, chosen.grid, chosen.eye, &chosen.reach, pick.key, across, down);
             errdefer std.debug.print("tile {any} vertex {d},{d}: {any} for {any}\n", .{ pick.key, across, down, vertex, wanted });
             try std.testing.expectApproxEqAbs(wanted[0], vertex.px, 0.01);
             try std.testing.expectApproxEqAbs(wanted[1], vertex.py, 0.01);
@@ -130,7 +141,7 @@ test "height_terrain: the GPU writes the vertices the arithmetic says, and every
             const quadrant = (@min(across, 63) / 32) + (@min(down, 63) / 32) * 2;
             if (pick.quadrants & (@as(u4, 1) << @intCast(quadrant)) == 0) continue;
             const bits: [6]u32 = @bitCast([6]f32{ vertex.px, vertex.py, vertex.pz, vertex.nx, vertex.ny, vertex.nz });
-            const seen = try shared.getOrPutValue(height_tiles.sampleOf(&map, pick.key, across, down), bits);
+            const seen = try shared.getOrPutValue(height_tiles.sampleOf(map, pick.key, across, down), bits);
             try expectEqual(seen.value_ptr.*, bits);
         }
     }

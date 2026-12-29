@@ -134,6 +134,35 @@ test "a ray meets the ground where the map says it is, all over the map" {
     try expect(stage.simulation.raycast(math.vec3(1180, 500, 0), math.vec3(0, -1, 0), 1000) == null);
 }
 
+test "a ray meets ground that curves between its samples where the map says it is, and not where straight lines would lie" {
+    var stage: Stage = undefined;
+    // Swells of six metres, eight samples from crest to crest: four metres a
+    // sample, a metre a quad.
+    const samples = try allocator.alloc(u16, 301 * 301);
+    for (samples, 0..) |*sample, index| {
+        const along_x: f32 = @floatFromInt(index % 301);
+        const along_z: f32 = @floatFromInt(index / 301);
+        sample.* = @round((0.5 + 0.008 * @sin(along_x * 0.8) * @cos(along_z * 0.7)) * 65535);
+    }
+    try stage.init(try HeightMap.initCurved(allocator, 301, samples, 4), Scale.of(1200, 700));
+    defer stage.deinit();
+    var straight = try HeightMap.init(allocator, 301, try allocator.dupe(u16, samples));
+    defer straight.deinit();
+    stage.step(1);
+    var worst: f32 = 0;
+    var apart: f32 = 0;
+    for (0..50) |down| for (0..50) |across| {
+        const x = -590 + @as(f32, @floatFromInt(across)) * 23.9;
+        const z = -590 + @as(f32, @floatFromInt(down)) * 23.9;
+        const hit = stage.simulation.raycast(math.vec3(x, 900, z), math.vec3(0, -1, 0), 1000) orelse return error.TestUnexpectedResult;
+        worst = @max(worst, @abs(hit.point[1] - stage.at(x, z)));
+        apart = @max(apart, @abs(hit.point[1] - straight.heightAt(stage.scale, x, z).?));
+    };
+    errdefer std.debug.print("off the curve {d}, off the straight lines {d}\n", .{ worst, apart });
+    try expect(worst < 0.04);
+    try expect(apart > 0.3);
+}
+
 test "what reaches past the far edges of the ground finds nothing there" {
     // 130 samples: Jolt is given 160 a side (32 blocks of 5), and the 30 rows
     // and columns past the map are no ground.
@@ -305,7 +334,7 @@ test "the ground is placed, turned and stretched with its entity, replaced, remo
 }
 
 test "Jolt is given the smallest square of a power of two of blocks that holds the map" {
-    const cases = [_][3]u32{ .{ 2, 8, 4 }, .{ 64, 64, 4 }, .{ 130, 160, 5 }, .{ 1025, 1280, 5 }, .{ 2049, 2560, 5 }, .{ 4097, 5120, 5 }, .{ 8193, 10240, 5 } };
+    const cases = [_][3]u32{ .{ 2, 8, 4 }, .{ 64, 64, 4 }, .{ 130, 160, 5 }, .{ 1025, 1280, 5 }, .{ 2049, 2560, 5 }, .{ 4097, 5120, 5 }, .{ 8193, 10240, 5 }, .{ 12799, 14336, 7 }, .{ 16385, 20480, 5 } };
     for (cases) |case| {
         const square = jolt_height_field.squareOf(case[0]);
         try expectEqual(case[1], square.side);
@@ -313,7 +342,7 @@ test "Jolt is given the smallest square of a power of two of blocks that holds t
     }
     // Every side a map may have: a power of two of blocks, at least two, and
     // few enough for Jolt (16,384 a side, a sub-shape ID in 32 bits).
-    for (2..height_map.max_side + 1) |side| {
+    for (2..height_map.max_places + 1) |side| {
         const square = jolt_height_field.squareOf(@intCast(side));
         const blocks = square.side / square.block;
         try expect(square.side >= side and square.side % square.block == 0);

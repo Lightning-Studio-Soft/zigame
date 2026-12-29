@@ -1812,10 +1812,10 @@ JPC_API uint32_t JPC_ZG_Query_OverlapBox(
     return zgCollectUniqueBodies(collector, out_body_ids, in_max_bodies);
 }
 
-/// A height field from 16-bit samples (zigame's `physics/jolt_height_field.zig`):
-/// Jolt's settings are filled from them here, so the largest map is never held
-/// as floats twice. `in_side` samples a side, row after row from -Z, each from
-/// -X; `in_square` (a power of two of `in_block_size` blocks) is the square Jolt
+/// A height field from a height map (zigame's `physics/jolt_height_field.zig`):
+/// `in_line` writes a row of `in_map` straight into Jolt's settings, so the
+/// largest map is never held as floats twice. `in_side` samples a side, row
+/// after row from -Z, each from -X; `in_square` (a power of two of `in_block_size` blocks) is the square Jolt
 /// is given, with no ground past the map. A sample's place is `in_offset` plus
 /// its column and row times `in_scale`, its height the sample times `in_scale[1]`.
 /// `in_openings` are squares with no ground, `in_opening_count` times the first
@@ -1823,7 +1823,8 @@ JPC_API uint32_t JPC_ZG_Query_OverlapBox(
 /// quad of ground stays, sinking to `in_sunk` samples under the map.
 /// Null when Jolt refuses it. The caller owns the one reference.
 JPC_API JPC_Shape *JPC_ZG_HeightField_Create(
-    const uint16_t *in_samples,
+    const void *in_map,
+    void (*in_line)(const void *in_map, uint32_t in_row, float *out_line),
     uint32_t in_side,
     uint32_t in_square,
     uint32_t in_block_size,
@@ -1834,7 +1835,7 @@ JPC_API JPC_Shape *JPC_ZG_HeightField_Create(
     uint32_t in_opening_count,
     float in_sunk)
 {
-    if (in_samples == nullptr || in_side < 2 || in_square < in_side) return nullptr;
+    if (in_map == nullptr || in_line == nullptr || in_side < 2 || in_square < in_side) return nullptr;
     JPH::Ref<JPH::HeightFieldShapeSettings> settings = new JPH::HeightFieldShapeSettings();
     settings->mOffset = JPH::Vec3(in_offset[0], in_offset[1], in_offset[2]);
     settings->mScale = JPH::Vec3(in_scale[0], in_scale[1], in_scale[2]);
@@ -1843,12 +1844,7 @@ JPC_API JPC_Shape *JPC_ZG_HeightField_Create(
     settings->mBitsPerSample = in_bits_per_sample;
     settings->mHeightSamples.resize(size_t(in_square) * in_square, JPH::HeightFieldShapeConstants::cNoCollisionValue);
     for (uint32_t row = 0; row < in_side; ++row)
-    {
-        const uint16_t *from = in_samples + size_t(row) * in_side;
-        float *to = settings->mHeightSamples.data() + size_t(row) * in_square;
-        for (uint32_t column = 0; column < in_side; ++column)
-            to[column] = float(from[column]);
-    }
+        in_line(in_map, row, settings->mHeightSamples.data() + size_t(row) * in_square);
     for (uint32_t opening = 0; opening < in_opening_count; ++opening)
     {
         const uint32_t *square = in_openings + size_t(opening) * 3;

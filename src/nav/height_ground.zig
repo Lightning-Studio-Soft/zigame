@@ -129,7 +129,7 @@ pub const HeightGround = struct {
         for (out, 0..) |*point, index| {
             const column = first_column + @as(u32, @intCast(index));
             const x = @as(f32, @floatFromInt(column)) * step - half;
-            point.* = self.placement.apply(.{ x, @as(f32, @floatFromInt(self.map.at(column, row))) * unit, z });
+            point.* = self.placement.apply(.{ x, self.map.exact(column, row) * unit, z });
         }
     }
 };

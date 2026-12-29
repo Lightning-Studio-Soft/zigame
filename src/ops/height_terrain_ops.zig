@@ -79,21 +79,21 @@ pub const State = struct {
         self.* = undefined;
     }
 
-    /// The map `spec` names, newest first: ready, or whatever there is.
-    fn find(self: *State, spec: []const u8) ?*Map {
+    /// The map a terrain names, newest first: ready, or whatever there is.
+    fn find(self: *State, terrain: *const Terrain) ?*Map {
         var newest: ?*Map = null;
         for (self.maps.items) |map| {
-            if (!std.mem.eql(u8, map.spec, spec)) continue;
+            if (!map.isOf(terrain)) continue;
             if (newest == null or map.id > newest.?.id) newest = map;
         }
         return newest;
     }
 
     /// The newest one that can be drawn.
-    fn findReady(self: *State, spec: []const u8) ?*Map {
+    fn findReady(self: *State, terrain: *const Terrain) ?*Map {
         var newest: ?*Map = null;
         for (self.maps.items) |map| {
-            if (!map.work.done or map.value == null or !std.mem.eql(u8, map.spec, spec)) continue;
+            if (!map.work.done or map.value == null or !map.isOf(terrain)) continue;
             if (newest == null or map.id > newest.?.id) newest = map;
         }
         return newest;
@@ -136,13 +136,15 @@ const Work = struct {
     }
 };
 
-/// One file (or tiled set), read once.
+/// One file (or tiled set) with its samples joined one way, read once.
 const Map = struct {
     allocator: Allocator,
     /// Never the same twice in a Session: a file read again is another map.
     id: u64,
     /// What the component says, as it says it.
     spec: []u8,
+    /// `Terrain.curve`, as it says it.
+    curve: u32,
     root: []const u8,
     work: Work = .{ .node = .{ .run = read } },
     /// Null when it would not load (`report` says why).
@@ -155,12 +157,16 @@ const Map = struct {
     shapes: std.ArrayList(*Shapes) = .empty,
     wanted: bool = true,
 
+    fn isOf(self: *const Map, terrain: *const Terrain) bool {
+        return self.curve == terrain.curve and std.mem.eql(u8, self.spec, terrain.getHeightmap());
+    }
+
     fn read(job: *loader_mod.Job, io: std.Io) void {
         const self: *Map = @alignCast(@fieldParentPtr("work", Work.of(job)));
         const files = height_files.Files{ .io = io, .root = self.root };
         const plan = height_files.inspect(self.allocator, files, self.spec, &self.report) catch return;
         self.plan = plan;
-        self.value = height_files.loadPlan(self.allocator, files, &plan, &self.report) catch return;
+        self.value = height_files.loadPlan(self.allocator, files, &plan, self.curve, &self.report) catch return;
     }
 
     fn destroy(self: *Map) void {
@@ -343,7 +349,7 @@ pub fn mapOf(session: *Session, entity: Entity) ?*const HeightMap {
     const terrain = session.world.getComponent(entity, Terrain) orelse return null;
     if (terrain.getHeightmap().len == 0) return null;
     load(session);
-    const map = stateOf(session).findReady(terrain.getHeightmap()) orelse return null;
+    const map = stateOf(session).findReady(terrain) orelse return null;
     return &map.value.?;
 }
 
@@ -352,11 +358,10 @@ pub fn mapOf(session: *Session, entity: Entity) ?*const HeightMap {
 pub const Standing = union(enum) { none, reading, map: Handle };
 
 pub fn standingOf(session: *Session, terrain: *const Terrain) Standing {
-    const spec = terrain.getHeightmap();
-    if (spec.len == 0) return .none;
+    if (terrain.getHeightmap().len == 0) return .none;
     const state = stateOf(session);
-    if (state.findReady(spec)) |ready| return .{ .map = .{ .map = &ready.value.?, .id = ready.id } };
-    const asked = state.find(spec) orelse return .reading;
+    if (state.findReady(terrain)) |ready| return .{ .map = .{ .map = &ready.value.?, .id = ready.id } };
+    const asked = state.find(terrain) orelse return .reading;
     return if (asked.work.done) .none else .reading;
 }
 
@@ -382,7 +387,7 @@ pub fn crowdSignature(session: *Session, hasher: *std.hash.Wyhash) void {
         const terrain = session.world.getComponent(entity, Terrain) orelse continue;
         if (terrain.getHeightmap().len == 0) continue;
         load(session);
-        const map = stateOf(session).findReady(terrain.getHeightmap()) orelse continue;
+        const map = stateOf(session).findReady(terrain) orelse continue;
         const transform = hierarchy.worldTransform(&session.world, entity);
         hasher.update(std.mem.asBytes(&map.id));
         hasher.update(std.mem.asBytes(&terrain.size));
@@ -420,15 +425,15 @@ fn workAllocator(session: *Session) Allocator {
     return session.host_allocator;
 }
 
-/// A map for `spec`, asked for now whatever is there already.
-fn ask(session: *Session, spec: []const u8) error{OutOfMemory}!*Map {
+/// The map a terrain names, asked for now whatever is there already.
+fn ask(session: *Session, terrain: *const Terrain) error{OutOfMemory}!*Map {
     const state = stateOf(session);
     const allocator = workAllocator(session);
     try state.maps.ensureUnusedCapacity(allocator, 1);
     const map = try allocator.create(Map);
     errdefer allocator.destroy(map);
     state.last_id += 1;
-    map.* = .{ .allocator = allocator, .id = state.last_id, .spec = try allocator.dupe(u8, spec), .root = session.project.root };
+    map.* = .{ .allocator = allocator, .id = state.last_id, .spec = try allocator.dupe(u8, terrain.getHeightmap()), .curve = terrain.curve, .root = session.project.root };
     state.maps.appendAssumeCapacity(map);
     state.start(allocator, &map.work);
     return map;
@@ -443,24 +448,23 @@ fn match(session: *Session, wait: bool) void {
     for (state.maps.items) |map| map.wanted = false;
     for (terrains) |entity| {
         const terrain = world.getComponent(entity, Terrain) orelse continue;
-        const spec = terrain.getHeightmap();
-        if (spec.len == 0) continue;
-        var newest = state.find(spec) orelse ask(session, spec) catch return;
+        if (terrain.getHeightmap().len == 0) continue;
+        var newest = state.find(terrain) orelse ask(session, terrain) catch return;
         if (wait) state.finish(&newest.work);
         if (newest.dirty and newest.work.done) {
             newest.wanted = true;
-            newest = ask(session, spec) catch return;
+            newest = ask(session, terrain) catch return;
             if (wait) state.finish(&newest.work);
         }
         newest.wanted = true;
         newest.tell();
         // The one before it is drawn until it comes.
-        if (state.findReady(spec)) |ready| ready.wanted = true;
+        if (state.findReady(terrain)) |ready| ready.wanted = true;
     }
     // The handles first: nothing keeps a pointer to a map about to go.
     for (terrains) |entity| {
         const terrain = world.getComponent(entity, Terrain) orelse continue;
-        const ready = state.findReady(terrain.getHeightmap()) orelse continue;
+        const ready = state.findReady(terrain) orelse continue;
         const wanted = Handle{ .map = &ready.value.?, .id = ready.id };
         if (world.getComponent(entity, Handle)) |held| if (std.meta.eql(held.*, wanted)) continue;
         world.setComponent(entity, Handle, wanted) catch return;
@@ -487,7 +491,7 @@ fn strayHandle(session: *Session, state: *State) ?Entity {
     for (session.world.entitiesWith(Handle)) |entity| {
         const held = session.world.getComponent(entity, Handle) orelse continue;
         const terrain = session.world.getComponent(entity, Terrain) orelse return entity;
-        const ready = state.findReady(terrain.getHeightmap()) orelse return entity;
+        const ready = state.findReady(terrain) orelse return entity;
         if (held.id != ready.id) return entity;
     }
     return null;
@@ -524,7 +528,7 @@ fn shapesOf(session: *Session, entity: Entity) ?*Shapes {
     const simulation = session.physics orelse return null;
     if (simulation.engine() == .two_d) return null;
     const terrain = session.world.getComponent(entity, Terrain) orelse return null;
-    const map = state.findReady(terrain.getHeightmap()) orelse return null;
+    const map = state.findReady(terrain) orelse return null;
     const transform = hierarchy.worldTransform(&session.world, entity);
     const scale = height_map.Scale.of(terrain.size, terrain.height);
     const scaled: [4]f32 = transform.scale;
@@ -555,7 +559,7 @@ fn gone(session: *Session, state: *State) ?Entity {
     var entities = state.grounds.keyIterator();
     while (entities.next()) |entity| {
         if (session.world.getComponent(entity.*, Terrain)) |terrain| {
-            if (state.findReady(terrain.getHeightmap()) != null) continue;
+            if (state.findReady(terrain) != null) continue;
         }
         lowest = @min(lowest orelse entity.*, entity.*);
     }

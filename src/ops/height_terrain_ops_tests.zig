@@ -275,6 +275,45 @@ test "height_terrain: a file that changed is read again, and the ground under a 
     try expectEqual(@as(usize, 1), fixture.session.procgen.height_maps.maps.items.len);
 }
 
+test "height_terrain: a terrain with a curve is round between the samples for a script and a body, beside a straight one of the same file" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    const land = try ops.spawn(.{ .name = "Land", .components_json = land_json });
+    var curved = try HeightMap.initCurved(allocator, side, try allocator.dupe(u16, fixture.map.samples), 4);
+    defer curved.deinit();
+    // The place where the two grounds lie farthest apart.
+    var at = [2]f32{ 0, 0 };
+    var apart: f32 = 0;
+    for (0..240) |down| for (0..240) |across| {
+        const x = -240 + @as(f32, @floatFromInt(across)) * 2 + 1;
+        const z = -240 + @as(f32, @floatFromInt(down)) * 2 + 1;
+        const found = @abs(curved.heightAt(scale, x, z).? - fixture.map.heightAt(scale, x, z).?);
+        if (found > apart) {
+            apart = found;
+            at = .{ x + 10, z + 20 };
+        }
+    };
+    try expect(apart > 0.1);
+    try std.testing.expectApproxEqAbs(fixture.groundAt(at[0], at[1]).?, (try fixture.askHeight(at[0], at[1])).?, 0.001);
+
+    try ops.setComponent(.{ .entity = land, .component = "Terrain", .fields_json = "{\"curve\": 4}" });
+    const wanted = curved.heightAt(scale, at[0] - 10, at[1] - 20).? - 5;
+    try std.testing.expectApproxEqAbs(wanted, (try fixture.askHeight(at[0], at[1])).?, 0.001);
+    _ = try ops.spawn(.{ .name = "Straight", .components_json =
+        \\{"Transform":{"position":[2000,0,0]},"Terrain":{"size":512,"height":90,"heightmap":"land.r16"}}
+    });
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    const maps = fixture.session.procgen.height_maps.maps.items;
+    try expectEqual(@as(usize, 2), maps.len);
+    const simulation = fixture.session.physics.?;
+    const hit = simulation.raycast(math.vec3(at[0], 200, at[1]), math.vec3(0, -1, 0), 400) orelse return error.TestUnexpectedResult;
+    try std.testing.expectApproxEqAbs(wanted, hit.point[1], 0.02);
+    const beside = simulation.raycast(math.vec3(at[0] + 1990, 200, at[1] - 20), math.vec3(0, -1, 0), 400) orelse return error.TestUnexpectedResult;
+    try std.testing.expectApproxEqAbs(fixture.groundAt(at[0], at[1]).? + 5, beside.point[1], 0.02);
+}
+
 test "height_terrain: two terrains share one map, a size of its own has its own ground, and none is left behind" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

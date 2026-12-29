@@ -306,7 +306,7 @@ fn place(map: *const HeightMap, scale: height_map.Scale, sample: [2]u32) [3]f32 
     const step = scale.step(map);
     return .{
         @as(f32, @floatFromInt(sample[0])) * step - scale.size * 0.5,
-        @as(f32, @floatFromInt(map.at(sample[0], sample[1]))) * scale.unit(),
+        map.exact(sample[0], sample[1]) * scale.unit(),
         @as(f32, @floatFromInt(sample[1])) * step - scale.size * 0.5,
     };
 }

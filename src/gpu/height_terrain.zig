@@ -37,9 +37,9 @@ const Pick = height_tiles.Pick;
 const tile_vertices = height_tiles.tile_vertices;
 /// Samples along a tile's window: two more each way, for the normals.
 const window: u32 = tile_vertices + 4;
-const window_words: usize = (window * window + 1) / 2;
+const window_samples: usize = window * window;
 const vertex_bytes: u64 = tile_vertices * tile_vertices * @sizeOf(Vertex);
-const input_bytes: u64 = @sizeOf([4]u32) + window_words * @sizeOf(u32);
+const input_bytes: u64 = @sizeOf([4]u32) + window_samples * @sizeOf(f32);
 
 /// Bytes of one tile on the GPU.
 pub const tile_bytes: u64 = vertex_bytes + input_bytes;
@@ -549,24 +549,19 @@ fn quadrantIndices(quadrants: u4, key: Key, openings: []const Opening, out: *[4 
 /// `Tile` in `height_terrain.wgsl`.
 const Input = extern struct {
     place: [4]u32,
-    samples: [window_words]u32,
+    /// In steps of a sample; whole ones, but where the map curves between two.
+    samples: [window_samples]f32,
 
     fn fill(self: *Input, map: *const HeightMap, key: Key) void {
         const stride = @as(u32, 1) << @intCast(key.level);
         const span = height_map.tile_quads << @intCast(key.level);
         self.place = .{ key.column * span, key.row * span, stride, key.level };
-        self.samples[window_words - 1] = 0;
-        const out = std.mem.bytesAsSlice(u16, std.mem.sliceAsBytes(&self.samples))[0 .. window * window];
         var columns: [window]u32 = undefined;
         for (&columns, 0..) |*column, index| column.* = held(self.place[0], index, stride, map.quads());
         for (0..window) |down| {
             const row = held(self.place[1], down, stride, map.quads());
-            const line = map.samples[@as(usize, row) * map.side ..][0..map.side];
-            for (columns, out[down * window ..][0..window]) |column, *sample| sample.* = line[column];
+            for (columns, self.samples[down * window ..][0..window]) |column, *sample| sample.* = map.exact(column, row);
         }
-        if (@import("builtin").cpu.arch.endian() == .big) for (&self.samples) |*word| {
-            word.* = std.math.rotl(u32, word.*, 16);
-        };
     }
 
     /// The sample `index` vertices into the window, held to the map.

@@ -278,7 +278,7 @@ pub extern fn JPC_ZG_AllowMeshPairs() void;
 /// A height field shape from 16-bit samples (`physics/jolt_height_field.zig`),
 /// left open in squares of it (each a first column, a first row and the quads a
 /// side), or null when Jolt refuses it; one reference, the caller's.
-pub extern fn JPC_ZG_HeightField_Create(samples: [*]const u16, side: u32, square: u32, block_size: u32, bits_per_sample: u32, offset: *const [3]f32, scale: *const [3]f32, openings: ?[*]const [3]u32, opening_count: u32, sunk: f32) ?*anyopaque;
+pub extern fn JPC_ZG_HeightField_Create(map: *const anyopaque, line: *const fn (map: *const anyopaque, row: u32, out: [*]f32) callconv(.c) void, side: u32, square: u32, block_size: u32, bits_per_sample: u32, offset: *const [3]f32, scale: *const [3]f32, openings: ?[*]const [3]u32, opening_count: u32, sunk: f32) ?*anyopaque;
 /// A mesh of ground other meshes may go on from (`physics/jolt_ground_mesh.zig`):
 /// `marks` has a byte a triangle (`physics/ground_border.zig`), or is null. Null
 /// when Jolt refuses it; one reference, the caller's.

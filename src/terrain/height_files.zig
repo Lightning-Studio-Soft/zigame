@@ -260,15 +260,16 @@ fn refusePng(report: *Report, rel: []const u8, err: anyerror) error{Refused} {
 /// `error.Refused` leaves the reason in `report`.
 pub fn load(allocator: Allocator, files: Files, spec: []const u8, report: *Report) Error!HeightMap {
     const plan = try inspect(allocator, files, spec, report);
-    return loadPlan(allocator, files, &plan, report);
+    return loadPlan(allocator, files, &plan, 1, report);
 }
 
-/// Read the files of a plan `inspect` made.
-pub fn loadPlan(allocator: Allocator, files: Files, plan: *const Plan, report: *Report) Error!HeightMap {
+/// Read the files of a plan `inspect` made, its ground curving between the
+/// samples in `curve` quads each (`Terrain.curve`).
+pub fn loadPlan(allocator: Allocator, files: Files, plan: *const Plan, curve: u32, report: *Report) Error!HeightMap {
     var buffer: [max_path]u8 = undefined;
     if (plan.tiles == 1) {
         const samples = try readTile(allocator, files, plan, plan.tilePath(&buffer, 0, 0), report);
-        return finish(allocator, plan.tile_side, samples);
+        return finish(allocator, plan, plan.tile_side, samples, curve, report);
     }
     const tile = plan.tile_side;
     const wide = plan.tiles * tile;
@@ -282,16 +283,18 @@ pub fn loadPlan(allocator: Allocator, files: Files, plan: *const Plan, report: *
         }
     };
     const gap = widestSeam(samples, wide, tile);
-    if (gap > 0 and !sharesEdges(tile)) return finish(allocator, wide, samples);
+    if (gap > 0 and !sharesEdges(tile)) return finish(allocator, plan, wide, samples, curve, report);
     if (gap > 0) report.warn("the height map tiles of '{s}' disagree on their shared edges by up to {d} of 65535: the ground there is the middle of both", .{ plan.path(), gap });
     const side = join(samples, wide, tile);
     samples = allocator.realloc(samples, @as(usize, side) * side) catch return error.OutOfMemory;
-    return finish(allocator, side, samples);
+    return finish(allocator, plan, side, samples, curve, report);
 }
 
-/// `HeightMap.init` takes the samples whatever it answers.
-fn finish(allocator: Allocator, side: u32, samples: []u16) error{OutOfMemory}!HeightMap {
-    return HeightMap.init(allocator, side, samples) catch |err| switch (err) {
+/// `HeightMap.initCurved` takes the samples whatever it answers.
+fn finish(allocator: Allocator, plan: *const Plan, side: u32, samples: []u16, curve: u32, report: *Report) error{OutOfMemory}!HeightMap {
+    const pieces = height_map.piecesFor(side, curve);
+    if (pieces < height_map.piecesFor(2, curve)) report.warn("the height map '{s}' has {d} samples a side: too many for a Curve of {d}, so its ground has {d}", .{ plan.path(), side, curve, pieces });
+    return HeightMap.initCurved(allocator, side, samples, pieces) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.BadSize => unreachable, // `inspect` held every size to the map's
     };

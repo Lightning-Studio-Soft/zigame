@@ -127,8 +127,8 @@ pub const Window = struct {
         const samples = try allocator.alloc(u16, @as(usize, kept[0]) * kept[1]);
         errdefer allocator.free(samples);
         for (0..kept[1]) |row| {
-            const from = (@as(usize, opening.row - before[1]) + row) * map.side + (opening.column - before[0]);
-            @memcpy(samples[row * kept[0] ..][0..kept[0]], map.samples[from..][0..kept[0]]);
+            const from = opening.row - before[1] + @as(u32, @intCast(row));
+            for (samples[row * kept[0] ..][0..kept[0]], opening.column - before[0]..) |*sample, column| sample.* = map.at(@intCast(column), from);
         }
         self.* = .{
             .allocator = allocator,

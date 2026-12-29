@@ -46,6 +46,10 @@ pub const Terrain = struct {
     /// noise: `land.png`, `land.r16`, or tiles `land/tile_{x}_{y}.r16`.
     heightmap: [128]u8 = component_meta.fixedString(128, ""),
     heightmap_len: u8 = 0,
+    /// Quads from one sample of the height map to the next: 1 is straight, 2
+    /// and 4 follow a curve through the samples, for a map coarser than a
+    /// couple of metres.
+    curve: u32 = 1,
 
     /// Set the material name (truncated at 127 bytes).
     pub fn setMaterial(self: *Terrain, name: []const u8) void {
@@ -85,6 +89,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether the hills cast shadows." },
     .{ .name = "receive_shadows", .display_name = "Receive Shadows", .field_type = .bool, .tooltip = "Whether other objects' shadows fall on it." },
     .{ .name = "heightmap", .display_name = "Height Map", .field_type = .string, .len_field = "heightmap_len", .omit_default = true, .since = "1.1.0", .tooltip = "Heights from a file instead of the noise: a 16-bit grey PNG, a raw .r16, or tiles as land/tile_{x}_{y}.r16, up to 8193 x 8193. Black stands at the entity, white Height metres over it; Size is the side in metres." },
+    .{ .name = "curve", .display_name = "Curve", .field_type = .int, .min = 1.0, .max = 4.0, .omit_default = true, .since = "1.2.0", .tooltip = "Quads from one sample of the height map to the next: 1 joins them straight, 2 or 4 along a curve through them. For a map with a sample every few metres, whose ground would stand in flat facets." },
 };
 
 pub const meta = component_meta.describe(Terrain, .{

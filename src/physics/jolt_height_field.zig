@@ -62,6 +62,12 @@ pub fn squareOf(side: u32) Square {
     return best;
 }
 
+/// A row of the map, for Jolt's settings to be filled with.
+fn lineOf(map: *const anyopaque, row: u32, out: [*]f32) callconv(.c) void {
+    const given: *const HeightMap = @ptrCast(@alignCast(map));
+    given.line(row, out[0..given.side]);
+}
+
 /// One map's shape at one size. Immutable: bodies in any number of worlds
 /// share it, each holding its own reference to it.
 pub const HeightField = struct {
@@ -88,7 +94,7 @@ pub const HeightField = struct {
         const block = zphy.memory_block;
         zphy.memory_block = null;
         defer zphy.memory_block = block;
-        const made = jolt_glue.JPC_ZG_HeightField_Create(map.samples.ptr, map.side, square.side, square.block, 8, &offset, &sizes, squares.ptr, @intCast(squares.len), sunk) orelse return error.HeightFieldFailed;
+        const made = jolt_glue.JPC_ZG_HeightField_Create(map, lineOf, map.side, square.side, square.block, 8, &offset, &sizes, squares.ptr, @intCast(squares.len), sunk) orelse return error.HeightFieldFailed;
         const shape: *zphy.Shape = @ptrCast(@alignCast(made));
         errdefer shape.release();
         const self = try allocator.create(HeightField);
