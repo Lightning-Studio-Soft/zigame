@@ -449,7 +449,10 @@ fn fs_follow(@builtin(position) position: vec4<f32>) -> Followed {
     if (coat) {
         // Coverage varies even on a solid coat. Keep its colour unless a
         // different mover (e.g. a tool) or a closer surface covered it.
-        if (previous.a < 0.0 || (was_farthest >= 0.0 && own.away <= was_farthest + slack)) {
+        // Fur was here, but this coat's? A tuft of other fur that falls past it was much nearer and
+        // moved another way: the past is its picture, and would tear the coat black.
+        let other = abs(own.away + previous.a) > own.away * 0.02 && length((previous.gb - own.motion) * t.size.xy) > 1.5;
+        if ((previous.a < 0.0 && !other) || (previous.a >= 0.0 && was_farthest >= 0.0 && own.away <= was_farthest + slack)) {
             out.follow.z = select(-1.0, -2.0, metres(farthest_depth) > nearest_away * 1.10);
         }
         return out;

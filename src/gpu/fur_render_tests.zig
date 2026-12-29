@@ -627,6 +627,67 @@ test "Fur temporal comes to rest on an animal that holds still or only breathes"
     }
 }
 
+test "Fur temporal keeps its own past when a tuft of other fur falls past it" {
+    // Both are fur. The coat took the pale tuft for its own past: a pale trail stayed where it had been, and where only a part of
+    // that was pale the rest was put right by it as well, down to black.
+    const torn = try tuftFallsPast(0.10, 0.80, 4);
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur a tuft falls past: {d} pixels torn, its trail of {d} pixels {d:.1} % darker\n", .{ torn.black, torn.seen, torn.darker });
+    try std.testing.expect(torn.seen > 10000);
+    try std.testing.expect(torn.black < 60);
+    try std.testing.expect(@abs(torn.darker) < 1.5);
+}
+
+const Torn = struct { black: usize = 0, seen: usize = 0, darker: f64 = 0 };
+
+/// A pale tuft falls past a coat, so many pixels a frame. How many pixels of the coat are far darker than in the same frames
+/// without it, and how much darker all of them are that it covered a moment ago, percent.
+fn tuftFallsPast(tint: f32, pale: f32, step: i32) !Torn {
+    var films: [2]CoatFilm = undefined;
+    var tufts: [2]u32 = undefined;
+    for (&films, &tufts) |*film, *tuft| {
+        film.* = try CoatFilm.init();
+        const coat = film.world.getComponentMut(film.ball, components.Fur).?;
+        coat.root_tint = math.vec3(0.5 * tint, 0.5 * tint, 0.5 * tint);
+        coat.tip_tint = math.vec3(tint, tint, tint);
+        tuft.* = try film.world.createEntity();
+        var mesh: components.MeshRenderer = .{ .cast_shadows = false };
+        mesh.setMesh("sphere");
+        mesh.setMaterial("#bbbbbb");
+        try film.world.setComponent(tuft.*, components.MeshRenderer, mesh);
+        try film.world.setComponent(tuft.*, components.Fur, .{ .length = 0.05, .layers = 24, .quality = .full, .gravity = 0, .root_tint = math.vec3(pale, pale, pale), .tip_tint = math.vec3(pale, pale, pale) });
+    }
+    defer for (&films) |*film| film.deinit();
+    var torn: Torn = .{};
+    var light: f64 = 0;
+    for (0..64) |tick| {
+        // It waits above the picture while the coat settles, then it falls. In the second film it stays there.
+        const middle = (@as(i32, @intCast(tick)) - 30) * step + side / 2 - 60;
+        for (&films, tufts, 0..) |*film, tuft, second| {
+            const down: f32 = if (second == 1 or tick < 26) -300 else @floatFromInt(middle);
+            try film.world.setComponent(tuft, components.Transform, .{ .position = math.vec3(0, 1 - down / 160, 1.2), .scale = math.vec3(0.2, 0.2, 0.2) });
+        }
+        const pixels = try films[0].draw(0);
+        defer allocator.free(pixels);
+        const alone = try films[1].draw(0);
+        defer allocator.free(alone);
+        if (tick < 30 or middle > side / 2 + 60) continue;
+        for (side / 2 - 50..side / 2 + 50) |y| for (side / 2 - 36..side / 2 + 36) |x| {
+            const pixel = 4 * (y * side + x);
+            const own: f32 = @floatFromInt(alone[pixel]);
+            const now: f32 = @floatFromInt(pixels[pixel]);
+            torn.black += @intFromBool(now < 0.6 * own);
+            // What it covered up to six frames ago and covers no more.
+            const above = middle - @as(i32, @intCast(y));
+            if (above < 28 or above > 24 + 6 * step or @abs(@as(i32, @intCast(x)) - side / 2) > 16) continue;
+            torn.darker += own - now;
+            light += own;
+            torn.seen += 1;
+        };
+    }
+    torn.darker *= 100 / light;
+    return torn;
+}
+
 test "Fur temporal shows a dye at once and without spots on a coat that has rested" {
     var film = try CoatFilm.init();
     defer film.deinit();
