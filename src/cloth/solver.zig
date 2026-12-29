@@ -31,6 +31,9 @@ const MeshCollider = colliders_mod.MeshCollider;
 const SpatialHash3D = spatial_hash.SpatialHash3D;
 const Vertex = mesh_mod.Vertex;
 
+/// The most small steps a frame takes.
+pub const most_substeps: u32 = 24;
+
 /// Physical and solver settings for one cloth simulation.
 pub const SimSettings = struct {
     gravity: Vec3 = .{ 0, -9.81, 0 },
@@ -61,6 +64,10 @@ pub const SimSettings = struct {
     max_speed: f32 = 18.0,
     /// Enable edge-midpoint chordal poke-through guard against curved limbs.
     chord_guard: bool = true,
+    /// Whether the diagonal edges pull in every small step (`World.cloth_settles`). In every
+    /// second one, as zigame 1.0 had it, each pull makes good two steps at once: a jerk that a
+    /// skirt on a figure that stands never came to rest from.
+    settles: bool = true,
 
     /// These settings with every number a frame can step with: what is not
     /// finite takes its default, and each value is held to a range wider than
@@ -186,11 +193,16 @@ pub const CrossScratch = struct {
     tri_pairs: std.ArrayList(CrossTriPair) = .empty,
     inner_tri_pairs: std.ArrayList(InnerTriPair) = .empty,
     point_pairs: std.ArrayList(CrossPointPair) = .empty,
+    /// Where the points of both were before a push (`pushLayers`), as long as they have points.
+    outer_before: std.ArrayList(Vec3) = .empty,
+    inner_before: std.ArrayList(Vec3) = .empty,
 
     pub fn deinit(self: *CrossScratch, allocator: Allocator) void {
         self.tri_pairs.deinit(allocator);
         self.inner_tri_pairs.deinit(allocator);
         self.point_pairs.deinit(allocator);
+        self.outer_before.deinit(allocator);
+        self.inner_before.deinit(allocator);
     }
 
     pub fn clear(self: *CrossScratch) void {
@@ -832,7 +844,7 @@ pub const Simulation = struct {
             self.positions[idx] = math3.addScaled(self.positions[idx], vel, substep_dt);
         }
 
-        // XPBD structural stretch constraints (every substep) + diagonal shear constraints (240 Hz).
+        // XPBD structural stretch constraints (every substep) + diagonal shear constraints (`SimSettings.settles`).
         const inv_dt2 = 1.0 / @max(substep_dt * substep_dt, 1e-10);
         const stretch_alpha = @max(self.settings.stretch_compliance, 0.0) * inv_dt2;
         const shrink = std.math.clamp(if (std.math.isFinite(self.settings.shrink)) self.settings.shrink else 1.0, 0.65, 1.35);
@@ -863,8 +875,9 @@ pub const Simulation = struct {
             if (w1 > 0.0) self.positions[edge.p1] = math3.addScaled(self.positions[edge.p1], dir, -w1);
         }
 
-        if (solve_bend) {
-            const shear_alpha = @max(self.settings.shear_compliance, 0.0) * (inv_dt2 / @max(bend_stride, 1.0));
+        if (solve_bend or self.settings.settles) {
+            const shear_stride: f32 = if (self.settings.settles) 1.0 else bend_stride;
+            const shear_alpha = @max(self.settings.shear_compliance, 0.0) * (inv_dt2 / @max(shear_stride, 1.0));
             for (self.topology.stretch_edges[struct_count..]) |edge| {
                 const w0 = self.topology.inv_masses[edge.p0];
                 const w1 = self.topology.inv_masses[edge.p1];
@@ -1805,6 +1818,8 @@ pub fn gatherLayerPair(
     scratch: *CrossScratch,
 ) !void {
     scratch.clear();
+    try scratch.outer_before.resize(allocator, outer.positions.len);
+    try scratch.inner_before.resize(allocator, inner.positions.len);
     const min_sep = 0.5 * (@max(outer.settings.thickness, 0.001) + @max(inner.settings.thickness, 0.001));
     const query_r = min_sep + @min(pad, 0.022);
     const query_r_sq = query_r * query_r;
@@ -1881,6 +1896,82 @@ pub fn gatherLayerPair(
     }
 }
 
+/// How two layers push each other apart (`pushLayers`).
+pub const LayerPush = struct {
+    /// One small step, in seconds.
+    substep_dt: f32,
+    /// The last push of a frame: three passes that leave `inner` where it is.
+    is_hard_pass: bool = false,
+    /// `World.cloth_settles`: a pinned corner takes its share of a push, and a push stops
+    /// what comes nearer without giving it any speed away again.
+    settles: bool = true,
+};
+
+/// **The fastest a layer pushes a point of another**, in m/s: 12.5 cm in one of eight small steps.
+/// Layers that hold push up to 7 cm in a turn of half around in 0.2 s; a point that was thrown
+/// went 25 cm to 900 m in a single step.
+pub const max_push_speed: f32 = 60;
+
+/// How much of a push the point's velocity did not hear of in zigame 1.0: the rest of it was
+/// speed away from the other layer, for ever where two layers press on each other.
+const push_inelastic: f32 = 0.85;
+
+/// How much of a push of `gained` metres along `normal` a velocity does not hear of, for a point
+/// and a triangle whose way in this step is `nearer`: all but what stops them.
+fn unheard(push: LayerPush, nearer: Vec3, normal: Vec3, gained: f32) f32 {
+    if (!push.settles) return push_inelastic;
+    if (!(gained > 1e-9)) return 1;
+    return 1 - std.math.clamp(-math3.dot(nearer, normal) / gained, 0, 1);
+}
+
+/// **Cloth rubs on cloth, as it does on a body**: how far the way `slid` that one has come along the
+/// other in this step is taken back, for a push of `gained` metres along `normal`. Without it, as
+/// in zigame 1.0, a skirt slides round the petticoat under it and back, for ever.
+fn rubbed(push: LayerPush, friction: f32, slid: Vec3, normal: Vec3, gained: f32) Vec3 {
+    if (!push.settles or push.is_hard_pass) return math3.zero;
+    const along = math3.sub(slid, math3.scale(normal, math3.dot(slid, normal)));
+    const far = math3.len(along);
+    if (!(far > 1e-7)) return math3.zero;
+    return math3.scale(along, -@min(1, gained * friction / far));
+}
+
+/// How much two cloths rub on each other: the mean of what each says.
+fn frictionOf(outer: *const Simulation, inner: *const Simulation) f32 {
+    return std.math.clamp(0.5 * (outer.settings.friction + inner.settings.friction), 0, 1);
+}
+
+/// How far the point of a triangle at `shares` has come in this step.
+fn wayOf(sim: *const Simulation, corners: [3]u32, shares: [3]f32) Vec3 {
+    var way = math3.zero;
+    for (corners, shares) |corner, share| way = math3.addScaled(way, math3.sub(sim.positions[corner], sim.prev_positions[corner]), share);
+    return way;
+}
+
+/// **Push the layers of a gathered pair apart, and throw no point.** What a contact asks for
+/// can be any distance (a sliver of a triangle, or a pinned edge in a game that keeps to 1.0),
+/// and the constraints cannot bring a point back from metres away, so no push moves one
+/// farther than `max_push_speed`. It is measured as what the layers move, not as the point's own
+/// speed: a figure that jumps or races never meets it.
+pub fn pushLayers(outer: *Simulation, inner: *Simulation, scratch: *CrossScratch, push: LayerPush) void {
+    @memcpy(scratch.outer_before.items, outer.positions);
+    @memcpy(scratch.inner_before.items, inner.positions);
+    for (0..if (push.is_hard_pass) 3 else 1) |_| resolveLayerPair(outer, inner, scratch, push);
+    holdPushed(outer, scratch.outer_before.items, push);
+    holdPushed(inner, scratch.inner_before.items, push);
+}
+
+fn holdPushed(sim: *Simulation, before: []const Vec3, push: LayerPush) void {
+    const most = max_push_speed * push.substep_dt;
+    for (sim.positions, sim.prev_positions, before) |*pos, *prev, from| {
+        const moved = math3.sub(pos.*, from);
+        const far_sq = math3.lenSq(moved);
+        if (!(far_sq > most * most)) continue;
+        const kept = most / @sqrt(far_sq);
+        pos.* = math3.addScaled(from, moved, kept);
+        if (!push.is_hard_pass) prev.* = math3.addScaled(prev.*, moved, (if (push.settles) 1 else push_inelastic) * (kept - 1));
+    }
+}
+
 /// Resolve gathered contacts between `outer` (`layer >= inner.layer`) and `inner`.
 ///
 /// When `outer.settings.layer > inner.settings.layer`, **one-sided outward layer
@@ -1889,12 +1980,13 @@ pub fn gatherLayerPair(
 /// end-of-frame hard pass (`is_hard_pass = true`), `inner` is held immobile
 /// (`inner_mass_scale = 0.0`, `relax = 1.0`) so `outer` clears `inner` with zero
 /// interpenetration without ever pushing `inner` back into the body.
-pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const CrossScratch, is_hard_pass: bool) void {
+fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const CrossScratch, push: LayerPush) void {
+    const is_hard_pass = push.is_hard_pass;
     const min_sep = 0.5 * (@max(outer.settings.thickness, 0.001) + @max(inner.settings.thickness, 0.001));
     const ordered_layers = outer.settings.layer > inner.settings.layer;
     const inner_mass_scale: f32 = if (is_hard_pass and ordered_layers) 0.0 else if (ordered_layers) 0.08 else 1.0;
     const relax: f32 = if (is_hard_pass) 1.0 else 0.65;
-    const inelastic: f32 = 0.85;
+    const friction = frictionOf(outer, inner);
 
     // 1. Outer particles vs inner triangles.
     for (scratch.tri_pairs.items) |pair| {
@@ -1938,25 +2030,28 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
         const denom = wp + w0 * b0 * b0 + w1 * b1 * b1 + w2 * b2 * b2;
         if (!(denom > 1e-12)) continue;
         const lambda = (pen * relax) / denom;
+        const slid = math3.sub(math3.sub(p_out, outer.prev_positions[pair.outer_particle]), wayOf(inner, tri, closest.bary));
+        const inelastic = unheard(push, slid, normal, pen * relax);
+        const back = math3.scale(rubbed(push, friction, slid, normal, pen * relax), 1 / denom);
 
         if (wp > 0.0) {
             const dp = math3.scale(normal, lambda * wp);
-            outer.positions[pair.outer_particle] = math3.add(outer.positions[pair.outer_particle], dp);
+            outer.positions[pair.outer_particle] = math3.add(outer.positions[pair.outer_particle], math3.addScaled(dp, back, wp));
             if (!is_hard_pass) outer.prev_positions[pair.outer_particle] = math3.addScaled(outer.prev_positions[pair.outer_particle], dp, inelastic);
         }
         if (w0 > 0.0) {
             const d0 = math3.scale(normal, -lambda * w0 * b0);
-            inner.positions[tri[0]] = math3.add(inner.positions[tri[0]], d0);
+            inner.positions[tri[0]] = math3.add(inner.positions[tri[0]], math3.addScaled(d0, back, -w0 * b0));
             if (!is_hard_pass) inner.prev_positions[tri[0]] = math3.addScaled(inner.prev_positions[tri[0]], d0, inelastic);
         }
         if (w1 > 0.0) {
             const d1 = math3.scale(normal, -lambda * w1 * b1);
-            inner.positions[tri[1]] = math3.add(inner.positions[tri[1]], d1);
+            inner.positions[tri[1]] = math3.add(inner.positions[tri[1]], math3.addScaled(d1, back, -w1 * b1));
             if (!is_hard_pass) inner.prev_positions[tri[1]] = math3.addScaled(inner.prev_positions[tri[1]], d1, inelastic);
         }
         if (w2 > 0.0) {
             const d2 = math3.scale(normal, -lambda * w2 * b2);
-            inner.positions[tri[2]] = math3.add(inner.positions[tri[2]], d2);
+            inner.positions[tri[2]] = math3.add(inner.positions[tri[2]], math3.addScaled(d2, back, -w2 * b2));
             if (!is_hard_pass) inner.prev_positions[tri[2]] = math3.addScaled(inner.prev_positions[tri[2]], d2, inelastic);
         }
 
@@ -2005,28 +2100,38 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
         const b0 = closest.bary[0];
         const b1 = closest.bary[1];
         const b2 = closest.bary[2];
-        const denom = wp_in + w0 * b0 * b0 + w1 * b1 * b1 + w2 * b2 * b2;
+        // **A pinned corner takes its share of the push, and stays where it is.** Left out of
+        // the sum, as zigame 1.0 did, the whole push falls to the corners that move, and one with a
+        // share of a thousandth, beside a waist, is thrown a thousand times as far as the layers are deep.
+        const pinned: f32 = if (push.settles) @max(w0, @max(w1, w2)) else 0;
+        const s0 = if (w0 == 0) pinned else w0;
+        const s1 = if (w1 == 0) pinned else w1;
+        const s2 = if (w2 == 0) pinned else w2;
+        const denom = wp_in + s0 * b0 * b0 + s1 * b1 * b1 + s2 * b2 * b2;
         if (!(denom > 1e-12)) continue;
         const lambda = (pen * relax) / denom;
+        const slid = math3.sub(wayOf(outer, tri, closest.bary), math3.sub(p_in, inner.prev_positions[pair.inner_particle]));
+        const inelastic = unheard(push, slid, push_dir, pen * relax);
+        const back = math3.scale(rubbed(push, friction, slid, push_dir, pen * relax), 1 / denom);
 
         if (w0 > 0.0) {
             const d0 = math3.scale(push_dir, lambda * w0 * b0);
-            outer.positions[tri[0]] = math3.add(outer.positions[tri[0]], d0);
+            outer.positions[tri[0]] = math3.add(outer.positions[tri[0]], math3.addScaled(d0, back, w0 * b0));
             if (!is_hard_pass) outer.prev_positions[tri[0]] = math3.addScaled(outer.prev_positions[tri[0]], d0, inelastic);
         }
         if (w1 > 0.0) {
             const d1 = math3.scale(push_dir, lambda * w1 * b1);
-            outer.positions[tri[1]] = math3.add(outer.positions[tri[1]], d1);
+            outer.positions[tri[1]] = math3.add(outer.positions[tri[1]], math3.addScaled(d1, back, w1 * b1));
             if (!is_hard_pass) outer.prev_positions[tri[1]] = math3.addScaled(outer.prev_positions[tri[1]], d1, inelastic);
         }
         if (w2 > 0.0) {
             const d2 = math3.scale(push_dir, lambda * w2 * b2);
-            outer.positions[tri[2]] = math3.add(outer.positions[tri[2]], d2);
+            outer.positions[tri[2]] = math3.add(outer.positions[tri[2]], math3.addScaled(d2, back, w2 * b2));
             if (!is_hard_pass) outer.prev_positions[tri[2]] = math3.addScaled(outer.prev_positions[tri[2]], d2, inelastic);
         }
         if (wp_in > 0.0) {
             const din = math3.scale(push_dir, -lambda * wp_in);
-            inner.positions[pair.inner_particle] = math3.add(inner.positions[pair.inner_particle], din);
+            inner.positions[pair.inner_particle] = math3.add(inner.positions[pair.inner_particle], math3.addScaled(din, back, -wp_in));
             if (!is_hard_pass) inner.prev_positions[pair.inner_particle] = math3.addScaled(inner.prev_positions[pair.inner_particle], din, inelastic);
         }
 
@@ -2036,6 +2141,7 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
 
     // 3. Outer particles vs inner particles (if any gathered).
     const sep_sq = min_sep * min_sep;
+    const inelastic = push_inelastic;
     for (scratch.point_pairs.items) |pair| {
         const w_out = outer.topology.inv_masses[pair.outer_particle];
         const w_in = inner.topology.inv_masses[pair.inner_particle] * inner_mass_scale;
@@ -2120,7 +2226,7 @@ fn skinPoint(
 }
 
 fn clampedSubsteps(substeps: u32) u32 {
-    return std.math.clamp(if (substeps == 0) 8 else substeps, 1, 24);
+    return std.math.clamp(if (substeps == 0) 8 else substeps, 1, most_substeps);
 }
 
 fn canonicalFloatBits(value: f32) u32 {

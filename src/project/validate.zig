@@ -51,6 +51,7 @@ const nav_check = @import("nav_check.zig");
 const ragdoll_check = @import("ragdoll_check.zig");
 const pose_check = @import("pose_check.zig");
 const shape_check = @import("shape_check.zig");
+const cloth_check = @import("cloth_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
@@ -957,6 +958,8 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try pose_check.check(allocator, collector, project, &world, rel);
     // Shapes worn by hand: that the model has them (docs/RENDERING.md -> "Morph targets").
     try shape_check.check(allocator, collector, project, &world, rel);
+    // Clothes over each other: a mesh too fine for their thickness (docs/CLOTH.md -> "Layers").
+    try cloth_check.check(allocator, collector, project, &world, rel);
     // The procedural worlds: graph files, edit logs, a relief taller than its
     // planet (docs/PROCGEN.md).
     try procgen_check.check(allocator, collector, project, &world, rel);

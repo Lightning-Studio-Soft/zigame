@@ -804,6 +804,7 @@ test {
     _ = @import("procgen/window_ground.zig");
     _ = @import("project/pose_check.zig");
     _ = @import("project/shape_check.zig");
+    _ = @import("project/cloth_check.zig");
     _ = @import("project/procgen_check.zig");
     _ = @import("project/ragdoll_check.zig");
     _ = @import("project/screen_files.zig");

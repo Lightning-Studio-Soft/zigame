@@ -289,9 +289,10 @@ pub fn noteFilesOrigin(session: *Session) void {
 /// Whether this project's sky keeps its height over the land when the origin moves, its feet are
 /// planted on any leg, its models wear all their shapes, a script's overlap finds everybody, its
 /// shadows meet what throws them, its windows let light in, its thin boxes are solid, its own
-/// shaders are drawn on every surface, and its scatter rules grow models: told to the world, which
-/// is all that a renderer, a script or the physics sees. As a run begins, whenever another world
-/// takes the session's place, and when the project's behaviour changes while nothing runs.
+/// shaders are drawn on every surface, its scatter rules grow models, and its clothes come to rest:
+/// told to the world, which is all that a renderer, a script, the physics or the cloth sees. As a
+/// run begins, whenever another world takes the session's place, and when the project's behaviour
+/// changes while nothing runs.
 pub fn tellSky(session: *Session) void {
     const does = behaviour.of(session.project.manifest());
     session.world.sky_follows_origin = does.sky_follows_origin;
@@ -303,6 +304,7 @@ pub fn tellSky(session: *Session) void {
     session.world.thin_boxes_are_solid = does.thin_boxes_are_solid;
     session.world.shaders_on_every_surface = does.shaders_on_every_surface;
     session.world.rules_grow_models = does.rules_grow_models;
+    session.world.cloth_settles = does.cloth_settles;
 }
 
 /// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating

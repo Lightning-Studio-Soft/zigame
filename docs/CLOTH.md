@@ -48,6 +48,21 @@ Add `ClothCollider` to limb, torso, or prop entities (or attach directly to a sk
 | Spandex / tights | `0.22` | `1.5e-5` | `5e-5` | `5e-4` | `0.97` | `0.55` |
 | Heavy denim / leather | `0.42` | `1e-6` | `1e-5` | `2e-5` | `1.00` | `0.60` |
 
+## What makes it settle
+
+What a cloth does so that it hangs still on a figure that stands, and as before after a turn. A game that keeps to 1.0 has it once `cloth_settles` is on (docs/PROJECT_FORMAT.md → "Behaviour").
+
+- **Every edge pulls in every small step**, the diagonal ones too, in an order that runs neither round the waist nor down the skirt. Diagonals that pulled in every second step only, and row by row, kept a standing skirt moving at 0.7 m/s.
+- **Layers rub on each other** with the mean of their `friction`, as each does on a body. Without it a skirt that a turn had set going slid round the petticoat under it and back, at a quarter of a metre a second, for ever.
+- **A push between layers stops what comes nearer and gives no speed back**, and a pinned corner takes its share of it. A share of that speed kept two layers swinging for ever, and beside a waist the whole push fell to the corner that moves, which threw it metres away.
+
+## Layers
+
+Two cloths over each other are kept apart by the mean of their `thickness`, and the one with the higher `layer` ends outside.
+
+- **The mesh is coarse beside the thickness.** On a figure that walks and turns once around in 0.8 s, two skirts hold while the mean of their `thickness` is under twice the mean edge of the mesh, less 5 cm: 24 mm with 1,000 points each, 11 mm with 1,500, and with 2,000 points each no thickness does. `zigame check` names a cloth whose mesh is finer than that, with the thickness, and the `cols` and `rows`, that would do. In a game that keeps to 1.0 it is a fifth of the mean edge.
+- **No push moves a point faster than 60 m/s** (12.5 cm in one of 8 `substeps`), in every game, so nothing is thrown off a figure. It is the push that is measured, not the point: a figure that races or jumps never meets it.
+
 ## Limits
 
 What the cloth does with numbers it cannot simulate (a stranger's glTF or scene, a script):

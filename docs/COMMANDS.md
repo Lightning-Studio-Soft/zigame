@@ -143,7 +143,8 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
 zig-out/bin/zigame check <dir> [--no-pictures]   # path:line: severity: message; exit 1 on errors. Warns of a texture too large for where it
                                                # is used, worn without its smaller sizes or in the wrong color space (docs/ASSETS.md ->
                                                # "Pictures that cost more than they show"), of a glow too small to throw all its light where
-                                               # light bounces, as of a strip or a bulb (docs/RENDERING.md -> "What glows"), and of a game past
+                                               # light bounces, as of a strip or a bulb (docs/RENDERING.md -> "What glows"), of layered clothes whose
+                                               # mesh is too fine for their thickness (docs/CLOTH.md -> "Layers"), and of a game past
                                                # its download budget (perf.download_budget_mb). `info` lines at the end say what the game lacks for the
                                                # people who play it (docs/CONTROLS.md -> "What a game lacks")
                                                # It plays the project's tests/*.lua too, and looks at their pictures once a test asks about

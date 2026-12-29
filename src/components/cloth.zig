@@ -120,6 +120,22 @@ pub const Cloth = struct {
         setString(&self.material, &self.material_len, name);
     }
 
+    /// What its garment is built from (`garment.buildPreset`, `garment.fromGltfPrimitive`).
+    pub fn garmentSpec(self: *const Cloth) garment.PresetSpec {
+        return .{
+            .preset = self.preset,
+            .cols = self.cols,
+            .rows = self.rows,
+            .width = self.width,
+            .height = self.height,
+            .top_radius = self.top_radius,
+            .bottom_radius = self.bottom_radius,
+            .pin_mode = self.pin_mode,
+            .density = self.density,
+            .max_tether = self.max_tether,
+        };
+    }
+
     fn setString(buffer: []u8, length: *u8, text: []const u8) void {
         const copy_len = @min(text.len, buffer.len - 1);
         @memcpy(buffer[0..copy_len], text[0..copy_len]);

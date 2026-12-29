@@ -31,5 +31,6 @@ pub const ClothStat = system.ClothStat;
 test {
     @import("std").testing.refAllDecls(@This());
     _ = @import("cloth_tests.zig");
+    _ = @import("layer_tests.zig");
     _ = @import("review_cloth_tests.zig");
 }
