@@ -238,13 +238,14 @@ const Entry = struct {
         try batch.add(allocator, self.rows.first.? + @as(u32, @intCast(index)), depth, if (pass == .picture) null else box);
     }
 
-    fn choose(self: *Entry, renderer: *Renderer, part: *const models.Part, stamp: u64, place: *const Place, streamed: bool) !void {
+    fn choose(self: *Entry, renderer: *Renderer, part: *const models.Part, stamp: u64, place: *const Place, streamed: bool, holes: bool) !void {
         const view = renderer.detail.view.?;
         // Where the eye only turns, every near copy casts, also those whose shadow falls
-        // outside the picture: one set for all directions, so the shadow maps stand.
+        // outside the picture: one set for all directions, so the kept maps stand. What has
+        // holes is in no kept map: it is drawn in every frame, and more of it would only cost.
         const stands = if (self.place) |*before| before.same(place) else false;
         if (!stands) self.place = place.*;
-        const all_cast = stands and renderer.cull_reach.lights.len != 0;
+        const all_cast = stands and !holes and renderer.shadow_maps.choosing and renderer.cull_reach.lights.len != 0;
         const textures = &renderer.texture_view;
         self.seen = .{};
         const casts = part.set.casts and !part.material.params.unlit;
@@ -363,32 +364,42 @@ const Job = struct {
     }
 };
 
-/// Where the eye is, how fine it sees and how the sun shines: what the levels
-/// and the shadows of copies go by, whichever way it looks.
+/// Where the eye is, how fine it sees, how the sun shines and where the lamps are:
+/// what the levels and the shadows of copies go by, whichever way it looks.
 const Place = struct {
     camera: [3]f32,
     pixel: f32,
     flat: bool,
-    sun: ?[3]f32,
+    sun: ?[3]f32 = null,
+    /// What the lamps' maps hold, in any order. The maps of one that moves are drawn in every frame anyway.
+    lamps: u64 = 0,
 
     fn of(renderer: *const Renderer, camera: math.Vec) Place {
         const view = renderer.detail.view.?;
-        return .{
-            .camera = .{ camera[0], camera[1], camera[2] },
-            .pixel = view.pixel,
-            .flat = view.flat,
-            .sun = for (renderer.cull_reach.lights) |*light| {
-                if (light.sun) |sun| break sun;
-            } else null,
-        };
+        var place = Place{ .camera = .{ camera[0], camera[1], camera[2] }, .pixel = view.pixel, .flat = view.flat };
+        for (renderer.cull_reach.lights) |*light| {
+            if (light.sun) |sun| place.sun = sun else if (!light.above) {
+                var h = std.hash.Wyhash.init(0x1a3b);
+                hashMaps(&h, light);
+                place.lamps +%= h.final();
+            }
+        }
+        return place;
     }
 
     /// The size of a pixel is worked out of the whole view: its last digits turn with the eye.
     fn same(self: *const Place, other: *const Place) bool {
-        return std.meta.eql(self.camera, other.camera) and self.flat == other.flat and std.meta.eql(self.sun, other.sun) and
+        return std.meta.eql(self.camera, other.camera) and self.flat == other.flat and std.meta.eql(self.sun, other.sun) and self.lamps == other.lamps and
             @abs(self.pixel - other.pixel) <= self.pixel * 1e-4;
     }
 };
+
+fn hashMaps(h: *std.hash.Wyhash, light: *const culling.ShadowLight) void {
+    switch (light.holds) {
+        .boxes => |boxes| h.update(std.mem.sliceAsBytes(boxes)),
+        .ball => |ball| h.update(std.mem.asBytes(&ball)),
+    }
+}
 
 /// Only inputs to selection count. A different sun might see a different
 /// offscreen caster. Never hash the unused planes or a pointer to a cascade.
@@ -401,10 +412,7 @@ fn viewStamp(renderer: *const Renderer, camera: math.Vec) u64 {
     if (renderer.cull_view) |*frustum| h.update(std.mem.asBytes(&frustum.planes));
     for (renderer.cull_reach.lights) |*light| {
         h.update(std.mem.sliceAsBytes(light.seen.planes[0..light.seen.count]));
-        switch (light.holds) {
-            .boxes => |boxes| h.update(std.mem.sliceAsBytes(boxes)),
-            .ball => |ball| h.update(std.mem.asBytes(&ball)),
-        }
+        hashMaps(&h, light);
     }
     return h.final();
 }
@@ -549,7 +557,7 @@ pub const Cache = struct {
         }
         entry.rows.drawn = pool.frame;
         if (renderer.occlusion_active or entry.last != stamp) {
-            try entry.choose(renderer, part, stamp, &self.place, streamed);
+            try entry.choose(renderer, part, stamp, &self.place, streamed, made.draw.holes);
             self.selected += 1;
         } else self.reused += 1;
         // In every frame, as a mesh of its own does.
@@ -665,6 +673,10 @@ test "ModelScatter: an eye that turns stands where it was, and one that walks or
     other.sun.?[0] = 0.001;
     try std.testing.expect(!here.same(&other));
     other.sun = null;
+    try std.testing.expect(!here.same(&other));
+    // So does a lamp somewhere else.
+    other = here;
+    other.lamps = 7;
     try std.testing.expect(!here.same(&other));
 }
 

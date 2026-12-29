@@ -209,6 +209,8 @@ pub const ShadowLight = struct {
     },
     /// The way the sun shines, for the sun: the same to the last bit whichever way the camera looks.
     sun: ?[3]f32 = null,
+    /// The rain's map, looked into from above: here only in a frame that draws it.
+    above: bool = false,
 
     /// Whether the shadow of a caster inside `box` can be seen this frame.
     fn reaches(self: *const ShadowLight, box: Box) bool {

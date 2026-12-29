@@ -113,6 +113,11 @@ const Live = struct {
     }
 };
 
+/// The way of an eye that has turned by `angle`, looking a little down.
+fn turnedBy(angle: f32) [4]f32 {
+    return .{ @sin(angle), -0.3, -@cos(angle), 0 };
+}
+
 const views = [_]struct { eye: [3]f32, forward: [3]f32 }{
     .{ .eye = .{ 0, 1.6, 0 }, .forward = .{ 0, -0.2, -0.98 } },
     // Right before one, along the rows, and from far above.
@@ -232,34 +237,42 @@ test "ModelScatter: a decal on the copies leaves them on the fast path, and lies
 }
 
 test "ModelScatter: the shadows of the copies stand while the camera turns, and are the right ones" {
+    try expectStandingShadows(.directional);
+}
+
+test "ModelScatter: a lamp that stands keeps the shadows of the copies while the camera turns" {
+    try expectStandingShadows(.point);
+}
+
+fn expectStandingShadows(light: components.LightKind) !void {
     var yard = try Yard.init();
     defer yard.deinit();
     yard.renderer.setAssetUse(.measured);
     const crates = try stack(&yard, 70);
+    if (light != .directional) {
+        yard.world.destroyEntity(yard.named("Sun"));
+        const lamp = try yard.world.createNamedEntity("Lamp");
+        try yard.world.setComponent(lamp, Transform, Transform.ident.translate(.{ 1.1, 3, 0.4, 0 }));
+        try yard.world.setComponent(lamp, components.LightComponent, .{ .kind = light, .intensity = 30, .range = 9 });
+    }
     // The eye stands in the middle of them: with every turn others are seen, and others throw into the picture.
     yard.world.getComponentMut(crates, Transform).?.position = math.vec3(0, 0, 14);
     var live = try Live.init(&yard);
     defer live.target.deinit();
     const models = &yard.renderer.height_scatter.models;
-    const way = struct {
-        fn way(turn: usize) [4]f32 {
-            const angle = @as(f32, @floatFromInt(turn)) * 0.3;
-            return .{ @sin(angle), -0.3, -@cos(angle), 0 };
-        }
-    }.way;
-    yard.stand(.{ 0, 1.6, 0 }, way(0)[0..3].*);
+    yard.stand(.{ 0, 1.6, 0 }, turnedBy(0)[0..3].*);
     allocator.free(try live.picture());
     try live.expectFast();
     // The first turn tells the shadow maps of the casters of every direction. A map draws what comes in at its
     // edge with any turn, so what is counted is what they are told, not what they draw.
-    yard.camera.forward = way(1);
+    yard.camera.forward = turnedBy(0.3);
     for (0..2) |_| try yard.frame(&live.target);
     const told = &yard.renderer.kept.table.throwers.changes;
     const heard = told.count;
     try expect(heard > 0);
     const chosen = models.selected;
     for (2..21) |turn| {
-        yard.camera.forward = way(turn);
+        yard.camera.forward = turnedBy(@as(f32, @floatFromInt(turn)) * 0.3);
         for (0..2) |_| try yard.frame(&live.target);
         errdefer std.debug.print("turn {d}: the shadow maps were told of {d} changes\n", .{ turn, told.count - heard });
         try expectEqual(heard, told.count);
@@ -281,6 +294,47 @@ test "ModelScatter: the shadows of the copies stand while the camera turns, and 
     yard.camera.pos[0] += 200;
     for (0..2) |_| try yard.frame(&live.target);
     try expect(told.count > before);
+}
+
+test "ModelScatter: where no shadow map is kept, no more copies cast while the camera turns" {
+    // A map draws copies with holes and those of a lamp that moves in every frame: more of them would only cost.
+    const Case = enum { kept, holes, lamp_turns, sun_and_lamp_turns, maps_drawn_anew };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("the case is {t}\n", .{case});
+        var yard = try Yard.init();
+        defer yard.deinit();
+        yard.renderer.setAssetUse(.measured);
+        const crates = try stack(&yard, 280);
+        yard.world.getComponentMut(crates, Transform).?.position = math.vec3(0, 0, 54);
+        if (case == .holes) yard.world.getComponentMut(crates, components.MaterialComponent).?.alpha_mode = .cutout;
+        if (case == .maps_drawn_anew) yard.renderer.keep_shadow_maps = false;
+        const lamp = if (case == .lamp_turns or case == .sun_and_lamp_turns) try yard.world.createNamedEntity("Lamp") else null;
+        if (lamp) |entity| {
+            if (case == .lamp_turns) yard.world.destroyEntity(yard.named("Sun"));
+            try yard.world.setComponent(entity, Transform, .ident);
+            try yard.world.setComponent(entity, components.LightComponent, .{ .kind = .spot, .intensity = 20, .range = 15 });
+        }
+        var live = try Live.init(&yard);
+        defer live.target.deinit();
+        yard.stand(.{ 0, 1.6, 0 }, turnedBy(0)[0..3].*);
+        allocator.free(try live.picture());
+        try live.expectFast();
+        // An eye that also moves, by less than can be seen, has only those cast that throw into the picture.
+        var cast: [2]u64 = @splat(0);
+        for (&cast, [_]f32{ 0, 1e-4 }) |*count, step| for (0..14) |turn| {
+            const angle = 0.45 * @as(f32, @floatFromInt(turn));
+            yard.camera.forward = turnedBy(angle);
+            yard.camera.pos[0] += step;
+            if (lamp) |entity| yard.world.getComponentMut(entity, Transform).?.* = Transform.ident.withRotation(math.vec3_up, -angle).translate(.{ 0, 1.6, 0, 0 });
+            try yard.frame(&live.target);
+            for (yard.renderer.height_scatter.models.jobs.items) |*job| {
+                if (job.draw.cast_shadows) count.* += job.draw.instance_count;
+            }
+        };
+        errdefer std.debug.print("{d} copies cast in the turns, {d} where the eye moves too\n", .{ cast[0], cast[1] });
+        try expect(cast[1] > 0);
+        if (case == .kept) try expect(cast[0] * 4 > cast[1] * 5) else try expect(cast[0] * 50 <= cast[1] * 51);
+    }
 }
 
 test "ModelScatter: copies that are drawn one by one are told, with the reason" {

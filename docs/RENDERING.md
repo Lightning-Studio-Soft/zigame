@@ -1600,8 +1600,9 @@ Opaque scatter casters share the kept shadow maps. A change of rows or
 level invalidates the old and new bounds. While the eye moves, the casters are
 the copies whose shadow can fall into the picture. While it stands still, they
 are all copies within the 80 m, so looking round draws no shadow again: only
-the first turned frame does, once. Cutouts and fading copies go
-through the moving layer. See docs/PHYSICS.md for `solid`.
+the first turned frame does, once. Where a map is drawn in every frame anyway,
+for cutouts and while a lamp with a shadow map moves, they stay those of the
+picture. Cutouts and fading copies go through the moving layer. See docs/PHYSICS.md for `solid`.
 
 Copies are lit by bounced light like everything else. They throw none themselves
 and hide none from others, for no ray meets them ("The scene rays are traced through").
