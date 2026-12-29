@@ -2,11 +2,11 @@
 //! materials"), checked without a GPU: what `zigame check` can say about
 //! `assets/shaders/<name>.wgsl` before any compiler sees it.
 //!
-//! A custom material is ONE function the engine calls from its own fragment
-//! entry point:
+//! A custom material defines surface and may opt into screen-space reflections:
 //!
 //! ```wgsl
 //! fn surface(in: Surface) -> vec4<f32> { ... }
+//! fn mirror(in: Surface) -> Mirror { ... } // optional
 //! ```
 //!
 //! The engine's part of the module — the scene bindings, the lights, the
@@ -37,6 +37,23 @@ pub const max_bytes: usize = 256 * 1024;
 /// The function a custom material must define.
 pub const entry_point = "surface";
 
+/// Only this signature opts in. A shader may already have its own mirror
+/// helper or declare its own Mirror type, even after the function.
+pub fn hasMirror(file: []const u8) bool {
+    if (std.mem.indexOf(u8, file, "mirror") == null) return false;
+    var declared: wgsl.Declarations = .{ .tokens = .{ .text = wgsl.withoutByteOrderMark(file) } };
+    var found = false;
+    while (declared.next()) |each| {
+        if (std.mem.eql(u8, each.name, "Mirror")) return false;
+        if (each.kind != .function or !std.mem.eql(u8, each.name, "mirror")) continue;
+        var tokens: wgsl.Tokens = .{ .text = each.detail };
+        if (!tokens.next().is("(") or tokens.next().kind != .word or !tokens.next().is(":") or !tokens.next().is("Surface")) return false;
+        if (tokens.peek().is(",")) _ = tokens.next();
+        found = tokens.next().is(")") and tokens.next().is("-") and tokens.next().is(">") and tokens.next().is("Mirror") and tokens.next().kind == .end;
+    }
+    return found;
+}
+
 /// What a breach is, in the words `zigame check` prints.
 pub const Finding = struct {
     /// 1-based line, 0 when the whole file is the problem.
@@ -54,18 +71,20 @@ pub const Finding = struct {
 /// Attributes the file may not use: the engine owns the bindings and the entry points.
 const forbidden_attributes = [_]struct { text: []const u8, message: []const u8 }{
     .{ .text = "@group(", .message = "a custom material may not declare bindings (@group): the scene, the lights and the material maps are bound by the engine" },
-    .{ .text = "@vertex", .message = "a custom material has no entry points of its own (@vertex): write fn surface(in: Surface) -> vec4<f32>" },
-    .{ .text = "@fragment", .message = "a custom material has no entry points of its own (@fragment): write fn surface(in: Surface) -> vec4<f32>" },
-    .{ .text = "@compute", .message = "a custom material has no entry points of its own (@compute): write fn surface(in: Surface) -> vec4<f32>" },
+    .{ .text = "@vertex", .message = "a custom material has no entry points of its own (@vertex)" ++ signatures },
+    .{ .text = "@fragment", .message = "a custom material has no entry points of its own (@fragment)" ++ signatures },
+    .{ .text = "@compute", .message = "a custom material has no entry points of its own (@compute)" ++ signatures },
 };
+
+const signatures = ". Write fn surface(in: Surface) -> vec4<f32> and optionally fn mirror(in: Surface) -> Mirror";
 
 /// The first breach of the contract in `file`, or null when it keeps it.
 pub fn check(file: []const u8) ?Finding {
     const source = wgsl.withoutByteOrderMark(file);
     if (source.len > max_bytes) return .{ .line = 0, .message = "the shader is larger than 256 KiB" };
-    if (source.len == 0) return .{ .line = 0, .message = "the shader is empty: write fn surface(in: Surface) -> vec4<f32>" };
-    const taken = firstTaken(source);
+    if (source.len == 0) return .{ .line = 0, .message = "the shader is empty" ++ signatures };
     var found_surface = false;
+    const taken = firstTaken(source, &found_surface);
     var depth: i64 = 0;
     var line_number: usize = 0;
     var lines = std.mem.splitScalar(u8, source, '\n');
@@ -76,7 +95,6 @@ pub fn check(file: []const u8) ?Finding {
             if (std.mem.indexOf(u8, line, forbidden.text) != null) return .{ .line = line_number, .message = forbidden.message };
         }
         if (taken) |finding| if (finding.line == line_number) return finding;
-        if (declaresSurface(line)) found_surface = true;
         for (line) |byte| {
             if (byte == '{') depth += 1;
             if (byte == '}') depth -= 1;
@@ -89,9 +107,10 @@ pub fn check(file: []const u8) ?Finding {
 }
 
 /// The first name `source` declares that is the engine's.
-fn firstTaken(source: []const u8) ?Finding {
+fn firstTaken(source: []const u8, found_surface: *bool) ?Finding {
     var declared: wgsl.Declarations = .{ .tokens = .{ .text = source } };
     while (declared.next()) |each| {
+        if (each.kind == .function and std.mem.eql(u8, each.name, entry_point)) found_surface.* = true;
         if (!isEngines(each.name)) continue;
         return .{ .line = wgsl.lineAt(source, each.at), .word = each.name, .message = "is a name of the engine's (it is defined ahead of the file): choose another" };
     }
@@ -107,15 +126,6 @@ pub fn isEngines(name: []const u8) bool {
         if (std.mem.eql(u8, line["shader ".len..end], name)) return true;
     }
     return false;
-}
-
-/// Whether `line` declares `fn surface(`, allowing any spacing.
-fn declaresSurface(line: []const u8) bool {
-    const at = std.mem.indexOf(u8, line, "fn ") orelse return false;
-    const rest = std.mem.trimStart(u8, line[at + 3 ..], " \t");
-    if (!std.mem.startsWith(u8, rest, entry_point)) return false;
-    const after = std.mem.trimStart(u8, rest[entry_point.len..], " \t");
-    return after.len > 0 and after[0] == '(';
 }
 
 /// `line` up to a `//` comment.

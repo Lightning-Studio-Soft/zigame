@@ -57,6 +57,7 @@ const cluster_mod = @import("cluster.zig");
 const constants = @import("constants.zig");
 const culling = @import("culling.zig");
 const custom_module = @import("custom_module.zig");
+const reflection_pass = @import("post_reflection_surface.zig");
 const shadow_cull = @import("shadow_cull.zig");
 const shadow_atlas = @import("shadow_atlas.zig");
 const shadow_keep = @import("shadow_keep.zig");
@@ -312,15 +313,25 @@ pub const CustomShape = struct {
     soft_sun: bool = false,
 };
 
+/// One compiled module shared by the main and optional reflection stages.
+pub const CustomModule = struct {
+    module: wgpu.WGPUShaderModule,
+    mirrors: bool,
+};
+
 /// The pipelines a custom material compiled to (docs/RENDERING.md → "Custom
 /// materials"): the LDR and HDR twins for one shader file, unskinned or
-/// skinned. Built by `buildCustomPipelines`, owned by the caller.
+/// skinned, and its optional reflection pipeline. Built by
+/// `buildCustomPipelines`, owned by the caller.
 pub const CustomPipelines = struct {
     /// `[hdr]`. Null on a card whose driver compiles slowly
     /// (`ForwardPipeline.sparing`) while no picture of that kind was drawn.
     kinds: [2]wgpu.WGPURenderPipeline,
+    /// Null for a shader without `mirror`, and on such a card while no camera
+    /// mirrored the screen.
+    mirror: wgpu.WGPURenderPipeline = null,
     shape: CustomShape,
-    /// What the kind that is not there is made from.
+    /// What those that are not there are made from.
     rest: ?Rest = null,
     /// `kinds` draw a hard sun alone (`sun_asks.Suns`), and these a soft one.
     soft: ?SoftSun = null,
@@ -341,6 +352,8 @@ pub const CustomPipelines = struct {
 
     const Rest = struct {
         module: wgpu.WGPUShaderModule,
+        /// The module has a mirror's stage too.
+        mirrors: bool,
         allocator: std.mem.Allocator,
         instance: ?wgpu.WGPUInstance,
     };
@@ -350,8 +363,20 @@ pub const CustomPipelines = struct {
         for (self.kinds) |kind| pipeline_share.forgetShaderOf(kind);
     }
 
+    /// Nothing is left to make.
+    pub fn isWhole(self: *const CustomPipelines, mirrors: bool) bool {
+        return self.kinds[0] != null and self.kinds[1] != null and (!mirrors or self.mirror != null);
+    }
+
+    /// It mirrors the screen, or will once its draw is made ready: a frame says
+    /// what it reflects before that.
+    pub fn mayMirror(self: *const CustomPipelines) bool {
+        return self.mirror != null or (self.rest != null and self.rest.?.mirrors);
+    }
+
     pub fn deinit(self: *CustomPipelines) void {
         for (self.kinds) |kind| if (kind != null) pipeline_share.releaseRenderPipeline(kind);
+        if (self.mirror) |mirror| pipeline_share.releaseRenderPipeline(mirror);
         if (self.rest) |rest| pipeline_share.releaseShaderModule(rest.module);
         if (self.soft) |*soft| {
             for (&soft.kinds) |*slot| soft.builder.drop(slot);
@@ -717,6 +742,9 @@ pub const ForwardPipeline = struct {
     /// The picture that is drawn now goes through post-processing
     /// (`WorldRenderer.render` says): the kind of a custom material it needs.
     picture_hdr: bool = false,
+    /// And its camera mirrors the screen (`PostProcess.ssr`): on a slow card the
+    /// mirror of a custom material is made for such a picture alone.
+    picture_mirrors: bool = false,
     shadow_pipeline: wgpu.WGPURenderPipeline,
     /// The alpha-tested shadow variant: a fragment stage that samples the base
     /// colour and discards below the instance's cutoff. Only cutout draws use
@@ -2105,12 +2133,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, draw.material_bind_group orelse self.default_material_bind_group, 0, null);
         wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
         wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(InstanceData), @as(u64, draw.instance_count) * @sizeOf(InstanceData));
-        if (custom != null and !skinned) {
-            // The unskinned custom pipeline's third slot: the mesh's vertex
-            // colours, or (flags.w = 0 says "none") the vertex buffer itself,
-            // which is at least `vertex_count * 4` bytes and never read.
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.color_buffer orelse draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * 4);
-        }
+        if (custom != null and !skinned) bindCustomColors(pass, &draw);
         if (skinned) {
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.skin_vertex_buffer.?, 0, @as(u64, draw.vertex_count) * @sizeOf(gltf.SkinVertex));
             var dynamic_offset: u32 = draw.joint_offset;
@@ -2332,16 +2355,14 @@ pub const ForwardPipeline = struct {
             answer.release();
             return err;
         };
-        var pipelines = CustomPipelines{ .kinds = @splat(null), .shape = self.shapeOf(source, skinned, double_sided), .soft = soft };
-        for (&pipelines.kinds, [_]bool{ false, true }) |*kind, hdr| {
-            // What takes seconds is made for the picture that is drawn now.
-            if (self.sparing and hdr != self.picture_hdr) continue;
-            kind.* = self.createCustomKind(shader, pipelines.shape, hdr);
-        }
+        // What takes seconds is made for the picture that is drawn now.
+        const kinds = [2]bool{ !self.sparing or !self.picture_hdr, !self.sparing or self.picture_hdr };
+        var pipelines = self.createCustomKinds(shader, self.shapeOf(source, skinned, double_sided), kinds, !self.sparing or self.picture_mirrors);
+        pipelines.soft = soft;
         answer.pop(self.device, instance);
         if (self.sparing) {
-            pipelines.rest = .{ .module = shader, .allocator = allocator, .instance = instance };
-        } else pipeline_share.releaseShaderModule(shader);
+            pipelines.rest = .{ .module = shader.module, .mirrors = shader.mirrors, .allocator = allocator, .instance = instance };
+        } else pipeline_share.releaseShaderModule(shader.module);
         return .{ .pipelines = pipelines, .answer = answer };
     }
 
@@ -2376,23 +2397,36 @@ pub const ForwardPipeline = struct {
 
     /// The engine's module with `source` in it, for a mesh of that kind. What the
     /// compiler says of it is in the scope that is open.
-    pub fn createCustomModule(self: *ForwardPipeline, allocator: std.mem.Allocator, source: []const u8, skinned: bool) error{OutOfMemory}!wgpu.WGPUShaderModule {
+    pub fn createCustomModule(self: *ForwardPipeline, allocator: std.mem.Allocator, source: []const u8, skinned: bool) error{OutOfMemory}!CustomModule {
         if (std.mem.indexOf(u8, source, "sun_shadow_map") != null) self.sun_map_read = true;
-        const module_source = try custom_module.compose(allocator, source, skinned, self.customSuns(source));
+        const engine = custom_module.Engine.material(source, skinned, self.customSuns(source));
+        const module_source = try custom_module.composeWith(allocator, engine, source);
         defer allocator.free(module_source);
-        return createShaderModule(self.device, "custom_material", module_source);
+        return .{ .module = createShaderModule(self.device, "custom_material", module_source), .mirrors = engine.mirrors };
     }
 
-    /// The pipeline of such a module for one kind of picture, on whatever thread.
-    pub fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, shape: CustomShape, hdr: bool) wgpu.WGPURenderPipeline {
-        return self.base().createCustom(shader, shape, hdr, self.weathered, shape.soft_sun);
+    /// The pipelines of such a module, on whatever thread. Warm-up and first use
+    /// both build the extra stage under the custom shader's error scope. Its
+    /// targets are the same for every camera.
+    pub fn createCustomKinds(self: *const ForwardPipeline, shader: CustomModule, shape: CustomShape, kinds: [2]bool, mirrors: bool) CustomPipelines {
+        var made = CustomPipelines{ .kinds = @splat(null), .shape = shape };
+        for (&made.kinds, kinds, [_]CustomKind{ .ldr, .hdr }) |*kind, wanted, which| {
+            if (wanted) kind.* = self.createCustomKind(shader.module, shape, which);
+        }
+        if (shader.mirrors and mirrors) made.mirror = self.createCustomKind(shader.module, shape, .mirror);
+        return made;
     }
 
-    /// Have the kind of a custom material there that this picture asks for. The
-    /// compiler has taken its module and the other kind of it; should it refuse
-    /// this one all the same, the draw is a plain surface from then on.
+    fn createCustomKind(self: *const ForwardPipeline, shader: wgpu.WGPUShaderModule, shape: CustomShape, kind: CustomKind) wgpu.WGPURenderPipeline {
+        return self.base().createCustom(shader, shape, kind, self.weathered, shape.soft_sun);
+    }
+
+    /// Have the kind of a custom material there that this picture asks for, and
+    /// its mirror. The compiler has taken its module and another kind of it;
+    /// should it refuse one all the same, the draw is a plain surface from then
+    /// on, or mirrors nothing.
     pub fn ensureCustom(self: *ForwardPipeline, custom: *CustomPipelines, hdr: bool) void {
-        self.ensureCustomKind(custom, hdr);
+        self.ensureRest(custom, hdr);
         if (!self.soft_sun) return;
         const soft = if (custom.soft) |*soft| soft else return;
         const own = &soft.kinds[@intFromBool(hdr)];
@@ -2405,26 +2439,46 @@ pub const ForwardPipeline = struct {
         if (own.pipeline == null and own.order == null) soft.refused[@intFromBool(hdr)] = true;
     }
 
-    fn ensureCustomKind(self: *ForwardPipeline, custom: *CustomPipelines, hdr: bool) void {
-        const kind = &custom.kinds[@intFromBool(hdr)];
+    /// What is still to be made of its module, but for the kind of picture that nobody draws.
+    fn ensureRest(self: *ForwardPipeline, custom: *CustomPipelines, hdr: bool) void {
         const rest = custom.rest orelse return;
-        if (kind.* != null) return;
-        // Both are there after this one, or never will be.
-        defer {
-            pipeline_share.releaseShaderModule(rest.module);
-            custom.rest = null;
-        }
-        const answer = ShaderAnswer.create(rest.allocator) catch return;
+        const kind = &custom.kinds[@intFromBool(hdr)];
+        if (kind.* == null) self.makeLate(custom, kind, if (hdr) .hdr else .ldr);
+        if (rest.mirrors and self.picture_mirrors and custom.rest != null and custom.mirror == null) self.makeLate(custom, &custom.mirror, .mirror);
+        if (custom.rest) |left| if (custom.isWhole(left.mirrors)) letRestGo(custom);
+    }
+
+    fn letRestGo(custom: *CustomPipelines) void {
+        pipeline_share.releaseShaderModule(custom.rest.?.module);
+        custom.rest = null;
+    }
+
+    /// `kind` can't be made. Without its mirror a surface is drawn as before, for
+    /// either kind of picture, so the module stays for those.
+    fn giveUp(custom: *CustomPipelines, kind: CustomKind) void {
+        if (kind == .mirror) custom.rest.?.mirrors = false else letRestGo(custom);
+    }
+
+    /// One pipeline of a module that is there already. A refusal is said once,
+    /// and that kind is not asked for again.
+    fn makeLate(self: *ForwardPipeline, custom: *CustomPipelines, into: *wgpu.WGPURenderPipeline, kind: CustomKind) void {
+        const rest = custom.rest.?;
+        const answer = ShaderAnswer.create(rest.allocator) catch return giveUp(custom, kind);
         defer answer.release();
         ShaderAnswer.push(self.device);
-        const made = self.createCustomKind(rest.module, custom.shape, hdr);
+        const made = self.createCustomKind(rest.module, custom.shape, kind);
         answer.pop(self.device, rest.instance);
         if (answer.isIn() and answer.problem() == null) {
-            kind.* = made;
+            into.* = made;
             return;
         }
         pipeline_share.releaseRenderPipeline(made);
-        std.log.err("a custom material does not compile for a picture {s} post-processing; drawn without its shader: {s}", .{ if (hdr) "with" else "without", answer.problem() orelse "the compiler did not answer" });
+        giveUp(custom, kind);
+        const said = answer.problem() orelse "the compiler did not answer";
+        switch (kind) {
+            .ldr, .hdr => std.log.err("a custom material does not compile for a picture {s} post-processing; drawn without its shader: {s}", .{ if (kind == .hdr) "with" else "without", said }),
+            .mirror => std.log.warn("the mirror of a custom material does not compile; it mirrors nothing: {s}", .{said}),
+        }
     }
 
     /// One depth-only pass into `view` from the light view-projection already
@@ -2908,6 +2962,14 @@ fn createOutlinePipeline(
     return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
+/// Both passes bind COLOR_0 at slot 2 on an unskinned custom mesh. With
+/// flags.w zero the shader ignores it, so the vertex buffer can stand in.
+pub fn bindCustomColors(pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand) void {
+    wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.color_buffer orelse draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * 4);
+}
+
+pub const CustomKind = enum { ldr, hdr, mirror };
+
 /// A custom material's pipeline (docs/RENDERING.md → "Custom materials"):
 /// `createMainPipeline`'s opaque single-sided layout with `shader` (the
 /// module `buildCustomPipelines` composed), plus the vertex-colour slot
@@ -2923,8 +2985,13 @@ fn createCustomPipeline(
     shape: CustomShape,
     weather: Weathering,
     soft_sun: bool,
-    fragment_entry: []const u8,
+    kind: CustomKind,
 ) wgpu.WGPURenderPipeline {
+    const fragment_entry: []const u8 = switch (kind) {
+        .ldr => "fs_custom",
+        .hdr => "fs_custom_hdr",
+        .mirror => "fs_custom_mirror",
+    };
     const vertex_attrs = [_]wgpu.WGPUVertexAttribute{
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 12, .shaderLocation = 1 },
@@ -2976,7 +3043,9 @@ fn createCustomPipeline(
         .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
     };
     const color_target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = color_format, .blend = &blend_state, .writeMask = wgpu.WGPUColorWriteMask_All };
-    const depth_stencil = wgpu.WGPUDepthStencilState{
+    const mirror_targets = comptime reflection_pass.colorTargets(&reflection_pass.formats);
+    const targets: []const wgpu.WGPUColorTargetState = if (kind == .mirror) &mirror_targets else &.{color_target};
+    const depth_stencil = if (kind == .mirror) reflection_pass.depthState(false) else wgpu.WGPUDepthStencilState{
         .nextInChain = null,
         .format = wgpu.WGPUTextureFormat_Depth32Float,
         .depthWriteEnabled = @intFromBool(true),
@@ -3021,8 +3090,8 @@ fn createCustomPipeline(
             .entryPoint = wgpu.WGPUStringView{ .data = fragment_entry.ptr, .length = fragment_entry.len },
             .constantCount = lit_constants.len,
             .constants = &lit_constants,
-            .targetCount = 1,
-            .targets = &color_target,
+            .targetCount = targets.len,
+            .targets = targets.ptr,
         },
     };
     return pipeline_share.renderPipeline(device, &pipeline_desc);
@@ -3382,8 +3451,8 @@ pub const PipelineBase = struct {
     }
 
     /// One of a game's own shader, from its module (`custom_module.compose`).
-    pub fn createCustom(self: PipelineBase, module: wgpu.WGPUShaderModule, shape: CustomShape, hdr: bool, weather: Weathering, soft_sun: bool) wgpu.WGPURenderPipeline {
-        return createCustomPipeline(self.device, module, self.scene, self.material, self.joints, self.formats[@intFromBool(hdr)], shape, weather, soft_sun, if (hdr) "fs_custom_hdr" else "fs_custom");
+    pub fn createCustom(self: PipelineBase, module: wgpu.WGPUShaderModule, shape: CustomShape, kind: CustomKind, weather: Weathering, soft_sun: bool) wgpu.WGPURenderPipeline {
+        return createCustomPipeline(self.device, module, self.scene, self.material, self.joints, self.formats[@intFromBool(kind == .hdr)], shape, weather, soft_sun, kind);
     }
 
     /// A pipeline whose `module` holds more after `pbr.wgsl`: the layers

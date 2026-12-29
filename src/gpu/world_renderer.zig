@@ -1453,6 +1453,7 @@ pub const WorldRenderer = struct {
         }
         if (alone and early_post != null) early_post.?.taa = false;
         self.pipeline.picture_hdr = early_post != null and !self.capturing;
+        self.pipeline.picture_mirrors = self.pipeline.picture_hdr and early_post.?.ssr > 0;
         const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = shotOf(world), .time = time, .readback = self.readback and !self.sampling_photo, .size = size, .view = camera.viewMatrix() }) else 0;
         const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
         // A single readback has no history to smooth a changing sample.

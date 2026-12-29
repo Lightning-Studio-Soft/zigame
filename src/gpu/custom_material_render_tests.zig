@@ -591,8 +591,17 @@ test "pbr_lighting from a custom material is the engine's PBR within 2/255" {
 
 /// The humanoid's body in the middle of its wave, wearing `shader`.
 fn renderBody(renderer: *world_renderer.WorldRenderer, device: *headless.HeadlessDevice, shader: []const u8) ![]u8 {
+    return renderBodyWithPost(renderer, device, shader, null);
+}
+
+fn renderBodyWithPost(renderer: *world_renderer.WorldRenderer, device: *headless.HeadlessDevice, shader: []const u8, post: ?components.PostProcess) ![]u8 {
     var world = World.init(allocator);
     defer world.deinit();
+    if (post) |settings| {
+        const eye = try world.createEntity();
+        try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        try world.setComponent(eye, components.PostProcess, settings);
+    }
     try addSun(&world);
     const body = try world.createNamedEntity("Body");
     try world.setComponent(body, Transform, Transform.ident);
@@ -607,6 +616,30 @@ fn renderBody(renderer: *world_renderer.WorldRenderer, device: *headless.Headles
     try world.setComponent(body, components.Animator, animator);
     const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1.2, 3), math.vec3(0, 1.0, 0));
     return headless.renderToPixels(allocator, renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+}
+
+const mirror_shader =
+    \\fn surface(s: Surface) -> vec4f { return s.color; }
+    \\fn mirror(s: Surface) -> Mirror {
+    \\    return Mirror(s.normal, 0.1, s.color.rgb, vec3f(0));
+    \\}
+;
+
+test "custom_mirror: the skinned reflection pass uses the same pose as the main pass" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    const path = "assets/shaders/body.wgsl";
+    try shaders.write(path, mirror_shader);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(shaders.root());
+    renderer.setInstance(device.instance);
+    const pixels = try renderBodyWithPost(&renderer, device, path, .{ .ssr = 1 });
+    defer allocator.free(pixels);
+    try std.testing.expectEqual(0, renderer.custom_failures);
+    try std.testing.expect(renderer.reflections != null and renderer.reflections.?.runs == 1);
+    try std.testing.expect(renderer.custom_pipelines.get(path).?.skinned != null);
 }
 
 test "double_sided: a custom shader draws the inside of a sphere only when requested" {
@@ -793,6 +826,15 @@ test "ModelScatter: a custom shader sees COLOR_0 on both copies of a model" {
     try renderer.render(&world, aside.camera(), &target, 0.2);
     try std.testing.expect(renderer.velocity.?.drew);
     try std.testing.expectEqual(2, renderer.velocity.?.moved.items.len);
+
+    // One instanced reflection draw, with the model's colour slot as before.
+    try shaders.write("assets/shaders/paint.wgsl", mirror_shader);
+    renderer.invalidateAsset("assets/shaders/paint.wgsl");
+    try world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+    const reflected = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+    defer allocator.free(reflected);
+    try std.testing.expectEqual(0, renderer.custom_failures);
+    try std.testing.expect(renderer.reflections != null and renderer.reflections.?.runs == 1);
 }
 
 test "ModelScatter: an unchanged view keeps the instances and selection across a cell sweep" {

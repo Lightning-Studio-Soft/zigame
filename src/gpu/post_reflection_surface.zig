@@ -7,12 +7,10 @@
 //! radiance is multiplied by on its way into the picture
 //! (`shaders/reflection_surface.wgsl`).
 //!
-//! The main pass and its shaders know nothing of it, so a frame without
-//! reflections is the frame it always was. A draw left out is always safe: it
+//! A draw left out is always safe: it
 //! hides what is behind it through the depth buffer, it is mirrored like
 //! anything else in the picture, and only does not mirror. That is the case
-//! for a custom material (its shader decides its own light, and nothing here
-//! can know how) and for a GPU-driven crowd.
+//! for a custom material without a mirror function and for a GPU-driven crowd.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const pipeline_share = @import("pipeline_share.zig");
@@ -59,6 +57,8 @@ pub const Spec = struct {
     fragment: [2][2][]const u8,
     /// Whether it wants a surface as the weather leaves it, and not as it is dry.
     weathered: bool,
+    /// A custom shader can write these targets with its own fragment stage.
+    custom_mirrors: bool = false,
 };
 
 /// `after` behind the main pass's own shader, unskinned and skinned.
@@ -71,7 +71,7 @@ pub fn deepSources(comptime after: []const u8) [2][]const u8 {
     return .{ surface_pipeline.module_src[0] ++ after, surface_pipeline.module_src[1] ++ after };
 }
 
-const reflection_source = @embedFile("../shaders/reflection_surface.wgsl");
+const reflection_source = @embedFile("../shaders/reflection_output.wgsl") ++ @embedFile("../shaders/reflection_surface.wgsl");
 
 /// The glossy surfaces, for the reflections.
 pub const glossy = Spec{
@@ -87,6 +87,7 @@ pub const glossy = Spec{
         .{ "fs_reflection_deep", "fs_reflection_deep_translucent" },
     },
     .weathered = true,
+    .custom_mirrors = true,
 };
 
 /// Which pipeline a draw takes: the main pass's own choices.
@@ -120,9 +121,12 @@ pub fn smoothUnder(pipeline: *const forward.ForwardPipeline, draw: DrawCommand, 
 /// Whether `draw` can mirror the screen at all: one of its instances is lit
 /// and smoother than `max_roughness`, or has a map that may make it so.
 pub fn isGlossy(draw: DrawCommand, instances: []const InstanceData, max_roughness: f32) bool {
-    if (draw.shadow_only or draw.custom != null or draw.indirect != null or draw.instance_count == 0) return false;
+    if (draw.shadow_only or draw.indirect != null or draw.instance_count == 0) return false;
     // Glass is drawn after the reflections, so it is not in their picture.
     if (draw.seesThrough()) return false;
+    // Only the shader knows the roughness of a custom pixel. It may be
+    // glossy even on a matte or unlit instance, or a kept run of models.
+    if (draw.custom) |custom| return !draw.fur and custom.mayMirror();
     // A roughness map only ever makes a surface smoother than its number, and
     // so does water.
     const smoother = draw.roughness_map or draw.wear.wet;
@@ -175,6 +179,7 @@ pub const SurfacePass = struct {
         pipeline: wgpu.WGPURenderPipeline,
         /// With what the surface has beyond its maps, in group 3.
         deep: bool,
+        custom: bool = false,
     };
 
     pub fn init(device: wgpu.WGPUDevice, spec: *const Spec) SurfacePass {
@@ -271,7 +276,9 @@ pub const SurfacePass = struct {
                 var dynamic_offset: u32 = draw.joint_offset;
                 wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, pipeline.joint_bind_group, 1, &dynamic_offset);
             }
-            if (draw.uv_pair_buffer) |uvs| wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, forward.uvPairSlot(draw.skin_vertex_buffer != null), uvs, 0, @as(u64, draw.vertex_count) * forward.uv_pair_stride);
+            if (chosen.custom) {
+                if (draw.skin_vertex_buffer == null) forward.bindCustomColors(pass, &draw);
+            } else if (draw.uv_pair_buffer) |uvs| wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, forward.uvPairSlot(draw.skin_vertex_buffer != null), uvs, 0, @as(u64, draw.vertex_count) * forward.uv_pair_stride);
             forward.encodeSeen(pass, &draw);
         }
         passes.endRender(pass);
@@ -279,6 +286,11 @@ pub const SurfacePass = struct {
 
     /// What `draw` goes through, or null: nothing yet.
     fn choose(self: *SurfacePass, pipeline: *forward.ForwardPipeline, draw: DrawCommand, hdr: bool) ?Choice {
+        if (self.spec.custom_mirrors) if (draw.custom) |custom| {
+            // A deferred main kind can have failed to compile.
+            if (custom.kinds[@intFromBool(hdr)] == null) return null;
+            return .{ .pipeline = custom.mirror orelse return null, .deep = false, .custom = true };
+        };
         const variant = self.asDrawn(.of(pipeline, draw));
         if (draw.ground == null and pipeline.surfaced.knows(pipeline, draw, hdr)) {
             const own = self.ask(pipeline, variant, draw.surface);
@@ -347,6 +359,34 @@ pub const SurfacePass = struct {
     }
 };
 
+/// Colour attachments for the built-in passes and the custom mirror stage.
+pub fn colorTargets(wanted: []const wgpu.WGPUTextureFormat) [formats.len]wgpu.WGPUColorTargetState {
+    var targets: [formats.len]wgpu.WGPUColorTargetState = undefined;
+    for (targets[0..wanted.len], wanted) |*target, format| target.* = .{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
+    return targets;
+}
+
+/// Test the same depth, with the same nudge, for all surface pipelines.
+pub fn depthState(translucent: bool) wgpu.WGPUDepthStencilState {
+    const keep = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
+    return wgpu.WGPUDepthStencilState{
+        .nextInChain = null,
+        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .depthWriteEnabled = @intFromBool(false),
+        // The same vertices through the same matrices land on the depth the
+        // main pass wrote, or on its last bit: a nudge toward the camera
+        // keeps that bit from losing the surface.
+        .depthCompare = wgpu.WGPUCompareFunction_LessEqual,
+        .stencilFront = keep,
+        .stencilBack = keep,
+        .stencilReadMask = 0xFF,
+        .stencilWriteMask = 0xFF,
+        .depthBias = if (translucent) 0 else -4,
+        .depthBiasSlopeScale = 0,
+        .depthBiasClamp = 0,
+    };
+}
+
 fn createPipeline(recipe: *const Recipe) wgpu.WGPURenderPipeline {
     const device = recipe.base.device;
     const spec = recipe.spec;
@@ -391,25 +431,8 @@ fn createPipeline(recipe: *const Recipe) wgpu.WGPURenderPipeline {
     const buffer_count = forward.placeUvPairs(&buffers, variant.skinned, variant.uv1);
     const constants = forward.mapConstants(variant.uv1, variant.occlusion_map) ++ forward.probeConstants(variant.probes, variant.translucent) ++ forward.weatherConstants(variant.weather, !variant.skinned) ++ surface_pipeline.partConstants(parts);
 
-    var targets: [formats.len]wgpu.WGPUColorTargetState = undefined;
-    for (targets[0..spec.targets.len], spec.targets) |*target, format| target.* = .{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
-    const keep = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
-    const depth = wgpu.WGPUDepthStencilState{
-        .nextInChain = null,
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
-        .depthWriteEnabled = @intFromBool(false),
-        // The same vertices through the same matrices land on the depth the
-        // main pass wrote, or on its last bit: a nudge toward the camera
-        // keeps that bit from losing the surface.
-        .depthCompare = wgpu.WGPUCompareFunction_LessEqual,
-        .stencilFront = keep,
-        .stencilBack = keep,
-        .stencilReadMask = 0xFF,
-        .stencilWriteMask = 0xFF,
-        .depthBias = if (variant.translucent) 0 else -4,
-        .depthBiasSlopeScale = 0,
-        .depthBiasClamp = 0,
-    };
+    const targets = colorTargets(spec.targets);
+    const depth = depthState(variant.translucent);
     return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label(spec.label),
