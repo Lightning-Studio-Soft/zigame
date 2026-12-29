@@ -218,7 +218,7 @@ A photo or a drawing becomes a 3D model with its colours, made by Tripo, an outs
 
 ### Sound effects and music made for the game
 
-zigame makes its own jumps, coins, hits and explosions, and music by mood. Sounds come from where they happen, and each kind has its volume. [Read more](AUDIO.md#the-sound-designer--sounds)
+zigame makes its own sounds for jumps, coins, hits and explosions, and music by mood. Sounds come from where they happen, and each kind has its volume. [Read more](AUDIO.md#the-sound-designer--sounds)
 
 - **Where:** `/sounds`: pick a sound or a mood, move the sliders, Play to hear it, Save to keep it. Settings → Audio has the volumes.
 - **Say:** “Make calm music for the menu, and a sound for every jump and every coin.”
@@ -290,7 +290,7 @@ A sign, road paint, a bullet hole or oil lies across bricks, steps or two crates
 
 A sky of one colour, of several, from a real photo, or one that goes from dawn to a night with moon and stars by itself, with the light it throws, fog, lamps and shadows. [Read more](RENDERING.md#environment)
 
-- **Where:** `/set_environment` noon, sunset or night changes the hour at once; ask for anything finer. There is no ray tracing.
+- **Where:** `/set_environment` noon, sunset or night changes the hour at once; ask for anything finer.
 - **Say:** “Make it a foggy evening with warm light in the windows.”
 
 ### Light shafts, mist and haze
@@ -327,6 +327,13 @@ Up to 64 lamps and spots throw a shadow at once, the ones that matter most in th
 
 - **Where:** Ask for it. By hand: Shadow Lights and Contact Shadows in the scene's Environment. A scene starts with eight lamps and eight spots that throw one.
 - **Say:** “Give every torch in the crypt its own shadow.”
+
+### Light that bounces off walls and floors
+
+Light goes on from what it falls on: a window lights the whole room, a red wall tints the white one beside it, a cave is dark deep inside. It follows doors that open and lamps that go out. Nothing to place, nothing to bake, and no ray tracing card needed. *New in 1.1.* [Read more](RENDERING.md#bounced-light)
+
+- **Where:** Ask for it. By hand: Bounced Light in the scene's Environment, medium to begin with. A new scene has it off. With it on, a room without a window or a lamp is dark, as a real one is. What glows and is smaller than about a computer screen, as a strip or a bulb, needs a Light beside it.
+- **Say:** “Let the daylight from the window light the whole room.”
 
 ### Glow, colour and film effects over the picture
 
@@ -419,7 +426,7 @@ Record yourself playing and get a video with the game's sound (MP4 or AVI, not G
 
 ### Screenshots and photo mode
 
-The game alone, without the editor around it, in a picture of up to 4K. [Read more](RENDERING.md#capture)
+The game alone, without the editor around it, in a picture of up to 4K. In a terminal, `zigame screenshot <project> --path-traced` makes one whose light follows its true paths, which takes longer. [Read more](RENDERING.md#capture)
 
 - **Where:** In a desktop game, zigame.photo.take() asks to save a PNG under Pictures and zigame.photo.open_folder() asks to open the folder. In the editor F11 is photo mode, and Shift+F11 saves a 4K picture into `.zigame/captures`. `/screenshot` saves the picture as it is into `.zigame/screenshots`.
 - **Say:** “Take three good pictures of the game for its page.”
@@ -822,7 +829,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; and 22 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; and 23 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

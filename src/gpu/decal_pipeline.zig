@@ -136,14 +136,22 @@ pub const Frame = struct {
     /// They have to know, and nothing can say it yet: what draws `surfaces` is
     /// being made. The lit ones stay away until it is.
     surfaces_wait: bool = false,
+    /// The light from around is the light probes' (`ForwardPipeline.probes`).
+    probes: bool = false,
+    /// (`ForwardPipeline.hardSunOnly`)
+    hard_sun: bool = false,
 };
 
 /// Which pipeline a run goes through.
-pub const Variant = packed struct(u4) {
+pub const Variant = packed struct(u6) {
     hdr: bool,
     blend: enum(u1) { alpha, multiply },
     lit: bool = false,
     surfaces: bool = false,
+    /// Lit, in a frame with light probes.
+    probes: bool = false,
+    /// A lit one that draws a hard sun alone (`ForwardPipeline.hardSunOnly`).
+    hard_sun: bool = false,
 
     fn fragmentEntry(self: Variant) []const u8 {
         if (self.lit) return switch (self.blend) {
@@ -297,8 +305,10 @@ pub const DecalPipeline = struct {
                 },
                 .lit = draw.lit,
                 .surfaces = frame.surfaces != null or frame.surfaces_wait,
+                .probes = draw.lit and frame.probes,
+                .hard_sun = draw.lit and frame.hard_sun,
             };
-            const wanted = self.ask(builder, variant);
+            const wanted = self.askNow(builder, variant);
             const pipeline = (if (frame.surfaces_wait) null else wanted) orelse plain: {
                 // One that no light falls on can do without knowing: those are
                 // always there.
@@ -325,7 +335,10 @@ pub const DecalPipeline = struct {
     /// Make every pipeline a decal can ask for; a frame makes the lit ones as
     /// they are first asked for.
     pub fn makeAll(self: *DecalPipeline, builder: *pipeline_builder.Builder) void {
-        for (0..self.pipelines.len) |bits| _ = self.ask(builder, @bitCast(@as(u4, @intCast(bits))));
+        for (0..self.pipelines.len) |bits| {
+            const variant: Variant = @bitCast(@as(u6, @intCast(bits)));
+            if (variant.lit or !(variant.probes or variant.hard_sun)) _ = self.ask(builder, variant);
+        }
     }
 
     /// The pipeline of such a decal, or null: it is still being made.
@@ -333,8 +346,20 @@ pub const DecalPipeline = struct {
         return builder.get(self.slotOf(variant), .{ .decal = self.recipeOf(variant) });
     }
 
+    /// The same for a frame, which the one for the other kind of sun does meanwhile.
+    fn askNow(self: *DecalPipeline, builder: *pipeline_builder.Builder, variant: Variant) ?wgpu.WGPURenderPipeline {
+        const own = self.slotOf(variant);
+        var other = variant;
+        other.hard_sun = !variant.hard_sun;
+        const stand_in = if (variant.lit and own.pipeline == null) self.slotOf(other).pipeline else null;
+        const there = stand_in orelse return self.ask(builder, variant);
+        // One that draws a soft sun draws a hard one as well.
+        if (!variant.hard_sun) builder.behind(own, .{ .decal = self.recipeOf(variant) });
+        return own.pipeline orelse there;
+    }
+
     fn slotOf(self: *DecalPipeline, variant: Variant) *pipeline_builder.Slot {
-        return &self.pipelines[@as(u4, @bitCast(variant))];
+        return &self.pipelines[@as(u6, @bitCast(variant))];
     }
 
     fn recipeOf(self: *const DecalPipeline, variant: Variant) Recipe {
@@ -368,7 +393,7 @@ pub const DecalPipeline = struct {
 };
 
 fn createPipeline(device: wgpu.WGPUDevice, layout: wgpu.WGPUPipelineLayout, color_format: wgpu.WGPUTextureFormat, variant: Variant) wgpu.WGPURenderPipeline {
-    const shader = if (variant.lit) createShaderModule(device, "lit_decal_shader", lit_src) else createShaderModule(device, "decal_shader", plain_src);
+    const shader = if (variant.lit) forward.createLitShader(device, "lit_decal_shader", lit_src, if (variant.hard_sun) .hard else .both) else createShaderModule(device, "decal_shader", plain_src);
     defer pipeline_share.releaseShaderModule(shader);
     // An unlit one needs no more of its instance than where it is and its color.
     var attributes: [@sizeOf(DecalInstance) / 16]wgpu.WGPUVertexAttribute = undefined;
@@ -398,7 +423,7 @@ fn createPipeline(device: wgpu.WGPUDevice, layout: wgpu.WGPUPipelineLayout, colo
     const constants = [_]wgpu.WGPUConstantEntry{
         forward.constantEntry("DECAL_SURFACES", variant.surfaces),
         forward.constantEntry("DECAL_TINTS", variant.blend == .multiply),
-    };
+    } ++ forward.probeConstants(variant.probes, false);
     const entry = variant.fragmentEntry();
     const target = wgpu.WGPUColorTargetState{ .format = color_format, .blend = &blend_state, .writeMask = wgpu.WGPUColorWriteMask_All };
     return pipeline_share.renderPipeline(device, &.{
@@ -417,7 +442,7 @@ fn createPipeline(device: wgpu.WGPUDevice, layout: wgpu.WGPUPipelineLayout, colo
         .fragment = &.{
             .module = shader,
             .entryPoint = .{ .data = entry.ptr, .length = entry.len },
-            // The others are switches of the lit one's alone.
+            // The tint and the probes are switches of the lit one's alone.
             .constantCount = if (variant.lit) constants.len else 1,
             .constants = &constants,
             .targetCount = 1,

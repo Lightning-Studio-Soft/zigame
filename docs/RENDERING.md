@@ -71,10 +71,13 @@ description, and hands the same object out for the same description. Every creat
 release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderPipeline`,
 `releaseRenderPipeline`, …); a caller owns one reference, as from wgpu.
 
-- **`headless.sharedDevice` opts in**, so tests share, and so does the window of a game that has a
-  3D model on a screen (docs/UI.md → "A 3D model on a screen"): the small renderer behind these needs
-  the window's own pipelines, which would else be compiled while the screen comes up. Any other window,
-  a page and `zigame screenshot` make plain objects, as before, and several threads can at once.
+- **`headless.sharedDevice` opts in**, so tests share, and so do the window of a game and the editor's
+  preview: light that bounces comes in through what the share keeps ("Coming in behind the frames"), and
+  the small renderer behind a 3D model on a screen (docs/UI.md → "A 3D model on a screen") needs the
+  window's own pipelines, which would else be compiled while the screen comes up. A page and
+  `zigame screenshot` make plain objects, and several threads can at once.
+- **A game's own shader that is edited is let go of** (`forgetShaderOf`) with all that was made from it,
+  or somebody who tries out a shader all day would fill the memory with old ones.
 - **Same means every field**, labels included, with each module or layout in it one the
   share made. A chained extension or a handle made elsewhere is made as asked, not kept.
 - **A pipeline is compiled outside the share's lock**, so whoever asks for another one meanwhile
@@ -746,6 +749,8 @@ one:
   loaded. Where it has as many draws as the GPU lays out, or as many triangles as hiding is tried
   with ("Kept draws"), what does that is made too: a game that begins facing a wall turns to all of
   it without a stop. What draws the kept shadow maps is made for every scene.
+  So is, in a scene with bounced light, all that makes that light, for as long as a second at most; what
+  takes longer comes in behind the frames ("Bounced light" → "Coming in behind the frames").
 - **What comes later is made beside the frames** (`gpu/pipeline_builder.zig`), on worker threads: a
   bullet hole's first decal from a script, snow switched on. Until it is there a surface is drawn as
   if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all.
@@ -781,6 +786,15 @@ the game asks for Vulkan first, so this is a PC without a Vulkan driver. On that
   of picture that is drawn, with post-processing or without, and for the other when one is drawn.
   When the compiler refuses one of them, each is made alone as it is first drawn, and the log names
   the one that is wrong.
+- **Under a hard sun a shader has nothing of a soft one in it** (`sun_asks.hardOnly`, `shaders/sun_hard.wgsl`): the
+  rays and the wide filter are a third of what FXC has to do, whether a pixel comes by them or not. It draws the same
+  picture to the byte. That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
+  contact shadows and a game's own shaders, but for one that names a function of `sun_soft.wgsl` itself. **When the
+  sun turns soft in play**, those stand in, so every shadow is there with a hard edge, until the ones with the rays
+  are made behind the frames, and no frame waits. Those draw a hard sun too, so turning back needs nothing. A new
+  scene under a soft sun has its own before its first frame, but for a game's own shader that it knows from a scene
+  under a hard one. A `ReflectionProbe` that is captured meanwhile is captured again once they are there. Should
+  the compiler refuse a game's own shader with the rays in it, that one keeps its hard edge, and the log says so.
 - A screenshot, a test and `bench` choose their variants as on every other card, so their pictures
   are the same; they make what they draw and no more. `bench` has what its frames expect made
   between two of them, on nobody's clock.
@@ -795,17 +809,22 @@ mean of two runs:
 | `own_shaders` | 52.3 s | 18.0 s |
 | `swarmfall` | 36.6 s | 7.1 s |
 
-**A sun's shadow as wide as the sun makes it costs a longer start there** ("The sun meets what throws
-the shadow", below): the lit shader holds more, and a hard sun's holds it too. How long a window with
-one box on a ground takes to its first picture, on two of GitHub's Windows machines with Windows'
-software card, a debug build, before that shadow and with it in turn:
+**A soft sun's shadow as wide as the sun makes it costs a longer start there** ("The sun meets what throws
+the shadow", below): the lit shader holds more. Under a hard sun, made without it, it holds less than before. How long a
+window takes to its first picture, with one box on a ground and with five things more, each with a shader of its own
+(toon, glass, a leaf, varnish, dirt), on two of GitHub's Windows machines with Windows' software card, a debug
+build, before that shadow and with it in turn, the mean of two runs:
 
-| | before | now | later by |
-| --- | --- | --- | --- |
-| first machine, a hard sun | 12.3 s | 14.2 s | 1.9 s |
-| first machine, a soft sun | 15.1 s | 17.9 s | 2.8 s |
-| second machine, a hard sun | 10.1 s | 11.3 s | 1.1 s |
-| second machine, a soft sun | 12.2 s | 13.8 s | 1.5 s |
+| | first machine, before | now | second machine, before | now |
+| --- | --- | --- | --- | --- |
+| a hard sun, one shader | 6.2 s | 5.0 s | 8.6 s | 7.3 s |
+| a hard sun, six | 18.0 s | 11.3 s | 21.4 s | 15.9 s |
+| a soft sun, one shader | 7.8 s | 8.4 s | 10.8 s | 13.5 s |
+| a soft sun, six | 23.5 s | 25.6 s | 27.2 s | 41.2 s |
+
+A sun that turns soft in play keeps its hard edges there for 13 to 21 s with one shader and for 45 to 66 s with six:
+one worker makes them one after the other, beside a card that draws with the same four processors. The longest frame
+meanwhile, 0.14 to 0.29 s, is as long as it was before.
 
 The price is a halt when something with a new look comes in the first seconds: the frame waits for
 its pipelines, which were all there before. On that card it is 5 to 10 s for a scene with four new
@@ -3469,7 +3488,7 @@ render(world, camera, target)
   EnvironmentMaps.pump()                     upload an HDRI build that landed (editor, `zigame run`)
   EnvironmentMaps.prepare(environment)       CPU IBL build, cached by the sky's description;
                                              a new HDRI queued on the sky's worker there
-  uploadEnvironment(pack(environment))       768 bytes, group 0 binding 8, every frame
+  uploadEnvironment(pack(environment))       976 bytes, group 0 binding 8, every frame
   main pass: the opaque meshes, the sky triangle where none was drawn, then what is
                                              translucent
   sprites, particles: fog in the fragment shader
@@ -3657,7 +3676,8 @@ drawn. It needs `air` on; with `air_density` 0 only the volumes hold fog.
 **How it is drawn** (`gpu/air.zig`, `shaders/air.wgsl`, `shaders/air_sum.wgsl`). The view is cut
 into cells, thin near the camera and thick far away. Between the shadow passes and the main pass,
 `air_light` works out for every cell how much fog is in it and what light reaches it (the sun
-through its cascades, every clustered light through its shadow map, the sky's ambient), and
+through its cascades, every clustered light through its shadow map, and the light from all around:
+the sky's, or with "Bounced light" on what its probes know there, `probe_mean`), and
 `air_sum` adds the cells up from the camera outward into an atlas: for each slice, the light the
 air sends and the share of what is behind that shows. Every shader that draws into the scene
 looks its own point up there (`air_over` in `environment.wgsl`), so glass, particles, sprites,
@@ -3763,7 +3783,8 @@ a flat angle still shares cells with what is outside, a line of a few pixels at 
 
 **Steady without trails.** Each frame looks at two other points of every cell, each cell in an
 order of its own, and keeps what the frames before found at the same place in the world: the
-last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
+last ten or so while the camera moves, up to 48 the longer it rests. While `bounced_light` comes in, goes or
+becomes another one it is ten as well, so nothing of the light before stays in the air. That is held to what the
 cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. At `high`, where only
 the sun and the sky light plain fog (no lamp near, no `FogVolume`, no lumps of `air_noise`), nothing is left to
 chance and nothing is kept: a cell knows how much fog is in all of it, also in a mist that ends within a metre,
@@ -4103,10 +4124,10 @@ failed.
 
 A glossy surface mirrors the sky, or the probe holding it ("Reflection probes", next), and
 what is on screen where the camera asks for it ("Screen-space reflections"). With neither, a
-metal crate indoors mirrors the sky: the sky's reflection is not occluded by what stands
-between (no specular occlusion; `ssao` darkens it along with every other light). Only the atmosphere sky has a sun disc; no sky has clouds or weather,
-only the full sky hazes the ground itself, and the atmosphere is
-single scattering only in the `simple` model. HDRIs are Radiance `.hdr` only (no `.exr`); one is a
+metal crate indoors mirrors the sky, and every surface has the light of all of it: nothing that stands
+between keeps it away until `bounced_light` is on ("Bounced light"; `ssao` only darkens corners). Only the
+atmosphere sky has a sun disc; no sky has clouds or weather, only the full sky hazes the ground itself, and
+the atmosphere is single scattering only in the `simple` model. HDRIs are Radiance `.hdr` only (no `.exr`); one is a
 first-class asset — kind `hdri`, `assets/skies/` — and dropping it on the picture (or
 `zigame asset <dir> add sky.hdr --at 0,0,0`, `import_asset` with `at`) makes it the
 scene's sky in one checkpoint (docs/ASSETS.md). `tools/zig build fixtures -- <dir>`
@@ -4154,8 +4175,10 @@ cube per texel), undoing the gamma and the ACES curve the faces were written wit
 GPU, no readback — so it runs in the browser build as it does natively. A probe is captured
 the first time it is drawn and again only when its world matrix, its resolution or the sky's
 yaw change, when a model, a texture or the sky's photo that was still being loaded is there (and
-once more when the textures' larger levels are, if there is room for all of them), or when a GPU
-error dropped part of the last capture (`probe_captures_total` counts); `realtime` recaptures every
+once more when the textures' larger levels are, if there is room for all of them), when the
+shaders are there for the soft sun it was captured under ("Spikes"), when a GPU
+error dropped part of the last capture, or when bounced light went on or off or has settled after
+a change ("What a surface asks", below; `probe_captures_total` counts); `realtime` recaptures every
 frame. The box a draw must stand in is tested at the entity's position; the smallest box holding it
 wins.
 
@@ -4172,13 +4195,1207 @@ drops the capture. A scene without a probe renders as before (the five recorded
 scenes did not move).
 
 **Cost:** a capture is six renders at `resolution`² plus six prefilter passes (≈ 0.2 M GGX
-samples at 128) — only on a frame that captures; per frame a probe costs one 336-byte uniform
+samples at 128) — only on a frame that captures; per frame a probe costs one 800-byte uniform
 write, and a draw inside it one extra `setBindGroup`. **Left:** no blending — an object
 switches probes (or back to the sky) as its position crosses a box, and a big surface (a floor)
 takes the one probe its entity's position is in; no parallax (box-projected) correction, so a
 reflection is exact only near the probe's centre; the diffuse (ambient) light is not captured —
 only the reflection; the capture reads the tone-mapped picture, so light brighter than the
 curve can say is clipped (at 64); and moving objects are captured only by a `realtime` probe.
+
+## Bounced light
+
+Light that reaches a surface by way of another one: a room lit through its window, a white wall
+that turns red beside a red one, a cave that gets darker the deeper it goes. It is one field of the
+`Environment`, `bounced_light`: `off` (the default), `low`, `medium` or `high`. Nothing has to be
+placed or baked, and the light follows what moves, opens and goes on.
+
+Without it every surface has the light of the whole sky, indoors as well ("Image-based lighting"
+above). With it a surface has the sky's light only where it sees the sky, and beside it what the
+sun, the lamps, the sky and glowing materials light up around it, over as many bounces as it
+takes. That is why a room gets darker when it goes on: the light it had was never there. Light
+it through windows and with lamps, as a real one.
+
+| | `low` | `medium` | `high` |
+| --- | --- | --- | --- |
+| Metres between the probes around the camera | 1 | 0.75 | 0.5 |
+| How far they reach from it, to the sides | 58 m | 110 m | 90 m |
+| … and up and down | 26 m | 51 m | 42 m |
+| Rays a frame while the light changes | 32,768 | 65,536 | 131,072 |
+| … and for a moment where it changes all at once | 131,072 | 196,608 | 262,144 |
+| GPU memory, without the scene for the rays | 37 MB | 84 MB | 142 MB |
+| … and for the picture of the light, 1920 × 1080 | 70 MB | 128 MB | 141 MB |
+| … at 3840 × 2160 | 192 MB | 187 MB | 576 MB |
+
+`medium` is the one to begin with. `low` is for a slow graphics card and for open landscapes, `high`
+for rooms with much in them. It stands on the `Environment` because it takes the place of the
+light that component's sky throws: a scene has one of the two.
+
+- **Metal and glossy things** reflect the sky only where the sky comes in. Indoors they show the
+  room's light instead, without a sharp picture: a `ReflectionProbe` or "Screen-space reflections"
+  adds that, and a surface inside a probe's box takes the probe's as before.
+- **Everything lit has it**: PBR, toon and layered materials, surfaces with depth or wear, lit decals,
+  terrain, voxel ground, crowds, skinned characters, custom shaders that use the engine's lighting.
+  Sprites and the particles of a `ParticleEmitter` don't.
+- **The smoke and the live fire of an effect** have it, by one value for all sides as fog does, and the
+  lights an effect throws light the room as lamps do, also those of a fire behind the camera
+  (`WorldEffects.lightsAround`). A flash of a few frames is over before it could.
+- **Fog that is lit has it** (`air`): in a closed room it is as dark as the walls. Past `air_distance`
+  it has the sky's light.
+- **What throws light on** is listed under "The scene rays are traced through". A lamp's
+  `cast_shadows` and a mesh's `cast_shadows` count here as they do in the shadow maps.
+- **A lamp in its glass:** shadows begin 10 cm from a lamp, so a bulb around it is in nobody's way.
+  Turn `cast_shadows` off on a larger glass, or the lamp lights only that. A thing of up to half a
+  metre that glows, with a lamp in it or within 10 cm of it, throws no light of its own: that is
+  the lamp's.
+- **A strip, a bulb or a candle that glows is no lamp**: put a `Light` beside it ("What glows" below).
+- **Thin walls hold.** The light on one side of a wall 10 cm thick doesn't show on the other, from
+  near or from afar. Close a room and it is dark in there. At `low`, with its probes a metre apart,
+  daylight may still show as a bright line where a wall that thin meets the roof: build them thicker, or
+  take `medium`. Along the edges of walls 5 cm thick it does at every quality.
+- **Under clouds** the sun's light that bounces is as much weaker as it is on average over the land;
+  the shadow of one cloud isn't followed. Lightning lights whatever sees the sky. Wet ground and
+  ground with snow on it throw light back as they do dry.
+- **What is far away is traced** ("What is far away" below). A shed's inside, the wall between two houses or a tunnel
+  looks from sixty metres as it does from six, by day and with a lamp in it. Past the last probe open ground has the
+  sky's light. Three hundred metres away nothing else has any other either: an open garage is a few pixels wide there.
+  Indoors, as long as there is a roof over the way to the camera, the last probes go on as they are: the far end of a
+  hall longer than they reach is as light as the rest of it.
+  A camera far above everything gets its probes where it looks, and one near the ground gets more of them
+  below it than above, unless it looks up.
+- **The far end of a corridor has the light in there.** From afar the probes stand four metres apart and more, and
+  none may be inside a corridor 2.4 metres wide. Where none of a grid's looks finds the place, surely or from
+  indoors, that grid has no say. A finer one is asked on the way from there to the camera, where nothing is
+  in between. So a strip of wall past a corner, a door's frame and the wall above the racks of a hall have the light
+  in there too, and so has a crawl space of about a metre. Past a corner 23 metres off a trace of the light outside may
+  show at `low`. On the roof of a hall a soft grey spot may lie forty metres off, above racks that the nearest probes
+  stand behind.
+- **It is drawn, not simulated**: a digest, a replay and the game's rules never see it.
+
+### What glows
+
+A thing that glows (`emissive`) lights what is around it when it is large: a panel, a screen, a shop
+window, lava. **What is small or thin throws no light on others, at any quality**, and glows itself as it
+does without bounced light: in the picture, in reflections, in a traced picture. **Give it a `Light`**:
+one in a bulb or beside it, several in a row along a strip, about a metre apart. That light bounces.
+⚠ A few of a probe's rays ask what glows for its light ("How the probes learn" below), and share themselves out over all
+of it. Before they did, the walls beside something small had blotches, others at each quality, and a strip in a
+trough lit its room under one ceiling and left it black under the next: that is why it throws nothing.
+
+What counts is how much a thing shows of its glow from its broadest side: **what is smaller than about a
+computer screen needs a `Light`**. A monitor of 24 inches throws all of its glow, one half as large
+nothing, and in between a part, so that a thing that grows doesn't jump. In numbers 0.12 and 0.08 square
+metres (`gpu/glow_share.zig`). Of a long one two metres count: more of it is near no place.
+
+| Thing | Throws |
+| --- | --- |
+| a strip 2 cm wide, however long | nothing |
+| a bulb, a candle's flame, a telephone | nothing |
+| a bare fluorescent tube, 1.2 m by 2.6 cm | nothing |
+| a tube in a ceiling, 1.2 m by 10 cm | all |
+| a strip 6 cm high along a wall | all |
+| the same, 5 cm high | half |
+| a lamp shade 30 cm wide, a sign over a door | nothing |
+| a ball 40 cm wide | all |
+| a monitor of 24 inches or more, a television | all |
+| a sign over a shop, 1.2 m by 30 cm | all |
+| a window of frosted glass, a panel in a ceiling | all |
+| a panel of 2 by 1 m with two painted lines of 1 cm | next to nothing |
+| a house with lit windows in its picture | all |
+
+- **A mesh counts by its triangles**, not by the room it takes: a string of 200 lights, a chandelier of
+  flames or a console with a hundred buttons throws nothing, and neon letters do from four to ten metres of
+  2 cm tube on. Each mesh of a model is a thing of its own, and a character is one as a whole.
+- **A glow in a picture** (`emissive_texture`) counts by what of the picture glows, close together
+  (`glow_share.painted`): lines of light painted on a panel count as strips do, the eyes of a statue throw
+  nothing, and the lit windows of a house light the street. It goes by the mesh's own texture coordinates
+  and `uv_scale`: of a picture that several meshes share each counts its own part, and one that is repeated
+  counts as often as it is there. It is worked out from one of the picture's own small levels, 4 to 32 KB
+  that stay on the CPU (`assets/small_picture.zig`), and kept for every size, picture and place in it that
+  things of one mesh have (`gpu/painted_glows.zig`): for one that turns or moves it isn't worked out
+  again. ⚠ A large picture without smaller levels (`mipmaps` off in its import
+  settings) counts as glowing all over.
+- **Small things side by side count together** (`gpu/glow_groups.zig`): the tiles of a glowing floor, the
+  blocks of a pool of lava, a cluster of crystals. Each has its own area and that of the others whose middle
+  is within half a metre of its own, and less of those up to one and a half. A dim one adds little to a
+  bright one. So a strip in pieces is still a strip, and a string of bulbs still throws nothing. Only what
+  came, went, moved or changed is worked out again. Where thousands of fireflies move at once each has its
+  turn some frames later: a frame looks at so many pairs and no more. 6,000 that all move take the processor
+  about 0.4 ms a frame, 20,000 about 0.9, and of 10,000 far apart each has its turn within a third of a
+  second.
+- **`zigame check`** names, once a scene, the brightest thing that glows too small, with what stands
+  beside it, and has no `Light` within a metre (`project/glow_check.zig`). Of one that throws a part it
+  says how much in percent, unless less than a twentieth is missing.
+
+### How the probes learn
+
+`gpu/light_probes.zig` and `shaders/light_probe_update.wgsl`; the renderer's side is
+`gpu/bounced_light.zig`. A probe is a point that knows, for every direction, the light that arrives
+there, how much of it is open sky, and how near things are. Probes stand in grids around the
+camera, four or five of them, each with twice the step of the one inside it. A grid moves with the
+camera by whole steps, so a probe that is still in it stays where it is and keeps what it knows.
+After Majercik and others, "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields"
+(2019) and "Scaling Probe-Based Real-Time Dynamic Global Illumination for Production" (2021).
+
+```
+bounced_light.learn, once a picture, before anything is drawn
+  Collector.collect            what came, went, moved or changed since the last frame
+  TraceScene.commit            the trees and records rays walk through
+  LightProbes.place            the grids around the camera
+  react                        which probes the changes concern
+  LightProbes.update           a round for those that know least, by turns, within the frame's rays
+    trace_probes               each ray's end is lit by the sun and the lamps with a ray that asks
+                               whether they reach it, and by the probes as they were
+    judge_probes               where a probe stands, and whether its light is another one now
+    blend_light, blend_reach   the round goes into what it knew
+    blend_guides               where its light came from, for half of the next round's rays
+    ProbeLight.show            what surfaces see comes a part of the way nearer to it
+```
+
+- **Every round is one more bounce**, because a ray's end is lit by what the probes knew before.
+- **Only probes near a surface learn** (`gpu/trace_visit.zig` finds them), and one that has learned
+  for 112 rounds rests until something changes near it. A scene at rest traces no rays and can't
+  flicker.
+- **Who comes in from a grid's rim learns again** (`rim`). The rays of a probe in the outermost rows end
+  past its grid, where the next one says what light there is, and that one's probes may stand farther apart
+  than a shed is deep. Once the grid has moved on and the probe is two of its steps in, it learns 72 rounds
+  more from what its own grid knows by then. Else it would rest with what it had, and who walks up to a shed
+  at `low` would see the day on its back wall until a finer grid is there.
+- **A window comes to rest on the light of a still.** A still's probe has up to four groups of rays in
+  each of its rounds, a window's mostly one. So once all probes of a window have had their 112 rounds,
+  the frames that follow, which would trace nothing, give each one as many again (`late_groups`), and
+  only then does it rest. In those every round counts as much as every other (`PROBE_ALIKE`), of the
+  distances as well. Whatever changes meanwhile goes first, as fast as ever. A film begins with a still's
+  light and has no such rounds.
+- **A still is all but the same whichever rays its probes had first**, or two screenshots of one scene would show a
+  change where there is none. From the 48th on all rounds of a still's probe count alike
+  (`PROBE_ALIKE_STILL`). A new probe has 16 rounds to get clear of what it begins in (`opening_moves`). And
+  what its rays met is seen from the wall behind it only as far as it is sure how far off that is (`blend_light`):
+  beside a window's edge some of its rays go on past the wall, and halfway between the two, in the wall, all
+  that one sees is the sunlit reveal.
+  Where one place of the wall would get much more than a whole step of it does, 1.2 to 1.6 times as much, what is close beside the
+  probe is seen as from half a step farther off, 37 centimetres at the most: the sun on a window's sill, a hand away from the wall,
+  lit a whole step of it (`light_shelf_tests.zig`). `probe_crowds` works that out for each of the 49 directions, from the light
+  and the distances the probe remembers. It changes what a round tells of the wall and not how much the round counts: with less weight it
+  counted less, and the light of somebody with a lamp stayed behind on the wall they had run past (`light_night_tests.zig`).
+- **What is kept is rounded up or down by chance** (`probe_rounded`). The light is in half floats, and
+  graphics cards round down. A step of a hundredth is only a few of a half float's, so a light that took
+  hundreds of them ended 2 of 255 darker than the same rays in fewer steps. What is written has to
+  be a half float to its last bit, or it is rounded down once more, every round: `exp2` of a
+  whole number may be a little less than the power of two, so how far apart two half floats are comes from
+  the bits of the number.
+- **A probe remembers where light came from for as long as it knows its light** (`PROBE_GUIDED`): half of
+  its rays go there. Were a tube on a ceiling forgotten after a few rays that missed it, the next one to
+  meet it by chance would count for all of those.
+- **What glows is asked for its light, as a lamp is** (`probe_asks_glow`). An eighth of a probe's rays (`PROBE_ASKING`)
+  go to a point of something that glows, chosen by how much it could bring there. By chance a ray meets the head of a
+  street lamp, 40 cm wide, once in dozens of rounds, and then counts for all that missed it. At rest a hundred rounds
+  even that out. But whatever changes, a sign that comes on or a shot, makes the probes around it begin anew, and
+  beside a fire they never get far: patches of the lamps' light came and went, a metre or two wide and up to 171 of 255
+  too light. A ray that meets such a thing by chance shares its light with those that ask, by how likely either was
+  to find it, so none of it counts twice. Of more than 32 things each of these rays has a part of the list of its own:
+  a round asks 256 of them, and of still more each has its turn some rounds later. They tell a probe nothing else, not
+  how far a wall is nor where the other rays should go. Where nothing glows there are none.
+- **What a probe has learned isn't yet what a surface shows.** The two have a texture each
+  (`gpu/probe_light.zig`), and every frame the shown light of all that learned something lately comes
+  15 % of the way nearer to the learned. So a round that got too few rays, or a probe that had its turn
+  before the next one, doesn't stand out as a patch.
+- **Where nothing has changed the light creeps there** (`PROBE_CREEPS`). After its first 16 rounds what a
+  probe learns is chance for the most part, so one that has heard of no change goes over to it slowly:
+  light that is a tenth off, by 1 or 2 of 255 in a second, in even steps to the last one. So a picture may
+  take up to 25 seconds to come to rest, in a large hall. News is shown at the usual pace.
+- **One that is new to its grid shows no more than the next grid does there** (`probe_usual`). A grid
+  goes along with who runs, and what the probes that come in know after a few rays is chance for the most
+  part: at night one ray that met a lit garage made a post beside the street, or a patch of the dark ground,
+  glow for half a second. The next grid's probes around it have long been there, or are new themselves and
+  held back by the grid after that. So for its first 96 rounds (`PROBE_GROWN`) a new one shows as much as
+  those do and a growing part of what it knows beyond that. Where it is darker than they say it shows that
+  at once, and all of what it knows as soon as it is sure of it (`probe_sure`): when all its rounds together
+  can be off by a small part of what they say. Indoors, between lit walls, its rays soon agree, and the rooms
+  ahead of a runner have their light. One that met a lit room once isn't sure of it. And while light that is
+  new all of a sudden is held back and comes in, none is: it would show that light before the others do.
+- **A new place has more rays for its first 60 updates** (`opening_updates`): as many as there is room for,
+  2 to 4 times a frame's, and what they say is shown at once. After those less than a hundredth of the
+  picture still changes by more than 8 of 255.
+- **Light that is new all of a sudden** arrives everywhere at one pace: a door that flies open, a lamp
+  that goes on, a hole, a sun that jumps. The probes of the two finest grids it concerns most begin
+  anew, after a sun all of them, and nothing new is shown until those of the finest have had four
+  rounds: for eight frames at most. Then each tells whether what it found is another light or chance
+  (`probe_is_new`), and all go over together, slowly at first, in about a quarter of a second. Up to
+  the twelfth frame of that they have up to four times a frame's rays (`Shape.rush`), so most of what
+  is shown is known well by then. One that has just come free, as where somebody digs, shows no more
+  than those around it do. A lamp's light waits all eight frames, so a flash of a few frames leaves
+  none: it would come when the flash is over. Something wide that begins to move, like a door, makes
+  the light wait until it stands: it is at least 1.5 m along one side and 0.8 m along another, for
+  somebody who walks by lets no light in. Then the probes around it begin anew (`followSwing`): what
+  they learn from a slit that opens is another light for each of them. So behind a door that opens in
+  a quarter of a second a room stays as it is for six frames after the door stands, and then lights up
+  in about ten, at half the pace of something sudden (`calmly`): faster, half the room would change by
+  more from one frame to the next than an eye takes for even. At 60 frames a second that is a tenth of a
+  second and three tenths in all, at 30 twice as long.
+  After 18 frames of moving they begin anew all the same, and the light goes on behind a slow
+  door. What goes on changing is no news (`isNews`): a torch that flickers, a fan, a sun that creeps, a
+  lift that starts for the fourth time in a few seconds (`trace_scene.Change.usual`). After such a wait
+  none follows for a while, so light never stands still beside what keeps changing.
+- **What changed decides who learns, the rays decide how much.** The processor knows a lamp went on,
+  never how much that matters somewhere. So `disturb` only wakes the probes around it, and
+  `judge_probes` has one forget when a round disagrees with what it knew by far more than such rounds do
+  as a rule, or when many of them are off to the same side: nearly all it knew when the light is another
+  one, a part of it when it is a little off. That is what lets light settle within half a second after a
+  door opens or closes and stay calm beside a torch or a fan. One round alone counts for that only in
+  the 40 after a probe was woken: a single one that is far off where nothing has changed is chance. Nor
+  can one alone pass for many: a round counts for up to four of the usual steps to its side, and for one
+  where its own rays disagree by as much as it is off, as when one of them went through three doors and
+  met a lamp 20 m away. A probe forgot 75 rounds for that, and a dark wall had a pale patch. Once
+  those 40 are over a probe forgets only when most of about 16 rounds agree that its light is another
+  one (`PROBE_KEEPS`, `PROBE_AGREE`), as in a white room that was closed, where the last daylight goes
+  from wall to wall for a second or two, and only for a round that is off to the same side as they are:
+  a bright ray in a room that is getting dark is none of them, and with that one the whole room flashed.
+  Then half of what it knows goes, not all but 8 rounds, and it is shown at a slower pace
+  (`PROBE_MAY_BE`), or as light that creeps once the probe has had all its 112 rounds: where few rays
+  meet the bright thing, as on a door's leaf, 16 rounds in a row miss it now and then, and the leaf
+  jumped by 20 of 255 for that. One round never does it: where few rays meet the one bright thing, a
+  tube on a ceiling, one that does looks like another light, and a probe that forgot the rest for it just
+  before it rested had that one ray for good.
+- **A sun and the sky are everywhere**, so when one of them changes every probe learns: once the sun
+  has turned by a quarter of a degree since they last heard of it, however slowly, its light or the
+  sky's is off by a fiftieth, or it begins or stops to throw shadows. While they race on, as where a
+  day takes a minute, what a probe learned counts only for as long as the light was much the same
+  (`most_behind`), and the probes around what the camera sees have four turns for one of the others.
+  A light that is no number, as a script can make one by mistake, is left out until it is one again.
+- **Light that is gone leaves white rooms too.** There a round is darker than the one before by no
+  more than the walls take, a tenth, which is less than chance. So a probe also keeps which way its
+  rounds have been off lately (`lean`), and follows small steps once most of them go one way, or as
+  soon as what changed has stood still for four rounds (`PROBE_QUIET`). From then on it lets go of
+  all it learned before that (`ProbePair.rounds`), whether or not a ray found a difference. It
+  compares red, green, blue and where its light comes from each on its own: a red lamp that turns
+  green is as bright as it was (`gpu/light_follow_tests.zig`).
+- **A cut doesn't show how light gets around.** Where the camera leaps out of the finest grid or all
+  its probes are new (another place, a respawn, another level), whoever is new or has lately heard
+  of a change learns eight rounds at once, as soon as the meshes and the ground around are there. In
+  the finest grid it is sixteen: in a dark hut under a bright sky it shows when a probe has had too
+  few rays to know the walls. So that a game doesn't stand still, no picture traces more than
+  `Shape.cut` for that: the probes that light what the camera sees are first, and the next pictures
+  go on with the rest. The first picture of a level waits up to a tenth of a second for its meshes.
+  The same scene read again after an edit is no cut: what didn't change keeps
+  its light. It is another level when more than half of what stood still is new, gone or somewhere
+  else (`TraceScene.isAnother`): its things may have the numbers of the last one's. Nor is a
+  `FloatingOrigin` that moved a cut: the grids, the trees and the lamps go along with the world
+  (`shiftOrigin`), and nobody learns anew.
+- **What moves throws light and shadow, but it is no wall.** A distance a ray measured to something
+  that moved lately (`TRACE_MOVES`) is not kept, or the light around it would tremble.
+- **A body never becomes one, however long it stands.** That is somebody, a beast, a crate or a barrel: what
+  is less than 1.5 metres along its second longest side and no sheet, as a door or a cupboard's door is
+  (`trace_scene.Instance.isBody`). It is counted by its own sides, not by how it is turned, so nobody
+  goes from one to the other as they move. What stood there when the scene began is a wall, whatever
+  its size, until it moves: probes learn the room with it.
+- **What is larger, or a sheet, is a wall again** once it has stood for ten frames, and the probes near it
+  look again. They forget distances only in the directions in which it stands (`probe_is_changed`), and by
+  a tenth a round (`PROBE_EASILY`), so nothing in the room jumps when a car stops. Beside what stops or
+  sets off again, as long as no other light was heard of (`PROBE_GENTLY`), it is a twentieth
+  (`PROBE_CALMLY`) and no more than 4 centimetres in a grid of a metre (`PROBE_PACE`): a surface is lit or
+  hidden within a tenth of a step. Light is taken up by a tenth a round at most there. Where it set off and
+  where it stopped are two places
+  (`Pair.changed_before`): what lies between them is as it was, and a slot between two crates would
+  flicker if it were learned anew. A probe that something passes over keeps what it knew. Once it is out
+  again, and wherever one is pushed to another place, it takes up the new light at the same pace, until
+  one of its age learns no faster anyway: all at once it would flash behind who walks past. The place
+  itself is one it slides to as well, for the surfaces (`ProbePlace.shown`). What it sees from there it learns
+  at the slow pace: when somebody has passed a wardrobe, a probe is right beside it from one round to the
+  next, and with a tenth of that nearness the wardrobe would be all there at once. Not so one that was new
+  when it moved or has something of another shape beside it, as a door that swings: there it is a tenth a round,
+  all the way, and no distance is more than three tenths of its nearness in doubt (`PROBE_DOUBTS`). Beside a
+  leaf that would be many times the nearness of the wall far behind, and the probe would doubt all it sees,
+  which leaves a dark spot at the leaf's foot.
+  Where something large is another shape from one frame to the next, a wall that has a hole now, a shutter
+  that is down at once or a door that sets off (`PROBE_OPENS`), distances and place are the new ones at
+  once, and the light that comes in with them. Where it came bit by bit and stands now, as a door does that
+  has swung open or shut (`trace_scene.Change.stops`, `PROBE_STOPS`), the light is taken up at once too, but
+  place and distances slide there as beside a car, how much a probe says rises bit by bit, and the leaf is at
+  most an eighth nearer after each round (`PROBE_NEARS`): the strip of wall right beside it would leap. It is a wall
+  again for all probes around it in the same round, and the room's walls would jump a sixth of a second
+  after the door has stopped. The side of the frame lies right behind a leaf that has shut, and loses the light
+  from outside as soon as a probe has the leaf a little nearer than that side. So for the first ten rounds the
+  leaf comes nearer by only a fiftieth of the way each (`PROBE_SHUTS`), unless it is far nearer than what was
+  there, and no probe is less sure of it than six hundredths of its nearness (`PROBE_LEAF_SURE`).
+- **What is on its way over a probe leaves it as it was,** however slowly a crate is pushed. Rays hear of
+  each thing whether it is (`TRACE_GOES`): it has got 5 centimetres farther within the last half second of the
+  scene, however many pictures that is. Who stands and sways, as a figure does that breathes, is not. Only
+  in the first round that they are over a probe which was free they count as such, as somebody's shoulder does
+  when they turn on the spot: it would be inside a wall all at once and fall silent, and the wall beside them
+  would flicker. From the next round on it gets out of them.
+- **A probe gets out of somebody who stays.** It moves out through the side it is nearest to where it knew of
+  no wall (`probe_had_room`), and clear of them. Of two sides as near it takes the one with less room
+  (`PROBE_NICHE`): deep in a niche there is no other probe. It goes on saying what it knew
+  and takes up bit by bit the light it sees from there, so a lamp that goes out leaves nothing at their
+  feet. If it fell silent, a phone box with only this one inside would have the light of the hall around
+  it. It learns only that light (`probe_looks_past`): its own place
+  and how far the walls are from it were right before they came and are again when they have gone. While it
+  stands aside it looks every sixteenth round whether its own place is free again (`PROBE_LOOKS`). Where
+  there is no way out it says a twelfth less each sixtieth of a second until it says nothing
+  (`PROBE_FADES`), and nothing at once where the light changes suddenly while they are still over it: in a
+  closed white room the lamp that is gone would go on lighting from there. When they have gone it learns
+  everything anew and says more again bit by bit (`PROBE_RISES`).
+- **A probe takes somebody close by for what they are over a few seconds.** Who touches one takes half of its
+  light, and next to none of what the walls around get. So a ray that lands on them within three metres
+  (`PROBE_THROUGH`) brings what came from there before as well: all of it when they have just come, and
+  less and less over three seconds (`PROBE_RECALL`). Of what they hide of its view only what is new to it
+  counts (`probe_newly`), and what they no longer hide it has soon seen again: who comes, stops, steps back
+  and comes again makes no light jump. What it remembers of the light behind them fades by the clock as
+  well, and is worth nothing for a while where a lamp went out or another came (`PROBE_FORGETS`): that is
+  told from something that sets off or comes to stand (`PROBE_RELIT`), or a crate that is pushed would make
+  the wall before it dark. What glows is seen at once. In a narrow gap beside them it says less bit by
+  bit, as beside a wall (`PROBE_ROOM`): the wall over the head of who stands in a corner stays light.
+- **A probe inside something is moved out of it** through the side it is nearest to, by less than a
+  step, or it is off and nobody asks it. A new one has 16 rounds for that: out of a ceiling it may come
+  into the lamp that hangs under it. Down counts for more than it is: a car or a chair has only the
+  probes in the floor under it to say what light gets there. It goes straight out, along the normal of
+  what its rays met and by how far off the plane of that is (`probe_off`). The shortest of its rays goes a
+  little to one side, and which one that is, is chance: out of the arm of a sofa it led one time up onto
+  the seat and one time under it, and the light there depended on where the camera had been before.
+  Where the thing goes on behind that plane, as a stair of one piece does under its next step down, it
+  takes the shortest ray after all (`probe_goes_on`).
+  A ray that met something at a slant counts too, by its own length and along itself: in the corner of two
+  walls that touch none goes straight at the side the room is on.
+  Exactly on a face, as in a thin wall right at the height of the ceiling, rounding says which side of it a probe is
+  on: such a face counts as a little way off (`PROBE_TOUCHED`), and one that came out of the wall along the ceiling
+  goes off that into the room, not on up through the roof (`probe_off_face`).
+  Halfway through a wall both sides are as near, and all of a row leave by the same one
+  (`PROBE_EITHER`). One close to a surface moves off it, to
+  the middle of a narrow place at most, after its first five rounds only when it is half as close
+  (`PROBE_CLEARS`): each time it moves it learns anew. When the shape of something near it has changed, as where
+  somebody digs, its next round looks from its own place again: what pushed it may be gone
+  (`PROBE_ASKS`). If so, or if something has come to where it stands, it goes and learns anew. Else it
+  stays: the whole way out counts, not the first step of it.
+
+### What a surface asks
+
+`shaders/light_probes.wgsl`'s `probe_light`, the one function that asks the probes: once for every
+texel of "The picture of the light" (below), and for each cell of the light in the air, at its near end: where a wall goes through a cell, that is on
+the camera's side of it. It takes the eight probes around the point, each by how near it is and by how likely it sees the point
+(Donnelly and Lauritzen 2006), and blends two grids where one ends.
+
+- **A wall is a plane, not a distance.** A probe keeps how near things are, one over the distance:
+  over a flat wall that changes evenly with the direction. Beside it stands how far the rays were off
+  the plane through the texel and its neighbours. So a wall seen at a slant is as sure as one seen
+  straight on, and only an edge is not: walls are tight and edges soft.
+- **Where two grids meet each has as large a part in the light as in the place.** In one sum the finer one,
+  which alone knows of a recess in a wall, has all the say as soon as it begins there, and the recess is dark
+  from one picture to the next as one walks up to it. A grid whose probes count for little has less, or one of
+  them far off in the sun brings the day into a shed, but at least a fifth of what the surest has
+  (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
+  claim, or the day comes under a low stage. So it is in the picture; a ray takes all grids in one sum.
+- **The surface's own normal** says where it asks and what it sees; the normal map's only picks the light.
+- **The place a probe has to see lies a little off the surface, half towards who looks at it.** That way is
+  free. The way the surface faces may not be: at the rim of a pipe a hand's breadth before a wall it leads
+  into the wall, and there the probes outdoors see it.
+- **What lights a surface is somewhere, too.** A probe ten centimetres before a wall in the sun has that
+  wall's light, all of it; a door's leaf half a metre beside it sees the end of the wall and the way out. So
+  where what the surface faces is nearer to the probe than the surface is, the light is that of the probe's
+  narrow cone towards the place itself, and counts for less the nearer it is (`PROBE_TURNS`). Only the light
+  from there is exchanged: the rest of what the probe has stays, tilted to the side the place lies on. Right under a
+  shelf's board a probe has the light that comes in at the open front as well, and without it the board below had dark
+  spots between the probes; but the floor under a sofa's edge sees little of a fire on the other side. The cone
+  brings more light than the probe has only where the thing goes on to the place: past the end of a shelf, or of a bed's
+  headboard, it sees a far wall in the light, and made round patches on the floor and the wall. Beside
+  something slim, as a pillar or the leg of a table, that cone has only its dark side, or what lies past it: where
+  what the probe is right before ends on both sides, or on one with a wall close beside the other, as a tree's trunk in
+  the corner of a room, the probe's whole light holds (`PROBE_SLIM`, `PROBE_SLIM_WALL`). Between two walls it may be the
+  end of a corridor, where the narrow cone is right. The floor counts as such a wall, too: before a
+  low wall the narrow cone alone made dark and bright patches on what stands behind it. Only the picture of the light asks
+  this closely.
+- **What a mirror shows is somewhere.** A probe looks for a surface's narrow cone at the place the
+  reflection ends at, as far away as the probe sees that way, not in the same direction from where it
+  stands itself. Else a floor beside a wall mirrors the window over it, for that is what a probe half
+  a metre above the floor has there.
+- **It asks half a pixel nearer to the eye** (`probe_nearer`). With several samples to a pixel its
+  middle may lie past the edge of what it shows: at the end of a ceiling in the wall, or outdoors.
+- **Where none of the eight sees the point well it asks again** nearer to who looks, the eye or where
+  a ray began: 0.6 of a step on the way there and 1.4, and 2.8 where those find nothing sure. That way
+  is free, or the point wouldn't be seen, so no wall lies between the two. Under a car, a chair or in
+  a slot between two crates that finds the light in front of it. What such a probe sees only from low
+  down lies in a gap, and gets as little as two fifths of its light. No probe moves for it, so nothing
+  jumps when somebody walks by. Of 1080p pictures of the five scenes below, 0.2 to 9 % of the
+  pixels are seen by none of the eight.
+- **In the picture the eight around the place are asked that first.** One of them that sees the point nearer to the eye
+  stands in the same open space as the place, and its light is from right there. The probes around that point stand
+  farther out, nearer to the lamp or the window: a compartment of a shelf with none of its own was 16 to 27 of 255
+  lighter than those beside it (`gpu/light_shelf_tests.zig`). That one sees the point says more than how near it stands,
+  and only as far as none of the eight answers do those farther out have a say.
+  They are asked about a third point, 2.8 steps nearer to the eye, before that: from the lower edge of a compartment the
+  first two still lie between the boards, and at `high` the probes out in the room drew a light band with tongues along it.
+  As far as they surely find the place it counts as open too. How long each has been one of the eight says nothing about
+  that: in a slot between two crates, with a row of probes inside them, a dark streak ran along that row.
+- **In the picture the row right before the surface has its say even where it is hidden.** At `medium` the probes nine metres
+  off stand a metre and a half apart. The boards of a shelf there hide a compartment from those right before the wall, and
+  with only the light of those a step farther out, nearer to the lamp, it was 30 of 255 lighter than the wall beside the shelf.
+  So where less than half of that row sees the place, one of the row counts by how near it stands, as far as the probe a step
+  farther out surely sees both it and the place: all three are in one room, and a wall between them hides one from the other. That
+  holds only where the whole row stands before the surface: beside a window half of it stands in the opening, and the other
+  half, inside a shelf, would draw a shadow on the open wall. And it holds for the levels whose probes stand more than a metre
+  apart: closer by enough of them see into a shelf.
+- **In the picture a place is found by no more than what those that see it count among the eight.** Near by, the boards of a
+  shelf hide a compartment from most of them, and what the others answer comes from nearer to the eye. In a room that stands
+  askew to the probes one out in the room became one of the eight in the middle of a compartment, and because it sees the
+  place all of the light was its own at once: an upright edge, 20 of 255 lighter on one side. Now the other light goes as far as that
+  one comes, over the width of a step. And it only takes light away, for what few of them see lies hidden:
+  beside a kitchen counter the wall would have a pale patch. One of the row right before the surface that sees the place keeps
+  all of its say: it stands between the same boards and knows how dark it is there. What a normal map does goes by the way the
+  light leans, so that is kept as far as the light is: else its bumps would be up to three times too strong there.
+- **In the picture the one above says what light a table keeps from a probe.** Probes stand farther apart than a table is wide. One
+  under or beside it is in its shade and has a say a step around it, where the lamp shines: the floor around was as dark as under the
+  table, but for a fan of light where a leg hid the floor from that probe, and the wall behind had a dark spot. The probe a step above
+  has the light the table keeps away, as far as it has more (`PROBE_SHADED`). Its map shows which way the lamp is, and its
+  distances how far off, so it is known where that light comes through the height of the table's top on its way to the place. If the one
+  above sees past that height there, and the one below sees no top there, the light comes in, by how far from the place the lamp is.
+  Under the table it stays dark, and so does a room under a lit one: through a floor or a roof no probe above sees. Where a leg
+  is right before the lower one it can't tell, and the others say. The side of a box has no such free floor under it, and the box keeps
+  its shade: the lower one looks a third as steeply as well, and what is just as far off there is a side, not a top. It holds for a lamp
+  that hangs over both of them, no more than six to nine steps off (`PROBE_LAMP_STEPS`): not for the sky, nor for a window, whose light
+  comes from the side and has a shade on that wall indeed. And only where the probes stand less than 0.9 metres apart
+  (`PROBE_SHADED_SPACING`): at `low` a desk's whole shade is known to one of them at most, and in an office with four lamps it would be
+  gone. All of it is more than twenty lookups a probe, so the cheap questions come first, and one that has next to no say isn't asked
+  (`gpu/light_table_tests.zig`).
+- **Where that finds none either it lies in a gap**, and gets the light of the probes it is least
+  hidden from: half of it a tenth of a step behind what is in the way, a fifth however far in it is.
+  The darkest of them are believed first, since the bright ones are the likeliest to stand behind
+  a wall. Probes a little behind the surface have a say too where none in front does, as at the
+  lower side of a ball.
+- **At the edge of a thing** a texel of a probe's distances holds the thing and what lies beyond it.
+  Where the nearer of the two would be in the way the probe is in doubt: it brings no more than three
+  times the light (`PROBE_DOUBTFUL`) that one that surely sees the point has, or one of those asked
+  nearer to the eye. So no daylight shows inside where a wall meets the roof, for there they have none,
+  and the far edge of what lies under a stage has light from behind it. One that is no more than three
+  quarters sure is none to hold others against, and where none is sure those nearer to who looks are
+  asked all the same: else a corner of a door that stands ajar has the full light of the sun behind it,
+  and every ray that ends two centimetres under the roof of a shut room brings the day in, one in two
+  hundred of them, which is all the light such a room has. In the picture of the light each may bring
+  the less the farther off it may be, but never less than those that are sure: high up in a hall, with
+  probes eight metres apart, none is sure, but the one indoors may be off by a hand's breadth and the
+  one outdoors by a metre, and that one drew a bright line along the roof. Were it allowed less than the
+  sure ones say, black smears would lie there instead. A ray measures by those that are more than half
+  sure where there is no better one (`PROBE_HALF_SURE`), as behind a pipe. In the corner of two walls no
+  probe is sure, for one of them is always the nearer: there a ray believes the darkest first, as it
+  does of those that don't see the place at all.
+- **The wall under a window's sill has no dark drips.** Seen from the probes over the sill one texel can hold the near sill
+  and the night far outside, and the mean of both is about as far off as the wall under the sill. So they counted as
+  seeing that wall, but not where a texel held the sill alone; and the probes below, which had the say there, stand in the
+  shade of a desk. Where they stand less than 0.9 metres apart, one that is in doubt counts in the picture as seeing a
+  place on a wall after all where it sees the same wall to both sides of it, a texel away or two (`probe_sees_there`).
+- **Farther off a probe has to be sure.** Where they stand more than a metre apart a texel of their
+  distances is as wide as that. One outdoors that looks past the edge of a shed with half of a texel
+  takes the back wall in there for one it sees: white clouds along the roof and in the corners, from ten
+  metres on, through walls 30 cm thick. So on a surface that goes on flat for a metre (`wide`) one with an
+  edge in that texel (`PROBE_EDGES`) is held to what the sure ones say, those nearer to the eye among
+  them, as soon as it brings well over their light (`PROBE_LEAKS`). So is one that says all it sees is
+  much farther off than the wall (`PROBE_PAST`), however sure it seems. One that isn't sure
+  has no say at all: it stands outside and leaves the sky's blue there, or the dark in the corners of a lit
+  room. Only one with a roof over it and a floor below stands in the same hall, beside a window, where none
+  is sure. That one rule holds where they stand a metre apart too (`PROBE_WARY`), but there one that surely
+  sees the place is believed with an edge in its texel: the one on the sunny side of a door lights the floor
+  by its lower edge. And where none of the eight is indoors they are asked once more without the rule: on a wall that
+  stands in the open nobody has a roof, and over a lit sign at night the looks from nearer to the eye alone drew
+  a stain with a hard edge. At `low` that grid begins at the eye. So there it is asked from near by as well how far a
+  surface goes on, half a metre at least. What is seen of a strip narrower than a metre is held to it only
+  where something stands before the place on the whole, not just at the edge of the texel, and there who isn't
+  sure still counts a fiftieth (`strict`). ⚠ Hold the side of a window to more and it is black: it is often lit
+  by one that isn't sure.
+- **Who doesn't surely see a place has no say in it as long as anybody else does**, near or on another grid. How
+  well a grid finds a place (`plain`) goes by the sure ones and those indoors alone, however narrow the surface is, and
+  for a ray's end as for the picture. An edge in the texel counts against them there too (`widest`): at the foot of a
+  door's frame the wall in between is as near to it as a window's edge is to the window's side. If that is too little
+  the eight are asked once more, and those that aren't sure say the less the more there are indoors. What the grid still
+  doesn't find it leaves to those nearer to the eye, held to the same, to the next grid and to the way there. Before, a
+  grid held a place for found when one outside looked past the edge of the roof, and jagged black patches lay above the
+  racks of a closed hall at night. ⚠ The darkest is still believed first where none is sure, also then: believe all
+  alike and by day the floor under a low stage gets an edge of light.
+  `light_picture.wgsl` tells by the pixels around it (`probe_goes_on`): what stands before a wall, a shelf
+  or a ladder, says nothing of it there, and what lies behind it is an edge. A ladder's rail itself has the
+  wall's light where all behind it lies as far off, 40 cm at most (`PROBE_WIDE_BEFORE`).
+  What runs out of the picture goes on as far as it shows, if that is two fifths of the metre
+  (`PROBE_WIDE_SEEN`): else through a scope no wall would be one, and the corners of a room were dark there.
+- **On such a surface no look nearer to the eye goes farther than 4 metres** (`PROBE_AGAIN_METRES`): 17 metres
+  on it is out of the shed, 6 metres on by the door of a dark room, and it brings the day to the back wall.
+  Only those of the outermost grid are as long as anywhere. It has nobody in a shed at all, and shorter ones
+  leave a smear on a wall that is as light as the day.
+- **Where a shed has one probe or two in it** (`PROBE_WIDEST`, steps over 4 metres) the border for an edge in a
+  texel shrinks as the steps grow, and a probe counts the less the farther off the wall's plane it stands. One by
+  the way out sees only the middle of the back wall without floor or roof in the same texel, and drew a pale
+  patch there. What the last grid says past its end counts as much and no more: under a high roof it would have
+  all the say each time that grid draws in, and the roof would blink for who walks.
+- **How much of the light is asked nearer follows from how well the best of the eight sees the
+  point**: none where one sees it plainly, all where none does, and a little (`PROBE_SQUEEZED`) where
+  the only one stands in the gap itself. So no edge shows between the two.
+- **A probe in a narrow gap speaks for the gap**: what it says to a surface counts the less the
+  narrower the gap is (`PROBE_ROOM`), so it is heard where no other sees and not on the open floor
+  beside a ball, where it is not as dark. Its say rises and falls evenly around where it stands: a
+  straight rise and fall is a dash across a floor that somebody sees from low down.
+- **A probe inside something says nothing**, not that it is dark. Only where all eight are, as under
+  what is larger than a step, it is (`gpu/bounced_light_tests.zig` holds a ball, a car and a chair
+  against the path tracer).
+- **Light from behind** (`diffuse_transmission`) is asked for on the other side, by a look of its own
+  (`probe_behind`). A curtain hangs a hand's breadth before a wall and the probes behind it stand outdoors: asked as for a
+  wall, their light ended in an edge like torn paper around the window, and at `low` it shone before the solid wall too.
+  Each of the eight brings its light by how much nearer than the surface that is which it sees that way: through
+  the window it is nothing, under the sill 6 to 7 %, and half of the light comes at `PROBE_BEHIND` (14 %, with a metre
+  between probes 3.5 %). What a probe sees is the mean of four places on the surface, 4 cm to each side at
+  `high` and 7 at `low`. ⚠ Not of four texels side by side: the fold of the probe's picture gives the edge
+  a horn before every row of probes. ⚠ A wider `PROBE_BEHIND` is softer and brings a glow under the sill. Where nobody's
+  light comes through, before the wall, in a lampshade or inside something solid, it is three quarters of what the front has:
+  so much goes through cloth and is thrown back, half through a dark one and nine tenths through a white one. With less
+  a shade's rim has bands (`gpu/bounced_light_surfaces_tests.zig`, "through a sheet before a window"). Past the
+  last probes the back has the sky only as far as the front has it: a banner far off in a closed hall shone as in the open.
+  ⚠ That place lies a tenth of a step behind the cloth, but ten centimetres at most (`PROBE_BEHIND_NEAR`), and from a metre
+  and a half between probes on `PROBE_BEHIND` is less the farther apart they stand. With two metres the place was in the wall and
+  with four past it: from 8 m off at `low` the whole curtain had the window's light, and so had a cloth on a bare wall. What is
+  left: under the edge of a flat roof such a cloth has a lit rim there, and with three metres and more between probes, from
+  about 14 m on at `low` and `medium`, the curtain is as dark before the window as beside it.
+  The path tracer draws such a sheet opaque: compare with the light on its back.
+- **One texture holds all it asks for**, and it stands where the ambient's table does (`env_brdf_lut`, binding
+  11), with that table in its corner: a lit shader has no texture slot left. From the top: the table,
+  where each probe stands and the mean of its light; the light, 7 × 7 texels a probe; the same of a
+  narrow cone, for what shines; the distances, 15 × 15 texels for two probes.
+- ⚠ **Off costs nothing.** `PROBE_LIT` is a pipeline constant: with the field off the pipelines are
+  those of a scene that never had it, not one instruction longer, and the picture is the same byte
+  for byte (`gpu/bounced_light_tests.zig`).
+- ⚠ What `probe_light` costs is above all how many numbers it holds at once, because that decides how
+  many places a graphics card works out side by side: hence what the grids before one brought waits as
+  half floats. As whole numbers a pass of the picture took 252 registers; it takes 190 now, and from 192
+  on a quarter fewer places run at once, which costs a third more. Measure a change to it ("Cost"
+  below); a shorter one can be slower. On Linux with an AMD card `RADV_DEBUG=shaderstats` tells the
+  registers of every pipeline, and with `RADV_FORCE_FAMILY=strix_halo` as well it does without a card.
+  The limits are 144 for `light_asks` and 192 for `light_few`: one more, and a fifth or a quarter fewer
+  places run at once, whether the new lines run or not. `ACO_DEBUG=liveinfo` with `RADV_DEBUG=shaders`
+  lists what is held where. So the weight of a probe is worked out before its light is looked up, and
+  what `probe_ask` wants again afterwards waits packed.
+- **A reflection probe's own picture** is taken with bounced light on, and what is drawn with it keeps
+  its reflection (`probe_flags.x`). It is taken again when the light has settled after a change, a
+  lamp's or an opened door's, and when the camera comes near for the first time, one probe a frame.
+  Beside what never stops, as a torch that flickers, light doesn't settle: only the second of these
+  happens there, and `realtime` is for a mirror that must show more.
+
+### The picture of the light
+
+To ask the probes costs more than all else a lit pixel does, so the light that has bounced is a picture
+of its own, smaller than the frame (`gpu/light_picture.zig`, `shaders/light_picture.wgsl`): at 1920 x 1080
+one of its texels is 2 pixels wide and high, and 3 at `low`, which takes half the time. At `low` and
+`medium` it is more in a larger picture and never over 4 (`Room.of`): 4 at `low` from 2560 x 1440 on, 3
+there at `medium` and 4 at 3840 x 2160. At 1280 x 720 it is 2 everywhere. Of more than 4.19 million texels
+(`most_listed`) a list would no longer fit into a binding, so at `high` it is 3 at 7680 x 4320. It is made right before
+the scene is drawn, in the same submit, but for rays that are too many for one (`gpu/far_parts.zig`):
+
+```
+light_depth                  the depth of all that is solid and the way it faces, without its surfaces
+light_air                    the light in the air before that, only where something blends
+light_coarse                 that depth four times over, each half as fine as the one before
+light_asks                   for each texel one question to the probes: the light, the light in a
+                             narrow cone, where the surface is and which way it faces; and from
+                             that depth how closed in it is by what it touches
+light_few                    the same for the texels that show something narrow, or two things, and for
+                             those that the plain question of `light_asks` can't tell
+light_far_test, _pick        which texels lie where the probes stand too far apart to know their light
+light_far, _gather, _show    their light, from a few rays each and what the pictures before found there
+light_gathers, light_shows   the same light evenly along each surface, less that shade
+light_few_shows              the last of those once more for the few that have two surfaces or
+                             bumps, or lie alone
+```
+
+- **A lit pixel takes the nearest four of its texels** (`probe_light_here`), as far as they show the same
+  surface: they lie in its plane and face its way. So no light bleeds over the edge of a thing. Three
+  gathers tell it for all four at once, and where all four do, as nearly everywhere, the graphics card's own
+  filter mixes them.
+- **A texel is of one of its pixels**, the upper left one if that shows something. Where another one shows
+  something else, as the top of a skirting board, the rim of a rug or a wire, the texel has the light of
+  that as well (`probe_picks`), in a place of its own. ⚠ It takes both, and gives up nothing for it: with
+  one surface to a texel such a ledge is a line of dashes, or what is beside it has teeth. But where the
+  two texels next to it on that side show that surface, it is wide enough to have texels of its own, and
+  the pixel has its light from those (`probe_next_have`). That is so at the edge of nearly everything.
+- **The way each pixel faces is written beside that depth** (`shaders/light_faces.wgsl`), in 4 bytes:
+  smoothly, by its vertices, which is the way it is lit by, and as its triangle does, which is the plane
+  it lies in. ⚠ A guess from the depth of the pixels beside it is wrong wherever a thing is a few pixels
+  wide: a book's edge gets teeth and a joint between tiles becomes dots. And a round metal thing shows
+  its triangles by it.
+- **A surface asks towards where it is open** (`probe_open_at`). The shade where things touch knows which
+  part of what a surface faces is hidden; the middle of the rest is the normal it asks the probes with. A
+  curtain's fold faces the next fold on one side: by its own normal it had the light of the window that the
+  other one hides, and dark dabs all along it where a few pixels tell its normal badly.
+- **Which probes have a say goes by the surface's own normal where it is large** (`probe_large`), as smooth as it
+  is lit, or a round column has a line down every edge between two of its triangles: where it
+  goes on flat for a hand's breadth in at least one of the quarters around the pixel, for at its edge it is
+  as large. A door that stands ajar has blocks of the sunlight behind it if that goes by the way it asks,
+  for near its edges it asks past them. ⚠ What is smaller, a fold of a curtain or a thin shelf, keeps the
+  way it asks: by its own normal a fold's flank misses the probes right before the curtain, and a dark dab
+  shows. But a surface that has a texel to itself leans halfway to its own normal, however small it is
+  (`PROBE_ALONE_LEANS`): by the way it asks alone one texel on the edge of a step found the light of the yard
+  outside and those beside it did not, a pale square. Not where two surfaces share a texel: the folds of a
+  curtain far away blink as the camera goes by if that counts there.
+- **What is only a texel or two wide looks all around itself for its shade** (`PROBE_ALONE`): it has nobody
+  on its own surface to share sixteen ways with, and with two of them a wire would have a pattern. A joint
+  between two tiles, a page or a wire then has the mean of its light along itself, eight texels to either
+  side (`probe_along`): from one row of pixels to the next it is lit, half lit and dark, as its edge
+  crosses them, and that would be a line of dashes. The second surface of a texel has the mean of those around
+  it as well, for the last pixel of a ball's rim may lie in one that shows the floor. ⚠ But not where its
+  reach is less than 48 pixels wide (`PROBE_OPEN_ALL`), as at the end of a wood or a crowd: what is narrow
+  there is a few pixels large altogether. And where next to nothing around such a texel shows its surfaces
+  (`probe_clutter`), it asks for one of them only: nobody sees there that two have one light, and to ask for
+  each cost more than all the rest.
+- **At `low` and `medium` only every other texel asks**, like the black squares of a chessboard
+  (`light_picture.Asks`). One between them has the light of the four beside it, as far as they lie on its
+  surface, when all is made even along that. Where fewer than two of them do, it asks as well, on the list of
+  the few, so nothing thin goes without. At `high` every texel asks. ⚠ Those that ask have sixteen different
+  looks between them all the same, over four rows of eight (`probe_ask_place`), and a texel shares with all of
+  that block. With the eight next to it the shade had teeth under a ball and hard edges under a table, and the
+  floor by a door ajar had squares. For it `low` and `medium` show the shade where things touch softer.
+- **Those few have a pass of their own** (`light_few`). `light_asks` puts them on a list (`ProbeFew`), and
+  a second dispatch, as long as that list, asks for them. ⚠ They look four times as far around and some
+  ask twice, and a graphics card goes through 32 texels in step: a few of them among the others keep all
+  the others waiting. Most pictures have 0 to 4 % of their texels on it, a hundred thousand cubes to
+  the horizon 7 %. It has room for both surfaces of every texel. The last pass has a list like it, for the few to which
+  it has more to say than their light (`cs_probe_show_few`), 2.5 % of the texels of those cubes.
+- **What asks on is asked again** (`PROBE_PLAIN`). 80 to 99 of 100 texels need no more than the eight probes around
+  them, those eight once more without the rule for edges, and how far their surface goes on flat. `light_asks` is a
+  pipeline that can do only that: it holds a quarter fewer numbers at once than one with all looks (144 vector
+  registers on an AMD card, not 192), and so more texels are worked out side by side. Where a texel would ask nearer to
+  who looks, past the last grid, or to the sides of what a normal map turns, it says so (`probe_asks_on`) and goes on the
+  same list, from its end on. `light_few` then asks for all of its light from the beginning, so nobody sees which way a
+  texel went: `gpu/light_picture_tests.zig` holds both ways side by side, and a list that is full. Of a hundred thousand
+  cubes to the horizon 44 of 100 texels ask on at `low`. ⚠ A look added to `probe_light` belongs behind
+  `!PROBE_PLAIN` if few texels need it, and has to set that mark in the plain pass.
+- **What is far away has light of its own** (`light_far`, `shaders/light_far.wgsl`), below.
+- **What stands close by is in the mirror first** (`probe_open_mirror`). Six looks along the reflection, up
+  to 1.5 m, say how much of the narrow cone is free, and the texels of a surface share what they find. The
+  probes that light a wall far from the camera stand a metre or more apart, and see past its foot. What is
+  rough, from 0.8 on, and no metal doesn't look: hardly any of its light is what it mirrors, so that is as shut in as
+  the rest of its light. The depth's pass marks it (`PROBE_FACES_DULL`), but nothing that a map, water, a
+  coat or a game's own shader may make smoother than its number says.
+- **Where hardly one of the four does, a pixel takes such a thin thing's light**, if it is on one, and else
+  that of the closest of them: of the texel whose surface is nearest to this one and most faces its way. To
+  look among sixteen for a better one cost more than all else a lit pixel does for this light.
+  `gpu/light_picture_tests.zig` counts such pixels in a yard with a fence and wires, and follows the light
+  along a skirting board, a shelf, a rail, a blind's folds, a mat's rim and the gap between two drawers.
+- ⚠ **That depth is of the very pixels the scene shows** (`gpu/light_depth.zig`): without the backs of
+  walls, what an alpha test cuts out, and what fades before the camera. Else what one sees through
+  there would have the light of what one doesn't. `gpu/light_depth_tests.zig` holds the two depths
+  against each other, for all that bends as well.
+- ⚠ **No lit shader asks the probes itself.** That costs more than all else a pixel does, and a pane
+  over the whole picture would ask two million times at 1080p: 32 ms on an Apple M5. Only light that
+  shines through from behind (`diffuse_transmission`) is asked for in the shader of such a layer, and the
+  colour of what bumped metal mirrors, which needs no look at what is in the way.
+- **What isn't in that depth has the light in the air** (`probe_in_air`, `PROBE_IN_AIR`): what blends,
+  glass, water, a crowd's cards, and a custom material that uses `discard`. 64 × 36 cells across the
+  picture and 32 away from the camera, each farther than the last, ask the probes once each: how much
+  light there is on average, and how much more towards x, y and z. A surface takes from them what it
+  faces and, blurred, what it reflects. A cell behind the farthest thing its part of the picture
+  shows has the light right before that, so nothing shows of a lit room behind the wall. It is only
+  made for a picture that shows such a thing.
+- **A reflection probe's faces** have a picture of the light as well, one of their own. A frame larger
+  than a texture has room for gets larger texels.
+- **Another normal than the surface's own gets another light.** A texel keeps how much more light a
+  normal gets that leans one way or the other (`probe_way`), so a normal map and a ball of few
+  triangles look as they do when every pixel asks. Metal and what is smooth keep the same of what they
+  mirror (`probe_sides`), or the bumps of a metal plate would show in no room but a sunlit one. That is only how
+  much lighter or darker, for the texture has no room for more: which colour, a pixel of bumped metal asks the
+  eight probes around it (`probe_bump_tint`), once the way it leans and once straight on. A normal that
+  leans away from what stands close by has more light as well, for that hides less from it: the joints of bricks stand out
+  more towards a corner. ⚠ How the light leans is shared among the sixteen texels as the light is, and each of them finds
+  it around another way (`PROBE_LEANS_WIDE`): by its own alone every texel was a dot on a wall of bricks, and a ball with a
+  normal map had a hard line wherever the next four texels of what a probe knows begin. ⚠ What the light is smoothed with, its normal is
+  smoothed with as well (`ProbeTexel.faces`): the light of eight places on a ball is that of a surface
+  that faces as they do on average, and a pixel that turned it from its own texel's normal would turn it
+  twice, which are steps on every ball.
+- **The light is even along a surface.** From one step of the grid to the next it changes by more than it
+  does in the world, for another eight probes are asked, and that would be dashes on a floor. So each
+  texel takes the light of eight places around it on its surface, up to a quarter of a metre away,
+  sixteen texels side by side take sixteen times eight others, and each then has what they found
+  together. A place behind something that stands out of the surface counts for nothing, so no light
+  gets around a wall in the picture either. The farthest places have next to no say, and one brings at most
+  sixteen times the light the texel has itself (`PROBE_EVEN_BRINGS`). ⚠ The floor by a door ajar goes on
+  outdoors in the sun: where every place counted alike, with all it had, that floor had squares.
+- **Nothing of it is kept for the next picture.** What moves drags no trail.
+- It lies below what the probes know, in their texture, because a lit shader has no slot for another
+  (`LightProbes.makeRoom`).
+
+#### What is far away
+
+From about twelve metres on (twenty at `high`) the probes stand three metres apart and more. None of them is in an open
+shed, and those outdoors do see its back wall: no rule can tell from what they saw that they don't know its light. By
+day it was white, at night a lit garage was black, a house had the colour of the lamps next door, and it changed on the
+way there. So probes have no say for such a place. From eight metres on (twelve) they stand a metre and a half apart.
+That is close enough for open ground and the fronts of houses, but not for the corners of a room or the two sides of
+its wall: a lit garage had dark smears along its edges, and the lawn behind its wall was up to 116 of 255 too light.
+There they have no say for what stands under something. The scene itself does.
+
+**On Windows without a graphics card's driver this is missing**: its software driver gets none of these rays ("Traps",
+`light_picture.findsFar`), so what is far away has the light the probes tell of, right in the open and wrong in a shed. The log says so
+once. Everywhere else:
+
+1. **`light_far_test`**: one of four texels sends a ray out from its place, 25 metres at most, and one up from the way
+   to the camera. The first says whether something shelters the place, the second whether it is seen from outdoors. In a
+   picture with none before it all of them do: a film had every other row of a lawn change in its first second.
+   Nearer than the wide grids (`PROBE_FAR_WIDE_STEP`) one of four groups of texels looks in a picture, up from the way
+   only where something is over it, and what they saw lasts five times as long (`PROBE_FAR_NEAR_LASTS`). What wasn't in
+   the picture before looks at once. ⚠ Whole groups rest, not texels here and there: a graphics card is through with a
+   group when its last ray is, and half as many rays in every group saved next to nothing.
+2. **`light_far_pick`** puts on a list what is sheltered and seen from outdoors, and every wall that is: a lit room next
+   to it lights the probes there. Past the last probe that is all that looks at anything but the sky: the ground a wall
+   faces may lie in its shade, and the sky's light doesn't know. Open ground stays as it is, and past the last probe it
+   has the sky's light.
+   Nearer than the wide grids it is only what has something over most of it (`PROBE_FAR_COVERED`). With all that is
+   sheltered there it cost up to five milliseconds more. ⚠ How much of a place's light is from rays has to change bit by
+   bit from one place to the next. Asked by whether a probe sees the place, the probes' light lay beside the rays' in
+   patches with hard edges.
+   **At night what a lamp lights there** has rays as far as the eight probes around it have unlike light
+   (`probe_far_unlike`): some stand before the door of a lit garage and others beside it, or behind its wall, and the lawn
+   between them has the mean. What a probe sees of the place counts once there, not three times as for its
+   light: right behind the wall only those inside the garage were left. ⚠ With rays for all that has more light than the
+   sky could give, a wall under ninety street lamps had dark patches a metre wide for seconds after a sign on it came on:
+   few rays find much of so many lamps, and the probes around it know them all alike.
+   Along the upper edge of that wall they know them unlike, and it has rays. Each of those looks through up to 128 things that
+   glow, as beside one of them (`PROBE_FAR_BESIDE_GLOWS`), and not 32 as elsewhere. ⚠ A lamp that no ray looks for is met by
+   chance alone, and so bright a find hardly counts until hundreds of rays are known: the edge was too dark for four seconds.
+   ⚠ What asks for no rays there leaves its probes' light among those of the places beside it (`PROBE_FAR_PROBES`): without
+   it the edge of a patch knew the lighter side of it alone, and light ran along the ground with who ran down a street.
+   **Seen from indoors** something is over everything, and most places keep what the probes have, to the end of a hall. But
+   a corridor two metres wide between lit and dark rooms had black and white frames from twelve metres on: the probes around
+   a place stood in those rooms, and none in the corridor. So the first ray goes to one of its eight probes there, picked by
+   how much each counts (`probe_far_hidden`), and a place that something hides from them gets rays (`PROBE_FAR_HIDDEN`).
+   One each and in every other picture is enough: the pass takes as long as its longest way, and eight one after the other
+   cost more than a millisecond however few places asked. How much is hidden is told by the looks of eight seconds
+   (`PROBE_FAR_WITHIN_LASTS`): walls stay where they are, and by those of half a second a pillar in a hall by torches
+   flickered. What the rays find counts only as far as chance can't have made it (`PROBE_FAR_WITHIN_CHANCE`): in a hall by
+   day the probes are right and smoother, and it got dark dabs. Where they are few, as at the edge of a door two texels
+   wide, each counts for more (`PROBE_FAR_WITHIN_COUNTS`). The probes are believed longer for it, up to
+   `PROBE_FAR_LIT_ENOUGH` rays. The faster one comes nearer the sooner their light is forgotten
+   (`PROBE_FAR_WITHIN_NEARER`): from afar a row of the picture is metres of a floor, and the light before a door lay on the
+   dark behind it for who ran there. The rays begin a hand's breadth off the surface (`PROBE_FAR_OFF`): the light in the
+   gap over a flat lamp lay on half a metre of the ceiling. The rule holds for the wide grids alone.
+3. **`light_far`** follows rays from those texels as a traced picture does, with the sun, the lamps, what glows and the
+   sky. From the third thing on chance ends a ray, sooner the darker those things are: a white room without a window
+   has much of its light from later ones. The sixteenth is the last, and the eighth in a film. In the open a film's rays
+   end at the third thing, with the light that the probes know there. ⚠ Every thing on the way sends out its rays in the
+   same few lines of the shader, the first one too: each such line has the whole walk through the scene in it, and
+   Direct3D 12's FXC took more than twice as long for the pass while the first thing had lines of its own.
+   ⚠ A character is a ball around each joint there, thicker than what it stands for, and a place on their skin lies inside of
+   it. So the rays of a texel go out through such a ball (`TRACE_OUT`), and through nothing else that is closed: ending there
+   they had no light, and everybody farther than eight metres away, or close to something that glows, had black arms or a
+   black face. A place inside of somebody large, in the mouth of a creature, has no roof over it by that.
+4. **`light_far_gather`** takes together what eight by eight texels found on one surface, and what the pictures before found
+   at the same place (`probe_far_before`). `light_far_show` makes it even and gives it to the texels.
+
+- **The rays go out in parts, each in a submission of its own** (`gpu/far_parts.zig`), and how they are cut changes no
+  pixel. ⚠ A still picture sends them nine times over, up to 64 one after the other from every texel, and all in one go that
+  took a fast graphics card more than a second at `low` in a closed hall ninety metres long. At `medium` its driver took it
+  for hung, and every program lost the card. Few texels take as long as many: what counts is how many rays one of them
+  sends in a part. So those are shared out first (`probe_far_cut`), and what they have found so far waits in a buffer
+  (`probe_far_sums`), to the last bit. In the first pass that is one ray to a part, and up to four in a small picture. The
+  first eight parts are waited for, and by the shortest of them the later passes have eight to a part, or as many as a
+  slower card gets in about 50 ms. In a window a texel sends eight at most, but all that have just come into view ask at
+  once: there the texels are shared out, up to 260 000 to a part. That is one part up to 1280 x 720, two at 1920 x 1080
+  (one at `low`), and eight at `high` at 3840 x 2160, and of those only as many have work as the list is long.
+- **What is close to something that glows asks it itself** (`probe_far_beside`, `PROBE_FAR_BESIDE`), near the camera too. A
+  probe right beside a flame has its light as strong as it is there, and what stood a step away took that for its own: a
+  pillar in a hall had an almost white band, as if it were a lamp, and where no probe stood close the wall behind a flame was
+  dark. Which wall it was went by where the grid fell, so each quality showed another one. So within two steps of the probes
+  `light_far_test` marks a place (`PROBE_FAR_LIT_CLOSE`), and it takes the way of the ones far away: a ray to a point of what
+  glows and one by chance, in every other picture. Each square of eight by eight texels notes the things close to it first, a bit
+  each, so hundreds of lamps cost no more than a few. ⚠ All 64 texels go through the list together: with one that went through
+  it while the others waited, a street with ninety lamps took up to a millisecond longer.
+  - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
+    chose, a hall's ceiling had an edge.
+  - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand
+    close together (`PROBE_FAR_TRUSTED`): those farther apart have daylight in a closed cave, and its end wall had a blue rim. And
+    never what is closer than a step of theirs (`PROBE_FAR_GAP`), there the ray goes on: in the gap between two rocks and the roof
+    none of them stands, the one over the roof was asked, and the ceiling had a pale blue patch.
+  - What it knew lasts as long as elsewhere, or a wall would shimmer at rest, and goes sooner for who comes nearer, as indoors.
+    It goes many times sooner where the rays of one picture say something else, as when a torch is carried past, and at once
+    where they plainly do. ⚠ Never for one find alone, or that would be all it shows, and only as far as the brightest one
+    can't have made the difference (`PROBE_FAR_LIT_LONE`): a narrow strip of ceiling has few rays, and took chance for news.
+    One find brings at most a tenth of what is known (`PROBE_FAR_LIT_FIND`), but where all of the light is such finds, as from
+    lamps behind the doors of a corridor (`PROBE_FAR_LIT_OFTEN`).
+  - ⚠ **What glows and is on its way counts as a light that leaps** (`Field.react`), as far as places ask it. A strip a few
+    pixels wide has too few rays to say by themselves that its light went: a flame that was carried past a pillar left it on
+    the pillar's side for seconds. There a few of them are enough that find light (`PROBE_FAR_LIT_FINDS`). They still have to
+    say so: with a short memory alone the strip flickered after the flame had stopped.
+  - ⚠ **A quarter of a second after a thing went dark nothing of its light is shown** (`shown_after`), also where it still
+    glows by less than one can see (`least_glow`). A sign that a game switches off to a ten-thousandth had half of its light
+    on the wall for a third of a second longer. But the places around it go on asking for ten seconds (`asked_after`,
+    `PROBE_FAR_BESIDE_DARK`): around a sign that blinks or a broken tube they would begin anew each time it comes back, and
+    the wall had red flecks.
+  - ⚠ A still picture forgets nothing sooner and has the usual limit for one find. It sends its rays over and over and nothing
+    in it changes, and the floor behind a lit door was too dark by a third.
+- ⚠ **The probes tell only the light that bounced to a surface.** Where a ray ends at them, the sun and the lamps that shine
+  straight on what it met come on top (`probe_straight`). Without them the wall around a sign had a darker disc by day.
+- **What was found stays with its place**, not with its texel, so nothing swims while the camera moves or turns, and
+  after a second there are some thousands of rays in each. The least that a picture brings is a share of its time
+  (`far_light_seconds`). Where nothing changes eight seconds last: with two the shaded wall under an awning was stained,
+  for one ray in many finds the sunny street. Where a thing moves, a lamp grows dim or the sun goes on fast it is two.
+  Where a light leaps it is 0.4, as far as its light goes and as far again (`gpu/light_leaps.zig`), and so it is where
+  something as large as a door begins to move or has done so. There no more of the rays from before count than the
+  shorter time would have brought: eight seconds have four times as many as two, and a lawn before a door that opened
+  stayed dark. So a lamp that goes out is gone in about a second, at every frame rate, and the wall of a garage stays
+  still while somebody walks about with a lantern forty metres away. Outdoors who comes nearer forgets sooner. A place
+  shares its rays with four texels to each side, and seen from afar the light before a garage lies on more of the lawn
+  than it does: who ran there came near with eight seconds of that. By how many metres smaller that part of the lawn
+  gets says how much is forgotten (`PROBE_FAR_SMALLER`), so a wall, and all there is in a large picture, keeps more of
+  it. After a cut the first picture has blotches, the eighth none that show. ⚠ It holds the world's origin and which
+  world it is (`Known`): both change under it. Each of the two pictures it holds has its own size, so a window that is
+  dragged, or drawn smaller to hold its frame rate, keeps what it knows.
+- **What isn't known for long has its turn up to four times as often** (`PROBE_FAR_YOUNG`), while that makes no more
+  than twice the rays there are for all: 25 pictures after a fast turn the lawn before a lit garage was still mottled.
+  A place is marked when it comes into view, and one in 60 of them loses the mark in each picture (`PROBE_FAR_YOUTH`).
+  By day only what is nearer than the wide grids has it: in a street that one walks along it cost half a millisecond
+  more. ⚠ It can't go by how many looks a place has: outdoors they are forgotten as fast as they come, and every place
+  stayed marked for good.
+- ⚠ **What was close to nothing that glows keeps few of its rays when a light beside it leaps** (`PROBE_FAR_KEPT`): they
+  know the light of before, and under the roof over a sign that came on the wall was too dark for half a second. With none
+  of them a sign that blinks came back in patches.
+- ⚠ **What was there before is asked which way it faced.** In a row of the picture with the floor behind a door is the
+  foot of the wall beside it, a few centimetres above its plane. While one walked past, that floor took on the wall's
+  light, a little more with each picture.
+- ⚠ **It is read from four rows, not from two** (`probe_far_remembered`). Down there one row of a floor is metres behind the
+  next. While one walks up to it, turns or looks up, a place lies between two of them in every picture. Mixed of those two
+  each time, the light ran from row to row: at 60 degrees a second the floor behind a door went from 32 to 47 of 255, and
+  took three seconds to come back. Between two rows the light goes the way it comes and leaves there, and never past either:
+  a sharper curve made that floor too dark. Where one of the four shows something else, two have to do.
+- **What glows is asked directly, as a lamp is** (`probe_far_ask`). Few rays meet a small panel by chance. The wall it lights
+  had blotches that drifted, and was as bright as day where a ray had met it, just after it came into view. So each place
+  sends a ray to a point of one thing that glows, chosen by how much it could bring there, on a side that is seen from
+  there (`TraceScene.listGlows`). A ray that meets it by chance has its light as well, and the two share it by how likely
+  either was to find it, so none of it counts twice. Of more than 32 things each picture asks every so manyth, and chance
+  finds the others.
+- **What one ray in thousands finds counts as if one in 165 did** (a third, `PROBE_FAR_FIND`, of `PROBE_FAR_SELDOM`),
+  and for a third of all that is known where rays are fewer, down to 64 of them. From a dark lawn one now and then gets
+  into the narrow gap between a garage's lamp and its ceiling, and brought as much light as all the others in two
+  seconds: the lawn had a bright fleck, and a strip of ceiling three pixels high was lighter for as long. The others may
+  have found nothing at all, so what the probes have counts as one of them. Two in one picture are held back together
+  (`PROBE_FAR_PAIR`), or the second got past and the ground down a street had a fleck. ⚠ With no other ray beside it a find counts
+  in full. A post one texel wide has none when it comes into view: held against nothing it had none of its light, and
+  then stayed dark. And of a few rays a third is less than one texel brings: held to that, a post was half as light as a
+  moment later.
+- **What has just come into view shows the probes' light until it has rays enough** (`PROBE_FAR_ENOUGH`). Beside a texel of a
+  wall there are others to share with, beside one of a twig there are none: while one ran down a street, posts and twigs were
+  dark in one texel and light in the next. ⚠ Where the probes are wrong that has to end sooner. They have a lit garage's light
+  on the other side of its wall, and the barn beside it had a bright stripe for some pictures. So the farther the two are
+  from each other the fewer rays it takes: 64 where they agree, few where the rays find many times as much. ⚠ That they find
+  less may be chance: of ten rays from a twig only one or two may get out between its neighbours, and it was black for a
+  picture. So there it goes by how unlikely that is (`PROBE_FAR_CHANCE`): four rays that find nothing are sure of it, of a third
+  of the light it takes 32. Those that the texel itself sends in one picture don't count for that, because they all leave from
+  one place, and between two twigs that cross that is a gap where none of them finds anything. All others count that its mean
+  is of, so a wall is sooner sure than a twig. And it goes over by how many times as light one is, not by how much: a tenth of
+  what is a thousand times too light still shows.
+- **A lucky find lights nothing up that has just come into view.** At night the side of a post, seen from its front, is a texel
+  wide now and then, and has nobody beside it. One or two of its eight rays found the lamp of a garage, and it was as bright
+  as that for a picture. So the two that found most count there for no more than all the others and what the probes have. And
+  its rays leave from where a pixel shows it (`probe_far_shown`): a texel says where its surface is at its first pixel, and
+  half a metre beside the post they had the light of what is behind it. ⚠ Only for one that is alone (`PROBE_FAR_ALONE`): from
+  a gallery in the shade one or two of eight rays find the sunny street, those are most of its light, and it was too dark for
+  some pictures. A post's edge that comes into view lies on the same surface as the post, so what counts is how many texels
+  of that surface have rays in this very picture. The gathering knows that, and the light's signs tell it how much would be
+  left without the two (`probe_far_with_left`).
+- ⚠ **Each texel counts for the rays it had itself**, which `cs_probe_far` puts beside its light. What has just come into
+  view sends eight and one that is known a single one. Where the gathering took its own number for all of them, one ray that
+  had found nothing counted for eight, and a twig in the light went black for a picture or two.
+- **It settles where a still picture has it.** Mixed with a little that is new in every picture and cut to a half float each
+  time, a wall far away was two to three hundredths darker: `probe_far_rounded` rounds it either way. And each chance of a
+  ray's way turns by itself from picture to picture (`probe_far_drawn`): turned together they met the same few ways in
+  however many pictures. In a white room a still picture has a little more light all the same, for it follows a ray to
+  the sixteenth thing.
+- **What is known ages, and no single picture ends it.** A wall three texels wide has a picture now and then in which
+  none of its texels looks. Cut down to a multiple of what that one found, the memory was gone, and the wall was white for
+  one picture.
+- **A still picture**, and the first of a film, knows of nothing before it and sends its rays nine times.
+- **Texels count for each other by how far apart their places are** (`PROBE_FAR_REACH`), not by how near they are in the
+  picture. Down a tunnel or on a floor seen from low down one texel is metres from the next, and with all of the block the
+  tunnel had one light from its mouth to its end.
+- **Where one lit window or garage lights a place the probes are believed longer** (`PROBE_FAR_LIT_ENOUGH`). One ray in
+  a hundred finds that light, and until one has, all are too dark alike: what a post had just uncovered of a wall at night
+  was a dark patch. So rays that find less than the probes have need eight times as many to say so. The probes tell where
+  that is, by having more than the open sky could give (`probe_far_lit_by_few`), and only the first of the wide grids is
+  good enough for it. ⚠ Not by day: there light comes from everywhere and a few rays are right, and what came into view
+  while one turned had too much of the light of the sunny street, which the probes gave it. Nor where rays find a
+  tenth of it and less (`PROBE_FAR_LIT_LESS`): the side of a post that turns away from the garage is dark.
+- **While one runs, rays go on by themselves in such a place** (`probe_far_runs`, `PROBE_FAR_ITSELF`), and a find counts in
+  full. The probes ahead are new then and take seconds to have all of that light, so what rays had from them at the third
+  thing was too little, and a wall behind a tree was too dark. Not for who walks or stands: the wall across from a garage
+  is even because its rays end at the probes.
+- **What has more light than the open sky could give is asked at once** (`probe_far_brighter`). Else a place is asked only once
+  test rays have met something near it, and after a cut few have looked yet. The probes had the light of a lit garage on the
+  lawn beside it, and for twelve pictures that was a bright dash. At rest that is up to six in a hundred more places, by day
+  less than one, and a picture's rays are as many as before. A black sky counts as a very dark one
+  (`PROBE_FAR_SKY_LEAST`): held against nothing all light is too bright, and seven times as many places asked.
+- **Rays have all the say soon after they begin** (`PROBE_FAR_SOON`). Where a finer grid gives way to a wide one the
+  probes' light is part of either, and rays took the place of no more of it than the wide one had: up to a quarter of
+  that was left. A probe four metres off saw into a lit garage past its corner, and the end of the next house had a
+  patch of that light, at rest and more so while one ran up to it. They have it all after the first quarter of that way,
+  before the wide one says much. ⚠ What has just come into view keeps the longer way (`probe_far_say`): its few rays are
+  held down, and alone they left a post too dark.
+- **In the open they may be farther apart** (`PROBE_FAR_WIDER`, `PROBE_FAR_APART`). One ray in a hundred goes over from
+  the front of a house into a lit garage across the street, and that wall was cloudy, however long one stood there. Seen
+  aslant a texel beside another is metres away, so next to none counted for it. How open a place is says how much of the
+  sky it sees (`probe_far_open`). ⚠ Not under a roof: behind a hangar's door light changes from one step to the next,
+  and with the same reach it was washed out there. Nor for a texel without rays enough of its own: with those of the
+  next post along the street it seemed to have them, and was lit like that one for a picture. And most of what was left
+  came from what rays find late on their way, which is why they end at the probes: not sooner than at the third thing,
+  or a front in the shade lost the light of the sunny ground before it.
+- ⚠ **What is that far off and much brighter doesn't count** (`PROBE_FAR_ALIKE`). Only two places on the way there are looked at
+  for something in between. The side of a garage is a few pixels wide from its front, and the lawn beside it is on one
+  plane with the lit floor: it was lighter than 100 of 255 where it is black, at rest. And the light of a sign on a wall
+  was frayed and went on under its ledge. An even wall is never three times as bright a few texels on, but for chance.
+- **Texels go together by the way they face too**, not by their plane alone (`probe_far_alike`): the jamb of a door is a
+  few centimetres deep, and the wall beside it lies no farther from its plane. The floor on both sides of a wall is one
+  plane as well: what has something else in between, as one sees it, doesn't count.
+- **A shelf a pixel high has the light found right behind it.** It is the second surface of its texels, which have rays for
+  the first alone. In the open, and more than two metres before that (`PROBE_FAR_TOGETHER`), it keeps the probes' light.
+- ⚠ **The sun's own shadows end sooner.** Past `shadow_distance`, 40 m by default, it shines through the roof of a house
+  onto its back wall and hides what is found here. A game that shows houses from afar gives its sun a longer one.
+- **The price goes by what is on the list**, and it has a limit (`far_rays`). What has just come into view gets up to
+  half of that first, eight rays each at most. A place that is known already gets one ray, or more of them where few
+  ask: a garage far away is a few pixels, and few rays meet a small lamp in it. Where there are more texels than rays,
+  blocks of sixteen by sixteen have their turn in one of 2, 4, 8 or 16 pictures (`probe_far_turns`), and nothing is
+  gathered for the others. In a room there is only the test. What rays have nearer than the wide grids costs an Apple
+  M5 at 1920x1080 no more than 0.2 ms at `low` and `medium` before a lit garage, in a street and in the open field, and
+  0.5 to 1 ms while one walks past that garage at night. At `high` it is 0.75 ms before the garage, about one in the
+  field and two on that walk. A street costs a millisecond less there, for `high` has no more rays than `medium`.
+- ⚠ **Where rays begin can be inside of something.** A hundred metres away they begin twelve centimetres off their surface,
+  and a house may stand two over its lawn: a pixel that looks under its edge had all its rays in there, and a black line lay
+  along the foot of the house. Such a texel finds nothing (`probe_far_inside`), and has the light of those beside it. It is
+  asked where a texel shows more than 25 cm of its surface, and always where it has just come into view: there all of its rays
+  leave from this one place, and the foot of a mast was black for a picture.
+
+### The shade where things touch
+
+The probes stand a step apart, so what is nearer to a surface than that keeps light from it which
+they still have: a wheel or a foot would float. `shaders/light_contact.wgsl` finds by the frame's own depth
+how closed in each surface is, in every picture with bounced light, and the picture of the light is
+darkened by that. No field turns it on or off.
+
+- **Only light that has bounced gets less.** What the sun or a lamp lights stays as it is, and so does
+  what glows. "Ambient occlusion" (`ssao`) darkens all of a pixel instead, so it is for the look and
+  not for this.
+- **Each texel of the picture of the light looks around**, on two ways across the picture and back, as far as
+  85 % of the finest grid's step, 0.75 m at most. It ticks off in 32 equal parts of its light which of them
+  something stands in (Therrien and others 2023, "Screen Space Indirect Lighting with Visibility
+  Bitmask"). A thing counts as 0.35 m thick, so light still comes in behind the edge of a chair, and as
+  0.6 m where it hangs low over the surface, as the bottom of a boat; but right beside the surface as no
+  more than 0.1 m (`PROBE_OPEN_EDGE`), for a round thing is thin at its rim. What the next place out sees
+  past to something well behind is a leg or a post, and no deeper than three times as far as it is to the side
+  (`PROBE_OPEN_SLIM`). ⚠ As a slab 0.35 m deep it left a dark smudge on the floor beside each leg of a table.
+  The places on a way, six at most,
+  are each at least twice as far off as the one before it, so the nearest are a pixel or two away at any
+  size of the picture, and far from the camera, where that way is a few pixels long, there are two or three.
+- **The farther off a place is, the coarser the depth it is looked up in** (`light_coarse`): of four levels,
+  each with the farthest of two by two of the one before, the one that has a texel for about a third of the
+  way there. ⚠ By the finest depth a thin thing far off, as a table's leg, stands there for one of sixteen
+  texels and not for the next, which are blots all under the table. The farthest of a block has no leg,
+  but the table's top. And each look lands somewhere else in as wide a block as that level's texels are,
+  or the blocks' own steps show as streaks. Where is told by the texel alone, never by the frame, so what
+  stands still doesn't flicker.
+- **Sixteen of them look sixteen ways, each from another distance on**, four by four in a pattern that
+  repeats (four rows of eight, where every other one asks), and each then has what
+  all sixteen found (`cs_probe_show`), so no grain and no streak is left. ⚠ Those whose ways lie side by side
+  begin far apart (`probe_ask_turn`): with one beginning for four of them, what stands just there hides
+  all or none of a quarter, which is a dab. Only those on its own surface
+  have a say, by the plane it lies in and by how far along it they are.
+- **What is half closed in has more than half of the light**, since what stands in the way is lit too.
+  Next to where things touch, what is in the way is dark as well, and it has less (`PROBE_OPEN_SHUT`).
+- **A rough surface's shine gets less too**: it is the same light, and seen from low down a lot of it.
+- What has the light in the air has no such shade, nor has what is so far away that the step is under two
+  pixels wide, a reflection probe's picture or a path traced one.
+- Only what the picture shows can keep light away: at the picture's edge the shade fades as what
+  throws it leaves.
+
+### Stills and live pictures
+
+A picture that is read back (`zigame screenshot`, a test, a thumbnail) has probes
+of its own. They forget everything, learn from nothing until they rest, and then the picture is
+drawn: it is the same every time, whatever was on the screen before. That takes about a second. It
+also takes its own captures for the `ReflectionProbe`s, because they show the light around its
+camera, so it leaves a window as it was. A window's probes learn while it is drawn, a few rays a frame.
+
+The pictures of a recording (`zigame capture --replay`, the editor's Record) have probes of their own
+that go on from one picture to the next, as fast as a window's would. So their light doesn't flicker,
+which stills one after another do: a camera a millimetre farther on settles on light a little
+different. Only the first picture and one after a cut wait until all is learned. The run is the same
+every time, and so is its light (`Session.film`). A window goes on afterwards with the light it had.
+
+A photo that a game takes of itself (`zigame.photo.take`) has the light its window shows, as far as that has
+come, and waits for none. It is drawn up to 32 times, but the probes learn nothing from any of them, and the
+window goes on as if there had been none (`bounced_light.Photo`). Where that light is of another place, in
+the step after a leap or a change of level, or where there is no window, the photo has a still's light. Its
+first drawing makes that, and the others keep it.
+
+So have the pictures that are drawn to be measured (`zigame perf`, `bench`; docs/TESTING.md → "Why is it
+slow?"), which learn as a window's do. A lamp the report puts out to find out what it costs stays lit in
+the window beside it.
+
+### Coming in behind the frames
+
+The light has 25 passes of its own, and every surface that reads it is drawn through another form of its
+pipeline. A driver that has kept them hands them over in a moment. One that sees them for the first time can
+take half a minute, and a window that is empty for that long looks broken. So a live window, a game's or the
+editor's preview, never waits longer than about a second for this light (`gpu/light_behind.zig`):
+
+- **The first picture waits a second at most**, a quarter of one for the pass that takes longest: when that
+  one was kept, so were the others. If all is there by then, the light is in the first picture.
+- **Else the frames are the ones with `bounced_light` off**, pixel for pixel, until nothing of it is missing.
+  Workers make its passes, and then the other form of whatever the frames are drawn through
+  (`pipeline_share.Twin`): surfaces, decals, crowds, effects, lit fog, a game's own shaders.
+- **Then the probes learn for up to two seconds**, unseen, and the light comes in over two thirds of a second. It
+  begins at nothing for all that has it, polished floors, metal, glass, fog and smoke as well: each has as much
+  of what it would have without the light as the light still lacks (`probe_lacks`), by the rules it has then. A
+  `ReflectionProbe`'s picture goes over as slowly. From one to the other it goes evenly by how bright that is
+  on the screen, and a frame brings a tenth at most: no step, however dark a hall gets and however slow the
+  machine is.
+- **A game that goes from `low` to `medium`** keeps `low` until `medium` is ready, and then has it. One that
+  switches the light on has it come in as at the start.
+- **What comes into a scene that has the light has it from its first picture on.** A frame waits for a
+  pipeline that nobody foresaw, as it does in a scene without this light ("Spikes").
+- **A picture that is read back, a recording and a measurement wait for all of it**, `zigame run --watch`
+  too, so they are the same on every machine.
+
+### Cost
+
+`zigame perf <dir>` tells it as one cost, `bounced_light`, and
+`zigame bench <dir> --render 1920x1080` lists the passes. `probe_rays`, `probe_blend` and `probe_shows`
+are what the learning takes, nothing once every probe near something has had its rounds. For about 20
+seconds after a change they go on by turns, while the picture hardly moves. What the surfaces ask
+goes on for as long as the light is on, in `light_asks`, `light_few` and the passes beside them, and a little of it in `main`: every lit
+pixel looks at eight probes, at sixteen where two grids meet. A pixel in a gap looks at up to 24 more,
+0.2 to 9 % of a picture's do. `light_contact` is the shade where things touch: half as wide and high
+as the picture, and as dear in every scene. In the first 300 pictures after loading all of it together
+adds 3.0 ms a frame at `low`, 4.3 at `medium` and 6.8 at `high` in a furnished room, 2.5, 3.5 and 4.7 in a kitchen, and 4.5,
+5.7 and 7.7 where four figures stand in the room (a Radeon RX 6800M at 1920x1080). About a quarter of that is the learning,
+and goes once the light has settled. A Mac's built-in graphics pay clearly more.
+On the processor what moves counts, not what is there: ten thousand things that stand still
+cost next to nothing, and most of what five hundred moving ones cost goes to finding out which
+probes they light.
+
+`gpu/light_gate_tests.zig` holds five scenes (`tests/light/`: a furnished room, a courtyard, a cave, a
+street at noon and at dusk) against the path tracer's pictures of them. Open them in the editor to
+see what it does. It moves the room about by eighths of the probes' spacing too: what stands at a
+window has its light wherever the probes come to stand. `gpu/light_even_tests.zig` holds how evenly
+light comes and goes: how far apart squares side by side are on their way, in every picture of the
+first second.
+
+### What is left
+
+A crowd and mesh particles take bounced light but throw none. Nor does cloth, and it is in nobody's
+way: a curtain that has to darken a room needs a board behind it. Glass is not in the way of light and
+doesn't colour it, whether it blends or has more than half of `transmission`, and throws no shadow, in a
+project from 1.0 either ("Glass lets light in"); where a map says which part of a material is glass, all
+of it is in the way. Of the depth in a surface and what wears it rays
+know nothing: snow throws no more light on than the ground under it. Fog throws no light on, doesn't
+dim what the rays bring back, and farther away than `air_distance` has the sky's light even in a tunnel. A lamp much smaller than a
+grid's step that lights a corner behind furniture lights it softer than it should. Under what stands
+lower over the floor than a grid's step, as a sofa, the shade is a little lighter than it is where
+the thing touches the floor. A room shut but for a gap of a few centimetres is darker
+than it should be: no probe stands where that light comes in. A mirror indoors is as blurred as the
+probes know the room. At `low` a groove one or two pixels wide breaks into dashes, for a texel of the
+light covers more than it: who wants the finer light picks `medium`. At `low` one compartment of a shelf may be a little
+darker than the next, where a probe stands in it and only those out in the room see into the others.
+
+## The scene rays are traced through
+
+Bounced light and the path tracer ask what a ray meets. Neither needs a graphics card that traces
+rays: compute shaders walk trees of boxes, on every GPU the engine runs on and in the browser.
+`gpu/d3d12_fxc_pipelines_tests.zig` builds them with Direct3D 12's old compiler, and says what takes
+it over a second; `node tools/web/check.mjs` draws a scene with them in Chrome.
+
+| File | What |
+| --- | --- |
+| `gpu/trace_bvh.zig` | the tree: four boxes to a node, 64 bytes, built on the CPU |
+| `gpu/trace_mesh.zig` | a mesh in the order of its tree: 64 bytes a triangle, and the nodes |
+| `gpu/trace_scene.zig` | meshes, the instances of them that stand in the world, the lights |
+| `gpu/trace_pool.zig`, `gpu/trace_tiles.zig` | the one buffer all meshes share, and a small copy of every material's pictures |
+| `gpu/trace_collect.zig` | what a `World` has in it, told to a `TraceScene` |
+| `shaders/trace_scene.wgsl` | the walk, and what a surface is where a ray met it |
+
+**Two levels.** Every mesh has a tree of its own, built once and off the frame where the build has
+threads; until it is ready rays pass where it stands, or still meet what it takes the place of, as
+ground does that gets finer around a camera. Two more trees lead to the instances: one of what
+stands still, made again only when enough has come or gone, and a small one of what moved lately.
+That one is stretched around its things every frame they move, and made again when they are others,
+when it has got loose, or after sixteen frames. Moving a mesh writes its record and that small tree,
+never a triangle.
+
+**A ray always comes to an end.** A walk takes 16,384 steps at most (`TRACE_STEPS`), more than four times what a
+wood of 2,000 crowns with 40,000 leaves each needs, and it stops where more nodes wait than there is room for
+(`TRACE_STACK`). A sound tree never gets there. A damaged one may lead back to itself, and a card that goes
+round in it for ever is taken from the program: so what was met until then is what there is.
+
+**A pass that traces** gives its bind group 1 to the scene (`TraceScene.layout`, `bindGroup`),
+includes `shaders/trace_scene.wgsl` and calls `trace_closest`, `trace_seen` (what a camera sees),
+`trace_blocked` (what a shadow asks) and `trace_surface`: position, normal, colour, metal, roughness
+and glow, vertex colours and pictures included. Rays in hardware would replace `trace_walk` in that
+file and the trees behind `trace_scene.zig`, and nothing that uses them.
+
+**What is in it:** the built-in shapes, glTF models, `Terrain` from noise and from height maps, voxel
+ground, planets and what is scattered on them, opaque water, skinned characters, and cloth. A volume
+set into a landscape is its ground for rays as well: the map is open there, and what nobody dug has
+the landscape's materials.
+Light that bounces needs less detail than a picture does, so it gets a model's coarser detail level
+where that strays little, ground in wider steps farther off, a character as a rounded box around
+each joint (`Surface.ball`, "What is far away"), a face at rest whatever shapes it wears ("Morph targets"), and no cloth. A traced picture has
+every one of them as it is drawn, shapes for this picture alone too: it moves the triangles itself
+(`wornOf`), for no ray reads the vertices a frame draws. **What isn't:** see-through surfaces, sprites, particles, decals, the depth in a
+surface, its detail map and what wears it, crowds, what a `TerrainScatter` grows, the waves of water, pictures
+on a second UV set, and what a custom shader does to its surface (the `Material`'s own values stand in for it).
+
+⚠ A world is listened to, never rebuilt: a frame looks at what was written or moved since the last one
+(`World.changesSince`, `WorldMatrices.movedSince`) and at nothing else, however much there is. What
+moved, came, went or got another mesh is there in the same frame; another material once the collector
+gets to it, a thousand things a frame. `trace_collect.zig`'s `listen` is the one place that decides
+whether something has to be looked at again, so a new way of drawing a mesh joins there.
+
+Everything fits WebGPU's default limits: two storage buffers, one uniform buffer, one texture. A world has
+room for 120 MB of triangles, about 1.6 million, and 800,000 things. What finds none is left out, the log says
+so once, and it comes in when something else goes.
+Pictures take 384 MB at most. For bounced light each is copied into 64 x 64 texels. For a path-traced
+picture it is 1024 x 1024 while there are 96 at most, and 512, 256 or 128 with more: 6,144 fit in, and of
+more than those the log says once how many are left out.
+
+## Path tracing
+
+`zigame screenshot <dir> --path-traced [<samples>]` (the `screenshot` tool's `path_traced`) makes the
+picture as light itself would: from every pixel paths are followed back from surface to surface,
+each lit by the sun, the lamps, the spots, the sky and what glows, with soft shadows, until they find
+the sky or fade out. 256 samples a pixel take seconds; more take the grain out of dark corners. It is
+for a still: a picture for a store page, or to see how far the live light is from the right one.
+
+It is also what the engine's quick lighting is held against. Surfaces answer light as `pbr.wgsl`'s do,
+so its picture and the drawn one differ only in how light gets around, but for what the list below
+names. Two things keep it honest
+(`gpu/path_tracer_tests.zig`): inside a closed box that glows the light has to be `glow / (1 -
+colour)` everywhere, and a floor under a glowing panel has to be as bright as the integral worked
+out by hand.
+
+- It draws over the opaque part of the frame, at every pixel of the picture whatever the project's
+  "Render scale" is. Glass, sprites, particles, decals, the HUD and post-processing come after it, as over
+  any other picture.
+- The sky behind it and the fog and haze before it are the drawn picture's own (`shaders/path_shown.wgsl`).
+  On its way from one surface to another light goes through none.
+- An unlit surface, a crowd and what a `TerrainScatter` grows keep their drawn look. No ray meets the last
+  two, so the ground under those trees is in the sun. A toon material looks like the plain one it is
+  made from, and so does one with a custom shader. Of a material's layers (clear coat, sheen, brushed
+  metal, a thin film, a coloured highlight, light through leaves) nothing shows, nor of the depth in a
+  surface, its detail map and what wears it: car paint, velvet, trees, deep stones and snow look better
+  drawn.
+- `ambient_intensity` scales the sky's light on matte surfaces, `reflection_intensity` on glossy
+  ones, as in the drawn picture. With no `Environment` an even sky of the flat ambient's strength
+  stands in.
+- After a matte bounce a surface is at least 0.3 rough and the sky a little blurred: bright specks
+  from light no picture could show with so few samples stay out of it.
+- The graphics card gets it in pieces of about 50 ms (`gpu/path_pieces.zig`): it draws nothing else
+  while it makes one, and after two seconds a driver takes it for hung. If it stops answering all the
+  same, the picture ends with an error that says so, unless wgpu-native ends the process first ("GPU
+  errors").
+- In the editor the agent's picture is made between the window's frames, for about a third of the time
+  and for more of it while the window is hidden (`ops/path_trace_background.zig`, `gpu/path_job.zig`):
+  the game goes on and other calls are answered. It shows the moment it was asked for, but for what is
+  drawn over it as it is when it is done: the HUD, the screens, the debug layers, crowds, GPU particles, and
+  cloth, which can be there twice if it moved meanwhile. A second one waits its turn. What
+  would keep the agent waiting for minutes, more than 600 million paths (289 a pixel at 1920x1080) or a
+  picture larger than 3840x2160, is left to the command line: the answer spells the command out.
 
 ## Shadows
 
@@ -4279,8 +5496,9 @@ piece and are drawn whole whenever their window moves, which is whenever the cam
 
 **A picture somebody asks for** (a screenshot, `probe_pixels`) keeps none either: its maps are drawn anew,
 and the window draws all of its own again after it, where they lay and as large as they were. A film goes on
-from its own last picture, and what is drawn to be measured from the measured one before it. In a picture
-asked for, and in the window's first after one, a `realtime` mirror's lamps have maps for eight of each.
+from its own last picture, whatever was asked for in between, and another film begins anew. What is drawn
+to be measured goes on from the measured one before it. In a picture asked for, and in the window's first
+after one, a `realtime` mirror's lamps have maps for eight of each.
 
 **Not to the last pixel.** Once the camera has moved, a kept map's texels may lie a fraction of a texel from
 those of a map drawn anew, so single points on a shadow's edge can differ from a picture that kept nothing,
@@ -4334,11 +5552,11 @@ through the depth, closer together where they start. Between two steps on either
 times more, at most twice for a light: 24 reads of the depth in the open, 32 at most. Every pixel takes the same
 steps, so there are no dots in a shadow or at its edge, with or without TAA; far from what throws it, the edge
 of a thing thinner than a step can be a little stepped. Where a light is hidden, and only there, it works out what
-each light brings through the shadow maps, and multiplies the picture with one less the hidden lights' part of the
-whole; a surface's own colour is in both, so it need not be known. A light with `cast_shadows` off throws
-none, and where a pixel is half as wide as the reach nothing is drawn. Fog and the air lie over it as over the
-surface. Places are counted from the camera and not from zero (`Rays` in `environment/air.zig`), so the shadows
-are the same kilometres out.
+each light brings through the shadow maps, and the light from around as the surface has it (the sky's, or what
+bounces), and multiplies the picture with one less the hidden lights' part of the whole; a surface's own colour is
+in both, so it need not be known. A light with `cast_shadows` off throws none, and where a pixel is half as wide
+as the reach nothing is drawn. Fog and the air lie over it as over the surface. Places are counted from the camera
+and not from zero (`Rays` in `environment/air.zig`), so the shadows are the same kilometres out.
 
 The shader issues four independent depth reads together. It computes the distances one at a time
 to preserve rounding at pixel edges, skips groups that stay on the same side and checks crossings
@@ -4550,15 +5768,29 @@ is the one it shades with. For the lamps the air and the effects take the bias i
 **A game's own shader may ask for the sun at another place** than the one it draws, as water does for its bed. The
 drawn pixel's normal says nothing there, so `sun_normal_at` takes the one that is handed in with the place, and
 1.0's bias where that is zero. Only a game's own shader is built with this question (`SUN_ASKS_ELSEWHERE`), and only if its text
-may ask it (`gpu/sun_asks.zig`, "Custom materials").
+may ask it (`gpu/sun_asks.zig`, "Custom materials"). **On Direct3D 12 such a shader draws a soft sun's shadows with a hard edge**,
+and so does one that asks about its own place more than twice, or in a scene with a `Weather` more than once, for the film of water asks
+too (`ForwardPipeline.keepsHardSun`): FXC takes half a minute for all those rays, at every start.
+
+**Where Windows draws in software** (headless, on a machine without a graphics driver) the hard edge comes sooner, for its driver gets
+the rays wrong ("Traps"): in a shader that asks more than once, in a scene with a `Weather` in one that asks at all, for the film of water
+asks too, and in the ground of a terrain with ground materials (`height_ground.sunsOf`), which it drew nearly black under either sun
+where light bounces. Without that light it draws the ground right, and two questions as well; but the light comes in
+behind a window's frames, each shader made from the text of the one before it (`pipeline_share.Twin`). A text that changed
+with it would be compiled by the frame that asks, and the shadows' edges would turn hard before the player's eyes.
+
+**No AMD, Intel or Qualcomm card has been tried through Direct3D 12**, which zigame takes on Windows only where there is no Vulkan driver.
+If the ground turns nearly black there, a graphics driver with Vulkan helps the player, and `shadow_softness` 0 on the sun's `Light` the
+game: every shadow of that sun has a hard edge then, and Direct3D 12's shaders none of these rays.
 
 **A shader ends with who asks in it** (`gpu/sun_asks.zig`): `own`, where every pixel asks once, at the top, for itself and for no
 other place (lit surfaces, layers, ground, crowds), `sides`, where a hard sun is asked about light by light, for a leaf may ask from
-its other side (most of a game's own shaders), `alone` (decals, contact shadows), or `elsewhere`. Only the last two hold the rays a
-second time (`shaders/sun_alone.wgsl`). No pixel ever came by that copy in the others, nor by a second one of the hard edge's reads,
+its other side (most of a game's own shaders), `alone` (decals, contact shadows), or `elsewhere`. What only a soft sun needs stands
+there too (`shaders/sun_soft.wgsl`), and on Direct3D 12 it is left out under a hard one ("On Direct3D 12 the start is another one").
+Only the last two hold the rays a second time (`shaders/sun_alone.wgsl`). No pixel ever came by that copy in the others, nor by a second one of the hard edge's reads,
 but Direct3D 12's FXC took its time for them: 1.8 times as long for a lit pipeline as with the filter that a soft sun had before, and
-up to three times for a custom one. With each once it is 1.2 to 1.4 times, and 1.15. `lit_ahead_tests.zig` and `sun_asks_tests.zig`
-count the copies. What the light asks late in the shader costs more than the same at the top.
+up to three times for a custom one. With each once it is 1.2 to 1.4 times, and 1.15. Under a hard sun, without the rays, it is two
+thirds. `lit_ahead_tests.zig` and `sun_asks_tests.zig` count the copies. What the light asks late in the shader costs more than the same at the top.
 
 `sun_meets_render_tests.zig` holds closed rooms dark, surfaces alone without a stripe, the foot of a lit wall without teeth,
 shadows to the foot of a post, slats, bars and a pipe on its wall without a row of dots, and a wide sun in coarse maps to 1.0's picture.
@@ -4573,7 +5805,9 @@ with more than half of `transmission`, as a glTF file's window pane has, lets th
 (`ResolvedMaterial.letsLight`, `DrawCommand.lets_light`). Two kinds keep their whole shadow: glass that glows, and a
 material whose **map** says which part of it is glass, such as a car of one material with its windows in the map. The
 shadow pass doesn't read that map, and a car without a shadow is the worse fault. Glass keeps the rain out all the
-same. In a project from 1.0 it throws a solid shadow until its `glass_lets_light_in` is on.
+same. In a project from 1.0 it throws a solid shadow until its `glass_lets_light_in` is on or the scene has bounced
+light: that goes through glass ("Bounced light"), and with a shadow on the floor the walls would be lit by a patch of
+sun that isn't there.
 Neither tints the light nor throws part of a shadow. `glass_shadow_render_tests.zig` holds the ground behind a pane as
 light as without it, under the sun and under a lamp.
 
@@ -4590,7 +5824,7 @@ is the light's radius in metres, carried in `GpuLight.param_w` into `spot_params
 existing light — keeps the fixed 3×3 tent (a hard single-cascade sun keeps its bias in metres,
 `sample_cascade`'s `single`). Point lights ignore it.
 
-`pbr.wgsl`'s `sun_pcss` / `spot_pcss`, per fragment: a **blocker search** of 16 Vogel-disk
+`sun_pcss` (`sun_soft.wgsl`) and `spot_pcss` (`pbr.wgsl`), per fragment: a **blocker search** of 16 Vogel-disk
 `textureLoad`s over the widest penumbra anything between the light and the receiver could
 throw (capped at 64 texels), averaging the depths nearer than the receiver (none → lit);
 the **penumbra** from the gap — the sun's map is orthographic, so metres are the NDC gap ×
@@ -4610,7 +5844,7 @@ times as wide as the sun's disc makes it by calculation. A spot 12 m up the same
 **Only an edge reads the map.** Nearly every pixel's 48 reads are answered alike: in a room all of them
 hit the roof, on open ground none hits anything. The sun's map is therefore known in **blocks** of 8x8
 texels as well (`gpu/sun_blocks.zig`, `sun_blocks.wgsl`): for each the nearest and the farthest depth
-within 2, 10, 18, 34 and 66 texels of it. `sun_known` in `pbr.wgsl` asks them first:
+within 2, 10, 18, 34 and 66 texels of it. `sun_known` in `sun_soft.wgsl` asks them first:
 
 - nothing within the search is nearer to the light than the pixel: lit; all of it is: dark;
 - else the nearest depth says how wide the filter can be at most. All lit within that: lit, since a
@@ -4634,7 +5868,8 @@ the sampler calls everything else lit, the reaches count the texel a read beside
 along, and where the window's edge would hold a read back the blocks know more than it sees, never less.
 `sun_blocks_render_tests.zig` draws a room, a fence, a wire, a low sun, things that move and one to four
 cascades both ways and holds them to each other byte for byte, and `sun_blocks_lookup_tests.zig` asks the
-lookup itself at four million places of made-up maps.
+lookup itself at four million places of made-up maps. There an answer counts as right too that the reads give a rounding nearer or
+deeper: Metal subtracts in another order where the blocks are asked.
 
 **Where shadows meet what throws them** a pixel asks right beside the surface it is on, with next to no bias, and any ground the
 light falls on aslant is before itself in a block. So such a project's blocks know a **bound** in the place of the nearest
@@ -5280,8 +6515,8 @@ Of the screen-space effects: SSAO darkens every light, not only the ambient term
 after lighting); depth of field has no near field (a blurred foreground does not spread over
 an in-focus background); TAA's neighbourhood clamp drops detail thinner than a pixel. Run
 together the effects are memory-bound (the cost table above) — a two-channel velocity target is the obvious saving. The browser build runs the
-same shaders, but `node tools/web/check.mjs` only exercises the default frame, so of the
-effects only the reflections have been compared there ("Screen-space reflections", below).
+same shaders, but `node tools/web/check.mjs` only exercises the default frame and bounced light, so
+of the effects only the reflections have been compared there ("Screen-space reflections", below).
 
 ## Render scale
 
@@ -5755,7 +6990,7 @@ rebuilds the scene bind group, which everything collected earlier would name sta
 | `toon_bands` | 1 | lit bands the light steps into (1–4): one is the two-tone shadow/lit, each more adds a step |
 | `toon_thresholds` | `[0.5, 0.72, 0.88, 0.96]` | where band `i + 1` begins on the **half-Lambert** scale (`N·L × 0.5 + 0.5`: 0 facing away, 0.5 the terminator, 1 facing the light) |
 | `toon_softness` | `0.04` each | half the width of each band's edge on that scale; 0 is a hard step. The first also widens a cast shadow's edge (below) |
-| `shadow_tint` | `[0.55, 0.5, 0.7]` | multiplied into the base colour on the shadow side; the shadow keeps `TOON_SHADOW_LEAK` (half) of the light's radiance so a tint reads (`pbr.wgsl`) |
+| `shadow_tint` | `[0.55, 0.5, 0.7]` | multiplied into the base colour on the shadow side; the shadow keeps `TOON_SHADOW_LEAK` (half) of the light's radiance so a tint reads (`pbr.wgsl`). It keeps that where the light doesn't get as well, so in a dark room a toon surface is brighter than what stands beside it; a darker tint in the materials for such rooms helps |
 | `rim_width` / `rim_color` | 0 / white | a band along the silhouette where `1 - N·V` passes `1 - rim_width`, brighter on the lit side |
 | `specular_size` / `specular_sharpness` | 0 / 0.8 | a painted dot where `N·H` is within `size / 2` of 1, its edge as hard as `sharpness`; only on the lit side, and only on a glossy surface: whole up to `roughness` 0.25, none from 0.5 (the default) |
 | `ramp_texture` | none | a PNG or JPEG (sRGB) sampled across `u` by the light value; its colour replaces the bands AND the tint (a hand-painted gradient); group 1, binding 5 |
@@ -5814,6 +7049,11 @@ Add a `Fur` to a `MeshRenderer` to grow a coat over the skin. A sphere with
 Use `length` for metres, `density` for hair cells across a UV tile and `layers`
 (8 to 96) for the maximum number of samples from skin to tip. Disabling the coat
 or setting length or density to zero skips it.
+
+Where light bounces (`bounced_light`), a hair has the light that arrives at the skin it grows from
+(`fur_around` in `fur_light.wgsl`), so an animal in a dark room has none of the sky's. What bounces off the
+animal does so off its skin: rays meet the body and no hair. Without it the coat has the sky's light
+everywhere, as before.
 
 Each picture draws the hair by chance, and smoothing over time (`taa`, or the `temporal`
 upscaler) makes strands of it. While a pet turns, `coat_past` of `temporal.wgsl` and
@@ -6159,15 +7399,23 @@ and returns linear radiance and alpha. `Surface` carries `world_position`, `norm
 (the engine's own PBR of that surface, with the metal, roughness and occlusion `in` holds; call it
 once and unconditionally: it samples the maps, and Direct3D 12 can refuse it inside a `switch`),
 `direct_light(in)` (every light's radiance × N·L × its shadow) and `ambient_light(in)` — and so is
-everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). It may
+everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). Where light
+bounces ("Bounced light"), `pbr_lighting`, `ambient_light` and `ambient_image_based` give what arrives
+at the pixel; `sh_irradiance` and `env_specular_sample` go on giving the sky, indoors as well. A shader
+written for 1.0.0 compiles unchanged: no function it could call was renamed or takes anything else.
+`probe_…`, `PROBE_…` and `Probe…` are the engine's names since. A shader may
 ask for the shadow of a place far from what it draws, so in a scene that has one no caster is left out
 of a map for throwing its shadow where nobody looks ("Culling").
 
 **Hand the lights `in.world_position` as it stands** and leave a `Surface`'s place alone, unless the shader is about another
-place, as water is about its bed. On a Windows PC without a Vulkan driver a shader that asks how much sun comes to another place takes
-twice as long to build (48 s instead of 24 s on one build machine). `sun_asks.mayAskElsewhere` reads that from the file: a place of its
-own handed to `light_shadow` or `sample_sun_shadow` (a `let p = in.world_position;` counts as one), one set in a copy of `in`,
-a `Surface` made from nothing, or a pointer. It is the same picture either way.
+place, as water is about its bed. On a Windows PC without a Vulkan driver a shader that asks how much sun comes to another place, or
+more than twice how much comes to its own, draws a soft sun's shadows with a hard edge: with soft ones every start would take
+half a minute longer, for nothing keeps what FXC has made. In a scene with a `Weather` more than once is too often already, for its film
+of water asks as well; light that bounces changes nothing. Where Windows draws in software one question is the most, and with a `Weather`
+none ("The sun meets what throws the shadow").
+`sun_asks.mayAskElsewhere` reads the first from the file: a place of its own handed to `light_shadow` or `sample_sun_shadow` (a
+`let p = in.world_position;` counts as one), one set in a copy of `in`, a `Surface` made from nothing, or a pointer. Everywhere
+else it is the same picture either way.
 
 The engine's module is concatenated AHEAD of the file (the scene bindings, the lights, `pbr.wgsl`,
 the `Surface` builder) and the two entry points AFTER it (`fs_custom`: fog, ACES, gamma for the LDR path;
@@ -6217,7 +7465,7 @@ surface turns away so that you see what you are looking at.
 | View | The colour of a pixel | What to do where it is dear |
 | --- | --- | --- |
 | `overdraw` | how many times it is drawn: meshes, sprites, particles and effects over one another | fewer or smaller particles, fewer see-through layers |
-| `lights` | how many lights reach it | a shorter `range`, or fewer lights there |
+| `lights` | how many lights reach that part of the picture | a shorter `range`, or fewer lights there |
 | `detail` | the detail level its model is drawn at; red is a model of 5,000 triangles or more that has none | its detail levels on ("Level of detail"), or a `Lod` |
 | `shadows` | the triangles that its mesh, with all its copies, adds to the shadow maps this frame draws: what stands still is kept in them ("Kept shadow maps") and adds none | `cast_shadows` off, or fewer lights that cast a shadow |
 | `textures` | the texels of its base colour picture under one pixel, along one side | that picture at half its size; where it is dark blue, a larger one, or more room for all of them |
@@ -6430,7 +7678,8 @@ wgpu-native treats as fatal for an invalid buffer, callback or not. The next fra
 and draws, so a frame that fails every time shows the last good picture and the editor stays
 usable (undo the change that broke it) rather than stopping the preview. What the GPU works out
 ahead of a frame ("Kept draws", "What hides what") is submitted with it, so both are dropped or
-neither, and the instances it keeps are written again after that. A height map's tiles and a
+neither, and the instances it keeps are written again after that. Where a frame is
+submitted in pieces ("What is far away") an error drops it from there on. A height map's tiles and a
 reflection probe's capture, submitted by themselves, are made again in the next frame. With crash
 reports on, the first few messages are also written beside them as `gpu-error-<UTC time>.txt`
 (docs/PRIVACY.md).
@@ -6683,12 +7932,41 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   particles, each view of what a picture costs over one of everything there is to draw, and a few
   frames of kept draws with some hidden, on a Direct3D 12 device that compiles with FXC (Windows
   only; WARP will do).
-- ⚠ **FXC can also get a shader wrong without a word.** `tent_axis` returned its structure from two places, and once the
+- ⚠ **FXC can also get a shader wrong without a word.** With a ray and a `return` for each kind of
+  light in `trace_lit`, path-traced pictures were black on Direct3D 12 or never done, and right with
+  its newer compiler and everywhere else. One ray and one way out mended it. Only a picture tells:
+  after a change to `shaders/trace_scene.wgsl` or `path_tracer.wgsl` run `path_tracer_tests` on
+  Windows with `ZIGAME_ADAPTER=software ZIGAME_BACKEND=d3d12`.
+  What a function hands back as a structure from more than one place that compiler may lose, and give
+  what nobody has set. `gpu/wgsl_tests.zig` holds all functions of the light to one way out.
+- ⚠ **Windows' software driver runs some large shaders wrongly** (WARP: where a computer has no graphics driver, and on GitHub's machines).
+  `cs_probe_far` never came to its end there in about one of five starts of a program, and where it did, the picture could differ from
+  start to start. With a limit on every loop of every shader the program hung more often, with that pass left out too: that came from the
+  limit in the drawing shaders. And the pass's counters held numbers that nothing had written, though FXC makes the same sound program of
+  it every time. One thread, one invocation a group, direct dispatches and Microsoft's newest version of the driver changed nothing; leaving
+  out a part that never runs did. What counts seems to be how many registers FXC gives the program (`dcl_temps` in its listing): no version of
+  it with 73 or fewer hung in 45 starts, and each with 82 or more did. It has 87, and any change to it moves that. So the driver gets none of
+  those rays (`light_picture.findsFar`), as it gets no surface with everything at once (`surface_pipeline.isDrawnFlat`). A hang or a wrong
+  picture that only this driver has says nothing about a graphics card. One has been tried through Direct3D 12, an NVIDIA RTX 4080 SUPER:
+  it ran these rays right, in an earlier state of their shader and with a limit on every loop, which none of them reached.
+- ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
+  structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
+  refuses that ("as_type cast … of different size"): the pipeline is missing on every Mac and right
+  everywhere else. Take it lane by lane (`pair.number.x + 1`). `gpu/shader_write_scan_tests.zig`
+  fails on such a line on any machine.
+- ⚠ **Windows' software driver got the sun's shadow wrong as well.** `tent_axis` returned its structure from two places, and once the
   edge of a shadow was read twice, everything a soft sun shone on was black or random on Direct3D 12, and right everywhere
   else. One way out mended it, and its pipelines compile sooner. It came back when `sun_meets_look`, `sun_meets_soft`
   and `sun_cascades` did the same: a landscape under a soft sun was black in the open and partly lit in a closed room, and a game's own
   shader that asks for another place than it draws never ended. What such a function gives then depends on what was drawn before, so
   a picture drawn first can be right. Many other functions do it and are right. `sun_asks_tests.zig` holds the sun's to one way out.
+  That was no cure where a game's own shader asks a soft sun about two places, as water does, or three times about its own: all of it was
+  black, or lit in the shade too, and some never ended. Where light bounces (`bounced_light`) two questions were too many already,
+  and in a `Weather` the film of water over the shader's colour is one of them. So a shader that asks about another place or more
+  than once has none of the rays there (`sun_asks.most_with_rays`).
+  It is that driver, and not what FXC makes: another one for Direct3D 12 (vkd3d-proton, on Mesa's software Vulkan) drew the same code
+  right, a landscape with light that bounces and a shader that asks twice, in a `Weather` too. The one graphics card that has been tried,
+  an NVIDIA RTX 4080 SUPER, drew them right as well, and water, with an earlier state of these shaders and a limit on every loop.
   Only a picture tells: after a change to how the sun's map is read run `sun_meets_render_tests` on Windows; WARP will do.
 
 ## Runtime camera, animation, particles, and tilemap APIs

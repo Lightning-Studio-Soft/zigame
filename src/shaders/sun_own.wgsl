@@ -1,4 +1,4 @@
-// **Every pixel has asked for itself** how much of the sun comes to it, wide or hard (`sun_see`, sun_meets.wgsl), and nobody asks
+// **Every pixel has asked for itself** how much of the sun comes to it, wide or hard (`sun_see`, sun_soft.wgsl), and nobody asks
 // again: a lit shader of the engine's says `sun_asks.own` (gpu/sun_asks.zig) and ends with this.
 
 // Never called. The rays and the hard edge's reads stand in a shader's text as often as it can call them: Direct3D 12's old compiler

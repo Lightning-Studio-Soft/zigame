@@ -48,6 +48,28 @@ pub const DebugDrawRequest = struct {
 /// wgpu-native's uncaptured validation error aborts the process.
 pub const max_render_side: u32 = 8192;
 
+/// A picture made by following light's paths (docs/RENDERING.md → "Path tracing").
+pub const PathTraced = struct {
+    /// Paths followed for every pixel: more is less grain and longer.
+    samples: u32 = default_samples,
+
+    pub const default_samples: u32 = 256;
+    pub const most_samples: u32 = 16384;
+    /// The largest picture the `screenshot` tool makes, in pixels and in paths
+    /// altogether: whoever asked waits for it, and an editor gives it a share of every
+    /// frame. The command line makes any.
+    pub const most_pixels_in_editor: u64 = 8 << 20;
+    pub const most_paths_in_editor: u64 = 600_000_000;
+
+    /// Paths a pixel the tool follows at most in a picture of this size; 0 when it has
+    /// too many pixels.
+    pub fn mostInEditor(width: u32, height: u32) u32 {
+        const pixels = @as(u64, width) * height;
+        if (pixels > most_pixels_in_editor) return 0;
+        return @intCast(@min(most_paths_in_editor / @max(pixels, 1), most_samples));
+    }
+};
+
 pub const ScreenshotRequest = struct {
     /// Output PNG path, inside the project (relative, or absolute under its
     /// root) and ending in `.png`. Parent directories are created.
@@ -74,6 +96,9 @@ pub const ScreenshotRequest = struct {
     view: DebugView = .none,
     /// Where what the view says goes, when somebody wants to read it.
     seen: ?*DebugViewSeen = null,
+    /// Follow light's paths instead of drawing as the game does (`zigame
+    /// screenshot --path-traced`): seconds, and as right as the scene is.
+    path_traced: ?PathTraced = null,
 };
 
 /// A capture (docs/RENDERING.md → "Capture"): one frame at any size, full

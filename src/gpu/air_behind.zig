@@ -26,6 +26,8 @@ pub const Coming = struct {
     layouts: [2]wgpu.WGPUBindGroupLayout,
     /// What the blocks are made by.
     shader: []const u8,
+    /// Whether the light pass is the one for a scene where light bounces.
+    probes: bool,
     job: loading.Job = .{ .run = make },
     light: wgpu.WGPUComputePipeline = null,
     blocks: ?compute.ComputePipeline = null,
@@ -34,10 +36,10 @@ pub const Coming = struct {
     doubted: std.atomic.Value(bool) = .init(false),
 
     /// Have both made, or null: there is no thread for it.
-    pub fn order(builder: *Builder, device: wgpu.WGPUDevice, shader: []const u8) ?*Coming {
+    pub fn order(builder: *Builder, device: wgpu.WGPUDevice, shader: []const u8, probes: bool) ?*Coming {
         const allocator = builder.allocator orelse return null;
         const self = allocator.create(Coming) catch return null;
-        self.* = .{ .allocator = allocator, .device = device, .workers = undefined, .layouts = air.lightLayouts(device), .shader = shader };
+        self.* = .{ .allocator = allocator, .device = device, .workers = undefined, .layouts = air.lightLayouts(device), .shader = shader, .probes = probes };
         if (!builder.lend(&self.job)) {
             self.destroy();
             return null;
@@ -51,7 +53,7 @@ pub const Coming = struct {
         pipeline_share.ordered = true;
         defer pipeline_share.ordered = false;
         const errors = gpu_errors.count();
-        self.light = air.lightPipeline(self.device, self.layouts, air.light_source);
+        self.light = air.lightPipeline(self.device, self.layouts, air.light_source, self.probes);
         self.blocks = air_blocks.createPipeline(self.device, self.shader);
         self.seen = .init(self.device);
         if (gpu_errors.count() != errors) self.doubted.store(true, .release);
@@ -59,7 +61,7 @@ pub const Coming = struct {
 
     /// Whether both are made, and a frame has begun since.
     pub fn isThere(self: *const Coming) bool {
-        return self.job.state == .idle;
+        return self.job.isIdle();
     }
 
     /// Go on when both are made.

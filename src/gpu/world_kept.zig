@@ -30,6 +30,9 @@
 //!   levels turned on or off. All of it is another generation of the cache and
 //!   makes everything again. A texture that got or gave back levels is only
 //!   looked up again, by the batches that show it (`renewPictures`);
+//! - whether the frame's light bounces (docs/RENDERING.md → "Bounced light"): a
+//!   shader of a person's own is built for one or for the other. It is turned on
+//!   or off once in a long while, and makes everything again;
 //! - the reflection probe it stands in.
 //!
 //! The frame drawn from the table is the frame drawn without it, byte for byte;
@@ -99,6 +102,8 @@ const From = struct {
     origin: [3]f64,
     /// `probeDigest`.
     probes: u64,
+    /// `ForwardPipeline.probes`: the surfaces read light probes.
+    bounced: bool,
     /// `WorldRenderer.glass_casts`.
     glass: bool,
 };
@@ -303,6 +308,7 @@ fn fromNow(self: *const WorldRenderer, world: *const World) From {
         .worn = world.entitiesWith(components.SurfaceWear).len > 0,
         .origin = self.surfaces.origin,
         .probes = probeDigest(self),
+        .bounced = self.pipeline.probes,
         .glass = self.glass_casts,
     };
 }
@@ -386,7 +392,7 @@ fn isSameWorld(left: From, right: From) bool {
 
 /// Whether what changed between two frames can be told apart entity by entity.
 fn tellsApart(self: *const WorldRenderer, world: *const World, before: From, now: From) bool {
-    if (before.assets != now.assets or before.glass != now.glass) return false;
+    if (before.assets != now.assets or before.bounced != now.bounced or before.glass != now.glass) return false;
     if (world.changesSince(components.MeshRenderer, before.world) == .all) return false;
     return self.world_matrices.movedSince(before.matrices) != .all;
 }
@@ -394,7 +400,7 @@ fn tellsApart(self: *const WorldRenderer, world: *const World, before: From, now
 /// Touch every entity something of which changed since `from`. False when
 /// there is no telling whose: everything is made again.
 fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores: *const Stores, from: From, now: From) Allocator.Error!bool {
-    if (from.assets != now.assets or from.glass != now.glass) return false;
+    if (from.assets != now.assets or from.bounced != now.bounced or from.glass != now.glass) return false;
     const table = &self.kept.table;
     if (table.surfaces.places.count() > 0 and !std.meta.eql(from.origin, now.origin)) return false;
     if (from.world != now.world) {
@@ -553,7 +559,7 @@ fn moveRows(self: *WorldRenderer, entity: Entity, eye: Vec) Allocator.Error!bool
 fn probeDigest(self: *const WorldRenderer) u64 {
     var hasher = std.hash.Wyhash.init(0);
     var any = false;
-    var iterator = self.probes.iterator();
+    var iterator = self.shownCaptures().iterator();
     while (iterator.next()) |entry| {
         if (entry.value_ptr.captured_key == null) continue;
         any = true;
@@ -693,7 +699,7 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
 fn groupOf(self: *const WorldRenderer, batch: u32) ?wgpu.WGPUBindGroup {
     if (self.capturing) return null;
     const probe = self.kept.table.batches.items[batch].probe orelse return null;
-    const capture = self.probes.getPtr(probe) orelse return null;
+    const capture = self.shownCaptures().getPtr(probe) orelse return null;
     return capture.scene_group;
 }
 

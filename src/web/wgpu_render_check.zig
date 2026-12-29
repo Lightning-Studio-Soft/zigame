@@ -246,6 +246,15 @@ export fn render_check_present(width: u32, height: u32) u32 {
     return @intCast(@intFromPtr(surface_texture.texture));
 }
 
+/// The same frame taken as a still, the way `zigame screenshot` takes one: bounced light settles
+/// before the picture, so nothing in it depends on the frames before (docs/RENDERING.md → "Bounced
+/// light").
+export fn render_check_still(width: u32, height: u32) u32 {
+    renderer.?.readback = true;
+    defer renderer.?.readback = false;
+    return render_check_render(width, height);
+}
+
 /// The route the last `render_check_present` took: 0 direct, 1 present pass.
 export fn render_check_present_route() u32 {
     return presented_route;

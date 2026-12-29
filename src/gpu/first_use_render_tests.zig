@@ -7,11 +7,15 @@
 //! Counted and not timed: how many pipelines the frame's own thread asks for.
 //! These need a GPU; without an adapter they skip.
 const std = @import("std");
+const wgpu = @import("wgpu");
+const adapter_class = @import("adapter_class.zig");
 const forward = @import("forward_pipeline.zig");
 const frame_costs = @import("frame_costs.zig");
 const headless = @import("headless.zig");
 const height_map = @import("../terrain/height_map.zig");
 const Scene = @import("measured_scene_fixture.zig").Scene;
+const light_picture = @import("light_picture.zig");
+const light_probes = @import("light_probes.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const surface_render = @import("surface_render_tests.zig");
@@ -66,6 +70,9 @@ pub const Window = struct {
     /// as in the editor's, where one is open already.
     waits: bool = true,
     settings: rendering_settings.Settings = .{},
+    /// The scene's seconds in the last frame, and how many of them one takes.
+    seconds: f32 = 0,
+    pace: f32 = 0,
 
     fn init(self: *Window) !void {
         return self.initOn(false);
@@ -92,7 +99,11 @@ pub const Window = struct {
         self.asked_compute = 0;
         self.waits = true;
         self.settings = .{};
+        self.seconds = 0;
+        self.pace = 0;
         self.slab.renderer.setAssetLoading(.background);
+        // However long the light that bounces takes: what a window does without is for `light_behind_tests.zig`.
+        self.slab.renderer.bounced.behind.patience = null;
         self.slab.renderer.pipeline.sparing = sparing;
         self.slab.renderer.warmUp();
     }
@@ -114,8 +125,9 @@ pub const Window = struct {
     /// One frame, as the hosts draw it.
     pub fn frame(self: *Window) !void {
         const before = [2]u64{ pipeline_share.asked, pipeline_share.asked_compute };
+        self.seconds += self.pace;
         self.slab.renderer.warmScene(&self.slab.world, &self.prefabs, self.settings, self.waits);
-        try self.slab.renderer.renderWithSettings(&self.slab.world, camera.camera(), &self.target, 0, self.settings);
+        try self.slab.renderer.renderWithSettings(&self.slab.world, camera.camera(), &self.target, self.seconds, self.settings);
         self.asked += pipeline_share.asked - before[0];
         self.asked_compute += pipeline_share.asked_compute - before[1];
     }
@@ -283,6 +295,97 @@ test "first use: a film's first blurred shot in a game without post-processing i
     try window.frame();
     // The passes that blur are the first camera's that has them; the ground is drawn whole.
     try expectEqual(lacked, window.lacked());
+}
+
+test "first use: so is a scene with bounced light: its deep surfaces, its lit marks and what mirrors them" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const world = &window.slab.world;
+    try world.setComponent(try world.createNamedEntity("Sky"), components.Environment, .{ .bounced_light = .low });
+    const eye = try world.createNamedEntity("Camera");
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+    try world.setComponent(window.slab.floor, Material, .{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.1 });
+    const stone = try window.cube("Stone", away, deep(.{ .roughness = 0.2 }));
+    const mark = try window.put("Mark", away, .{ .size = .{ 0.6, 0.3, 0.6, 0 }, .lit = true });
+
+    try window.open();
+    try expect(window.slab.renderer.pipeline.probes);
+    const lacked = window.lacked();
+    try window.move(stone, math.vec3(0.5, 0.2, 0.2));
+    try window.move(mark, math.vec3(0.1, 0, 0.5));
+    try window.settle();
+    std.debug.print("first use: with bounced light {d} pipelines asked for on the frame's thread, {d} not there\n", .{ window.asked, window.lacked() - lacked });
+    try expectEqual(0, window.asked);
+    try expectEqual(lacked, window.lacked());
+}
+
+/// How many pipelines `device` was asked for so far, by any thread.
+fn askedOf(device: wgpu.WGPUDevice) usize {
+    const asked = pipeline_share.counts(device).asked;
+    return asked.get(.render_pipeline) + asked.get(.compute_pipeline);
+}
+
+/// How many pipelines a scene with such light asks for to be warm; how many its frames do then: a
+/// probe's picture, the first rays, and a pane that comes later; and how many they do once it has
+/// been warmed for other light.
+fn askedByFrames(light: components.EnvironmentBouncedLight, then: components.EnvironmentBouncedLight) ![3]usize {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const world = &window.slab.world;
+    const sky = try world.createNamedEntity("Sky");
+    try world.setComponent(sky, components.Environment, .{ .bounced_light = light });
+    try world.setComponent(try world.createNamedEntity("Mirror"), components.ReflectionProbe, .{});
+    const renderer = &window.slab.renderer;
+
+    const before = askedOf(renderer.device);
+    renderer.warmScene(world, &window.prefabs, window.settings, true);
+    const warm = askedOf(renderer.device);
+    try window.open();
+    for (0..20) |_| try window.frame();
+    _ = try window.cube("Pane", math.vec3(0.5, 0.2, 0.2), .{ .alpha = 0.4 });
+    for (0..4) |_| try window.frame();
+    const first = askedOf(renderer.device) - warm;
+    if (light != .off) {
+        try expect(renderer.bounced.live.?.probes.groups_traced > 0);
+        try expect(renderer.light_picture.?.held[0].air != null and renderer.light_picture.?.held[1].room != null);
+    }
+
+    renderer.warmed = .{};
+    world.getComponentMut(sky, components.Environment).?.bounced_light = then;
+    renderer.warmScene(world, &window.prefabs, window.settings, true);
+    const again = askedOf(renderer.device);
+    for (0..20) |_| try window.frame();
+    return .{ warm - before, first, askedOf(renderer.device) - again };
+}
+
+test "first use: all that makes a scene's bounced light is there before its first frame, for glass that comes later too" {
+    const without = try askedByFrames(.off, .off);
+    const with = try askedByFrames(.low, .high);
+    std.debug.print("first use: a scene and its frames asked for {any} pipelines without bounced light and {any} with it\n", .{ without, with });
+    // The probes' and the picture's, and the lit ones that know of them.
+    const left_out: usize = if (light_picture.findsFar(adapter_class.current())) 0 else light_picture.far_count;
+    try expect(with[0] >= without[0] + light_picture.LightPicture.pipeline_count - left_out + light_probes.LightProbes.pipeline_count);
+    try std.testing.expectEqualSlices(usize, without[1..], with[1..]);
+}
+
+test "first use: a scene with a weather and bounced light has its lit surfaces' pipelines made once, for both" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const sky = try window.slab.world.createNamedEntity("Sky");
+    try window.slab.world.setComponent(sky, components.Environment, .{ .bounced_light = .low });
+    try window.slab.world.setComponent(sky, components.Weather, .{});
+
+    try window.frame();
+    const pipeline = &window.slab.renderer.pipeline;
+    try expect(pipeline.probes);
+    try expect(pipeline.weathered != .none);
+    for ([_]bool{ false, true }) |probes| {
+        try expectEqual(probes, pipeline.lit.get(.{ .toon = false, .probes = probes, .weather = pipeline.weathered }) != null);
+    }
 }
 
 /// What a script throws.
@@ -697,7 +800,7 @@ test "first use: a game that starts under a soft sun has its pipelines made in t
     const at_start = renderer.pipeline.lit.built;
     renderer.warmUpFor(&window.slab.world, .{});
     var variants: [forward.most_warmed]forward.LitVariant = undefined;
-    const warmed = forward.warmedVariants(.none, true, &variants);
+    const warmed = forward.warmedVariants(.none, false, true, &variants);
     try expectEqual(48, warmed.len);
     for (warmed) |variant| try expect(renderer.pipeline.lit.get(variant) != null);
     try expectEqual(at_start + 48, renderer.pipeline.lit.built);

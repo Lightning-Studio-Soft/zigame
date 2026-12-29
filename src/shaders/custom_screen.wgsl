@@ -130,9 +130,12 @@ fn fs_screen(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     input.fog_color = env.fog_color;
     input.fog_params = env.fog_params;
     input.fog_params2 = env.fog_params2;
+    // Into an array of its own first: Direct3D's older compiler has no write by a running index into one that a structure has.
+    var values: array<f32, 16>;
     for (var lane = 0u; lane < 16u; lane++) {
-        input.values[lane] = screen_data.values[lane / 4u][lane % 4u];
+        values[lane] = screen_data.values[lane / 4u][lane % 4u];
     }
+    input.values = values;
     var result = screen(input);
     // For the display stage keep grain after the project, before FXAA: as strong as the composite's own, which adds it
     // ahead of the display's curve.

@@ -1,4 +1,4 @@
-// **Every pixel has asked for itself** how much of a soft sun comes to it (`sun_see`, sun_meets.wgsl), and a hard one is asked about
+// **Every pixel has asked for itself** how much of a soft sun comes to it (`sun_see`, sun_soft.wgsl), and a hard one is asked about
 // light by light, for that may be from the other side of a leaf that lets it through: a game's own shader ends with this
 // (`sun_asks.sides`, gpu/sun_asks.zig).
 

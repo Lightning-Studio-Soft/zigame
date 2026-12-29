@@ -96,7 +96,7 @@ fn cs_wider(@builtin(global_invocation_id) id: vec3<u32>) {
     write_block(at, joined(upper, lower));
 }
 
-/// What a block knows in a project whose shadows meet what throws them (sun_meets.wgsl). A pixel's own ground, aslant to the
+/// What a block knows in a project whose shadows meet what throws them (sun_soft.wgsl). A pixel's own ground, aslant to the
 /// light, is before itself a texel further on; so the nearest depth says nothing there. A plane does: `before` at the block's
 /// middle and `slope` deeper a texel further on, and nothing within reach lies before it. It is the block's own ground where that
 /// is flat, and else the nearest depth.
@@ -106,7 +106,7 @@ struct Bound {
     farthest: f32,
 };
 
-// A slope is kept as two halves, a texel's step of a map a few hundred metres deep times this (`SUN_BLOCK_SLOPE` in sun_meets.wgsl).
+// A slope is kept as two halves, a texel's step of a map a few hundred metres deep times this (`SUN_BLOCK_SLOPE` in sun_soft.wgsl).
 const SLOPE: f32 = 65536.0;
 
 fn kept_slope(slope: vec2<f32>) -> u32 {

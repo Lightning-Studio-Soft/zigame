@@ -35,6 +35,8 @@ test "a run on another backend, card or driver is another run, and one with the 
         &.{ .{ "ZIGAME_BACKEND", "vulkan" }, .{ "ACO_DEBUG", "none" }, .{ "ZIGAME_ADAPTER", "software" } },
         &.{ .{ "ZIGAME_BACKEND", "vulkan" }, .{ "ACO_DEBUG", "none" }, .{ "VK_ICD_FILENAMES", "/dev/null" } },
         &.{ .{ "ZIGAME_BACKEND", "vulkan" }, .{ "ACO_DEBUG", "none" }, .{ "LD_LIBRARY_PATH", "/lib" } },
+        &.{ .{ "ZIGAME_BACKEND", "vulkan" }, .{ "ACO_DEBUG", "none" }, .{ "DRI_PRIME", "1" } },
+        &.{ .{ "ZIGAME_BACKEND", "vulkan" }, .{ "ACO_DEBUG", "none" }, .{ "XDG_RUNTIME_DIR", "/run" } },
     }) |other| {
         const another = try of(other);
         defer testing.allocator.free(another);

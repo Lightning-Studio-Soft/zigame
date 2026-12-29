@@ -42,7 +42,7 @@ pub const Recipe = struct {
 
     pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
         if (self.module != null) return self.base.createLit(self.module, self.variant);
-        const module = forward.createLitModule(self.base.device, self.variant.skinned);
+        const module = forward.createLitModule(self.base.device, self.base.suns(self.variant), self.variant.skinned);
         defer pipeline_share.releaseShaderModule(module);
         return self.base.createLit(module, self.variant);
     }
@@ -56,8 +56,12 @@ pub const Plan = struct {
     models: Set = .empty,
     /// What a worker has in hand.
     making: Set = .empty,
+    /// In whose place a hard sun's drew under a soft one (`standIn`).
+    stood_for: Set = .empty,
     /// A host has warmed up: the rest of what it may ask for is made too.
     all: bool = false,
+    /// But not before the light that a window waits for (`light_behind.zig`), with which that is another.
+    waits: bool = false,
     look: ?*Look = null,
 
     /// After the workers have ended.
@@ -70,23 +74,23 @@ pub const Plan = struct {
     /// place of nothing that is made ahead.
     fn looking(self: *const Plan) usize {
         const look = self.look orelse return 0;
-        return @intFromBool(look.job.state != .idle);
+        return @intFromBool(!look.job.isIdle());
     }
 
     /// Which of those that are not there is made next, or null: all are.
-    pub fn next(self: *const Plan, lit: *const forward.LitPipelines, weathered: forward.Weathering, soft_sun: bool, hdr: bool) ?LitVariant {
+    pub fn next(self: *const Plan, lit: *const forward.LitPipelines, weathered: forward.Weathering, probes: bool, soft_sun: bool, hdr: bool) ?LitVariant {
         var search = Search{ .plan = self, .lit = lit, .hdr = hdr };
         var expected = self.expected.iterator(.{});
         while (expected.next()) |place| {
             const variant = variantAt(place);
-            if (variant.suits(weathered) and variant.soft_sun == soft_sun) search.weigh(variant, 0);
+            if (variant.suits(weathered, probes, soft_sun)) search.weigh(variant, 0);
         }
-        // A screen has no weather and a hard sun, whatever the scene behind it has.
+        // A screen has no weather, no light probes and a hard sun, whatever the scene behind it has.
         var models = self.models.iterator(.{});
         while (models.next()) |place| search.weigh(variantAt(place), 0);
-        if (!self.all or search.best != null) return search.best;
+        if (!self.all or self.waits or search.best != null) return search.best;
         var buffer: [forward.most_warmed]LitVariant = undefined;
-        for (forward.warmedVariants(weathered, soft_sun, &buffer)) |variant| {
+        for (forward.warmedVariants(weathered, probes, soft_sun, &buffer)) |variant| {
             const named = if (self.look) |look| look.names(variant) else true;
             search.weigh(variant, if (named) 1 else 2);
         }
@@ -143,7 +147,7 @@ pub const Look = struct {
     /// nobody has looked, everything can.
     fn names(self: *const Look, variant: LitVariant) bool {
         // The frame's thread has it back (`Builder.begin`).
-        if (self.job.state != .idle) return true;
+        if (!self.job.isIdle()) return true;
         const looks = &self.looks;
         return (!variant.toon or looks.toon) and
             (!variant.translucent or looks.translucent) and
@@ -157,8 +161,25 @@ pub fn placeOf(variant: LitVariant) @typeInfo(LitVariant).@"struct".backing_inte
     return @bitCast(variant);
 }
 
-fn variantAt(place: usize) LitVariant {
+/// `placeOf` the other way round.
+pub fn variantAt(place: usize) LitVariant {
     return @bitCast(@as(@typeInfo(LitVariant).@"struct".backing_integer.?, @intCast(place)));
+}
+
+/// `variant` is what a draw asks for, and the one for the other kind of sun draws until it is there.
+pub fn standIn(owner: *ForwardPipeline, variant: LitVariant) void {
+    expect(owner, variant);
+    if (variant.soft_sun) owner.ahead.stood_for.set(placeOf(variant));
+}
+
+/// Whether a hard sun's still draws in the place of one that this scene asks for.
+pub fn standsFor(owner: *const ForwardPipeline) bool {
+    var places = owner.ahead.stood_for.iterator(.{});
+    while (places.next()) |place| {
+        const variant = variantAt(place);
+        if (owner.lit.get(variant) == null and variant.suits(owner.weathered, owner.probes, true)) return true;
+    }
+    return false;
 }
 
 /// Say that the scene may be drawn through `variant` soon.
@@ -191,7 +212,7 @@ pub fn ensureFor(owner: *ForwardPipeline, draws: []const forward.DrawCommand, hd
         } else if (owner.ownPipelineFor(draw, hdr) != null) continue;
         const variant = owner.litVariant(draw, hdr);
         if (owner.standsIn(variant)) {
-            expect(owner, variant);
+            standIn(owner, variant);
         } else if (owner.lit.get(variant) == null) {
             // Its own is being made and nothing is there that could stand in:
             // one wait, not two.
@@ -221,7 +242,7 @@ pub fn makeWith(owner: *ForwardPipeline, asked: *const Set, shaders: []custom_ah
         const variant = variantAt(place);
         if (owner.lit.get(variant) != null or owner.ahead.making.isSet(place)) continue;
         // The threads only read it.
-        batch.modules[@intFromBool(variant.skinned)] = owner.litModule(variant.skinned);
+        batch.modules[batch.count] = owner.litModule(variant);
         batch.variants[batch.count] = variant;
         batch.count += 1;
     }
@@ -242,7 +263,7 @@ pub fn makeWith(owner: *ForwardPipeline, asked: *const Set, shaders: []custom_ah
 const Batch = struct {
     owner: *ForwardPipeline,
     shaders: []custom_ahead.Making,
-    modules: [2]wgpu.WGPUShaderModule = @splat(null),
+    modules: [Set.bit_length]wgpu.WGPUShaderModule = undefined,
     variants: [Set.bit_length]LitVariant = undefined,
     made: [Set.bit_length]wgpu.WGPURenderPipeline = undefined,
     count: usize = 0,
@@ -285,7 +306,7 @@ const Batch = struct {
             const place = index - self.shaders.len;
             if (place >= self.count) return;
             const variant = self.variants[place];
-            self.made[place] = self.owner.base().createLit(self.modules[@intFromBool(variant.skinned)], variant);
+            self.made[place] = self.owner.base().createLit(self.modules[place], variant);
         }
     }
 };
@@ -334,8 +355,8 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
         if (builder.lend(&look.job)) plan.look = look else look.destroy();
     } else |_| {};
     while (builder.inHand() < most + plan.looking()) {
-        const variant = plan.next(&owner.lit, owner.weathered, owner.soft_sun, owner.picture_hdr) orelse return;
-        if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules[@intFromBool(variant.skinned)] orelse null, .variant = variant })) return;
+        const variant = plan.next(&owner.lit, owner.weathered, owner.probes, owner.soft_sun, owner.picture_hdr) orelse return;
+        if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules.place(owner.base().suns(variant), variant.skinned).*, .variant = variant })) return;
         plan.making.set(placeOf(variant));
     }
 }
@@ -350,7 +371,7 @@ pub fn catchUp(owner: *ForwardPipeline) void {
     defer owner.builder.waited_for = waited_for;
     var expected = owner.ahead.expected;
     var places = owner.ahead.expected.iterator(.{});
-    while (places.next()) |place| if (!variantAt(place).suits(owner.weathered) or variantAt(place).soft_sun != owner.soft_sun) expected.unset(place);
+    while (places.next()) |place| if (!variantAt(place).suits(owner.weathered, owner.probes, owner.soft_sun)) expected.unset(place);
     make(owner, &expected);
 }
 

@@ -3,8 +3,9 @@
 // and it, and what comes from everywhere. For a puff and for a cell of
 // smoke alike.
 //
-// `scene_uniforms.wgsl` and `environment.wgsl` are in front: the lights, the
-// clusters, the shadows and the sky are the very ones the world is lit by.
+// `scene_uniforms.wgsl`, `environment.wgsl` and `light_probes.wgsl` are in front: the
+// lights, the clusters, the shadows, the sky and the light that bounces are the very
+// ones the world is lit by.
 
 const ONE_OVER_PI: f32 = 0.31830988618;
 
@@ -132,13 +133,30 @@ fn lamp_reaches(light: GpuLight, light_index: u32, place: vec3<f32>, spot: bool)
     return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, normalize(away), map, depth - lamp_shadow_bias(0.002, 0.02, POINT_SHADOW_NEAR, far, axis));
 }
 
-// What a surface that faces `way` gets from everywhere, as light it would
-// send on if it were white.
-fn ambient_from(way: vec3<f32>) -> vec3<f32> {
-    if (env.lighting.x > 0.5) {
-        return sh_irradiance(way) * env.lighting.y;
+// What the light probes know of the light all around `place`, where light
+// bounces, and in w how much of it the sky says as it does without them.
+fn known_around(place: vec3<f32>) -> vec4<f32> {
+    if (!PROBE_LIT) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    return vec3<f32>(scene.ambient);
+    return probe_mean(place);
+}
+
+// What a surface that faces `way` gets from everywhere, as light it would
+// send on if it were white: `known` is what `known_around` says of its place.
+fn ambient_from(way: vec3<f32>, known: vec4<f32>) -> vec3<f32> {
+    var sky = vec3<f32>(scene.ambient);
+    if (env.lighting.x > 0.5) {
+        sky = sh_irradiance(way) * env.lighting.y;
+    }
+    if (!PROBE_LIT) {
+        return sky;
+    }
+    let light = known.rgb + sky * known.w;
+    if (probe_lacks() > 0.0) {
+        return probe_comes(light, sky);
+    }
+    return light;
 }
 
 // What one light brings to a place.

@@ -217,7 +217,7 @@ pub const table = [_]Change{
         .title = "Glass lets light in",
         .since = "1.1.0",
         .now = "clear glass, a surface with more than half of transmission, throws no shadow: the sun and the lamps shine through it",
-        .before = "a surface with transmission throws a solid shadow, as a wall does",
+        .before = "a surface with transmission throws a solid shadow, as a wall does, in a scene without bounced light",
     },
     .{
         .name = "thin_boxes_are_solid",

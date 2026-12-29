@@ -412,6 +412,79 @@ test "where more than the sun is in the fog, a cell's middle does not stand for 
     try std.testing.expectEqual(0, wrong);
 }
 
+test "where light bounces, the air has what comes from all around once, and stands still" {
+    if (!try @import("trace_test_support.zig").tracesFast()) return error.SkipZigTest;
+    // Pale boards under a grey sky: in this room most of the light in the air came off a wall.
+    var place = try Place.barn();
+    defer place.deinit();
+    for (place.world.entitiesWith(components.MeshRenderer)) |entity| {
+        place.world.getComponentMut(entity, components.MeshRenderer).?.setMaterial("#c8c8c8");
+    }
+    const sky = place.world.getComponentMut(place.sky, components.Environment).?;
+    sky.sky_color = .{ 0.5, 0.5, 0.5, 1 };
+    sky.ambient_intensity = 1;
+    sky.air_density = 0.12;
+    sky.bounced_light = .low;
+    place.renderer.bounced.rounds = 8;
+    // Many points of a cell go another way than its middle does; what is around them is the same.
+    const right = try place.picture(many);
+    defer allocator.free(right);
+    const picture = try place.picture(0);
+    defer allocator.free(picture);
+    const apart = Apart.of(picture, right);
+    apart.print("where light bounces");
+    // A cell that knows its share of the sun keeps nothing of the frames before: what is around it has to be steady by itself.
+    for (0..120) |_| try place.frame();
+    var before = try place.shown();
+    defer allocator.free(before);
+    var moved = Apart{};
+    for (0..8) |_| {
+        try place.frame();
+        const now = try place.shown();
+        moved = moved.with(.of(now, before));
+        allocator.free(before);
+        before = now;
+    }
+    moved.print("from one frame to the next");
+    try std.testing.expect(place.renderer.bounced.used != null);
+    try std.testing.expect(apart.worst < 2 and apart.mean < 0.2 and @abs(apart.lighter) < 0.1);
+    try std.testing.expect(moved.worst < 0.5);
+}
+
+test "where light bounces, no fog in a closed room has the light behind its walls" {
+    if (!try @import("trace_test_support.zig").tracesFast()) return error.SkipZigTest;
+    // Black inside, so that all the light in the picture is the fog's; the sun lies on a pale ground outside. A cell
+    // of the fog is up to a few metres long, so many a one reaches through the walls; at `low` the sun itself does through thinner ones.
+    var place = try Place.init(.{ 4.2, 1.6, 5.4 }, .{ 1.2, 1, 0.6 }, 40);
+    defer place.deinit();
+    try place.shine(100, 35);
+    const ground = try place.box(.{ 2.5, -0.2, 3 }, .{ 60, 0.42, 60 });
+    place.world.getComponentMut(ground, components.MeshRenderer).?.setMaterial("#c8c8c8");
+    _ = try place.box(.{ 2.5, 0, 3 }, .{ 5.2, 0.04, 6.2 });
+    _ = try place.box(.{ -0.15, 1.6, 3 }, .{ 0.3, 3.2, 6.6 });
+    _ = try place.box(.{ 5.15, 1.6, 3 }, .{ 0.3, 3.2, 6.6 });
+    _ = try place.box(.{ 2.5, 1.6, -0.15 }, .{ 5.6, 3.2, 0.3 });
+    _ = try place.box(.{ 2.5, 1.6, 6.15 }, .{ 5.6, 3.2, 0.3 });
+    _ = try place.box(.{ 2.5, 3.35, 3 }, .{ 5.6, 0.3, 6.6 });
+    const sky = place.world.getComponentMut(place.sky, components.Environment).?;
+    sky.air_density = 0.06;
+    sky.bounced_light = .low;
+    place.renderer.bounced.rounds = 8;
+    var wrong: u32 = 0;
+    for ([_]numbers.Quality{ .low, .medium, .high }) |quality| {
+        place.quality = quality;
+        const picture = try place.picture(0);
+        defer allocator.free(picture);
+        var brightest: u8 = 0;
+        for (picture, 0..) |value, index| if (index % 4 != 3) {
+            brightest = @max(brightest, value);
+        };
+        std.debug.print("fog at {t} in a closed room: at most {d} of 255\n", .{ quality, brightest });
+        if (brightest > 4) wrong += 1;
+    }
+    try std.testing.expectEqual(0, wrong);
+}
+
 test "a thin wall right before the camera lets no sun through" {
     // Its near side eight centimetres and three and a half before the eye: the first cells reach through it.
     for ([_]f32{ 0.08, 0.035 }) |away| {
@@ -1204,8 +1277,8 @@ test "fog in a window goes on without its shafts until what draws them is made, 
             const air = &place.renderer.air.?.air;
             try std.testing.expectEqual(index == 3, air.blocks.across > 0);
             // Until then through the pass that knows of none, and no other is made.
-            try std.testing.expectEqual(index == 3, air.pipelines.?.lights[1] != null);
-            try std.testing.expect(air.pipelines.?.lights[0] != null);
+            try std.testing.expectEqual(index == 3, air.pipelines.?.lights[1][0] != null);
+            try std.testing.expect(air.pipelines.?.lights[0][0] != null);
         }
         try std.testing.expectEqual(null, place.renderer.air.?.air.coming);
         const came = try place.shown();
@@ -1232,7 +1305,7 @@ test "fog that begins has the processors to itself, and then what draws its shaf
     const builder = &pipeline.builder;
     // What this frame makes for its fog takes a slow driver as long as all else in it.
     try place.frame();
-    try std.testing.expect(place.renderer.air.?.air.pipelines.?.lights[0] != null);
+    try std.testing.expect(place.renderer.air.?.air.pipelines.?.lights[0][0] != null);
     try std.testing.expectEqual(null, place.renderer.air.?.air.coming);
     try place.frame();
     try std.testing.expect(place.renderer.air.?.air.coming != null);
@@ -1265,6 +1338,40 @@ test "fog in a picture that is asked for waits for what draws its shafts" {
     const right = try other.picture(0);
     defer allocator.free(right);
     try reference_picture.expectSame(right, asked);
+}
+
+test "fog has its shafts in the very frame in which light begins to bounce, and makes no pass for it there" {
+    if (!lit_ahead.possible or !try @import("trace_test_support.zig").tracesFast()) return error.SkipZigTest;
+    var place = try slowWindow();
+    defer place.deinit();
+    for (0..3) |_| try place.frame();
+    place.renderer.air.?.air.coming.?.finish();
+    try place.frame();
+    const air = &place.renderer.air.?.air;
+    try std.testing.expect(air.blocks.across > 0);
+    place.world.getComponentMut(place.sky, components.Environment).?.bounced_light = .low;
+    for (0..2) |_| try place.frame();
+    @import("light_behind.zig").finish(&place.renderer);
+    const Made = struct {
+        var passes: u32 = 0;
+
+        fn count(label: []const u8) void {
+            if (std.mem.startsWith(u8, label, "air_")) passes += 1;
+        }
+    };
+    Made.passes = 0;
+    pipeline_share.before_compile = &Made.count;
+    defer pipeline_share.before_compile = null;
+    for (0..40) |_| {
+        try std.testing.expect(air.blocks.across > 0 and !air.probes);
+        try place.frame();
+        if (place.renderer.bounced.used != null) break;
+    } else return error.TestUnexpectedResult;
+    // The workers made the twin of what the fog is drawn through, with the light's own passes.
+    try std.testing.expect(air.blocks.across > 0 and air.probes);
+    try std.testing.expectEqual(0, Made.passes);
+    try std.testing.expectEqual(null, air.coming);
+    try std.testing.expectEqual(null, air.pipelines.?.lights[0][1]);
 }
 
 test "fog that goes and comes while what draws its shafts is made orders it once" {
@@ -1333,7 +1440,10 @@ test "fog in a scene from its start has shafts in the first picture, where a dri
 
 test "fog without blocks is lit by a pass that has none of their part, and shows the same" {
     const point = @import("air.zig").point_source;
-    for ([_][]const u8{ "sun_in_cell", "var sun_blocks", "textureGather(" }) |name| try std.testing.expectEqual(0, std.mem.count(u8, point, name));
+    for ([_][]const u8{ "sun_in_cell", "var sun_blocks" }) |name| try std.testing.expectEqual(0, std.mem.count(u8, point, name));
+    // The one that the light's probes have is no part of the blocks.
+    const probes = @embedFile("../shaders/light_probes.wgsl");
+    try std.testing.expectEqual(std.mem.count(u8, probes, "textureGather("), std.mem.count(u8, point, "textureGather("));
     for ([_]numbers.Quality{ .low, .medium, .high }, [_]u32{ width, width, 1280 }) |quality, wide| {
         var place = try Place.barn();
         defer place.deinit();
@@ -1345,17 +1455,17 @@ test "fog without blocks is lit by a pass that has none of their part, and shows
             try one.frame();
         }
         const lights = &whole.renderer.air.?.air.pipelines.?.lights;
-        try std.testing.expect(lights[0] != null and lights[1] == null);
+        try std.testing.expect(lights[0][0] != null and lights[1][0] == null);
         // The other through the pass that has it: that is another one, for the same pass made twice is shared.
         const layouts = @import("air.zig").lightLayouts(whole.device.device);
         defer for (layouts) |layout| pipeline_share.releaseBindGroupLayout(layout);
-        const again = @import("air.zig").lightPipeline(whole.device.device, layouts, @import("air.zig").point_source);
+        const again = @import("air.zig").lightPipeline(whole.device.device, layouts, @import("air.zig").point_source, false);
         defer pipeline_share.releaseComputePipeline(again);
-        try std.testing.expectEqual(lights[0], again);
-        const with_blocks = @import("air.zig").lightPipeline(whole.device.device, layouts, @import("air.zig").light_source);
+        try std.testing.expectEqual(lights[0][0], again);
+        const with_blocks = @import("air.zig").lightPipeline(whole.device.device, layouts, @import("air.zig").light_source, false);
         try std.testing.expect(with_blocks != again);
-        pipeline_share.releaseComputePipeline(lights[0]);
-        lights[0] = with_blocks;
+        pipeline_share.releaseComputePipeline(lights[0][0]);
+        lights[0][0] = with_blocks;
         for (0..3) |_| for ([_]*Place{ &place, &whole }) |one| try one.frame();
         const by_points = try place.shown();
         defer allocator.free(by_points);

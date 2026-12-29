@@ -157,7 +157,7 @@ test "custom module: a file may declare any name of the engine's that 1.0.0 did 
         try testing.expect(count != 0);
         try source.appendSlice(arena, "wrong;");
         try testing.expect(shader_check.check(source.items) == null);
-        const text = try custom_module.compose(arena, source.items, skinned);
+        const text = try custom_module.compose(arena, source.items, skinned, .both);
         var each: wgsl.Declarations = .{ .tokens = .{ .text = text } };
         var found: std.StringHashMapUnmanaged(void) = .empty;
         while (each.next()) |one| {
@@ -195,7 +195,7 @@ test "custom module: what a compiler says is told in the lines and the names of 
     ;
     for ([_]bool{ false, true }) |skinned| {
         // The engine's part calls WGSL's `clamp`, so the file's has another name in the module.
-        try testing.expect(std.mem.indexOf(u8, try custom_module.compose(arena, file, skinned), "\nconst zg1_clamp: vec2<f32> = 1.0;\n") != null);
+        try testing.expect(std.mem.indexOf(u8, try custom_module.compose(arena, file, skinned, .both), "\nconst zg1_clamp: vec2<f32> = 1.0;\n") != null);
         try expectTold(arena, file, skinned,
             \\Validation Error
             \\

@@ -12,6 +12,7 @@ const math = @import("../math/vec.zig");
 const World = @import("../ecs/world.zig").World;
 const Camera = @import("../scene/camera/camera.zig").Camera;
 const PointLight = @import("../scene/light/point.zig").PointLight;
+const GpuLight = @import("../scene/light/light.zig").GpuLight;
 
 const effects = @import("../effects/effects.zig");
 const parts = @import("../effects/parts.zig");
@@ -393,58 +394,98 @@ pub const WorldEffects = struct {
 
     fn addLights(self: *WorldEffects, renderer: *WorldRenderer, arena: Allocator, system: *System) !void {
         const flash = self.flashShare(system);
-        var chosen: [most_lights]parts.LitPlace = undefined;
-        var count: usize = 0;
-        for (self.seen.items) |*seen| {
-            const definition = seen.instance.definition();
-            for (definition.lights, 0..) |*part, index| {
-                var turns = seen.moment.turns(part.at, part.lasts);
-                while (turns.next()) |turn| {
-                    if (parts.light(&seen.moment, index, turn, flash)) |one| self.choose(&chosen, &count, one);
-                }
-            }
-            for (definition.emitters, 0..) |*from, index| {
-                if (from.light.strength <= 0) continue;
-                self.bringUp(system, seen.instance);
-                var carried: [parts.most_particle_lights]parts.LitPlace = undefined;
-                for (carried[0..parts.particleLights(&seen.moment, index, &carried, flash)]) |one| self.choose(&chosen, &count, one);
-            }
-        }
-        self.lights = count;
-        for (chosen[0..count]) |*one| {
+        var chosen: Chosen = .{ .most = mostLights(system), .eye = self.look.eye[0..3].*, .look = &self.look };
+        for (self.seen.items) |*seen| self.throwLights(system, seen.instance, &seen.moment, flash, &chosen);
+        self.lights = chosen.count;
+        for (chosen.places[0..chosen.count]) |*one| {
             const light = try arena.create(PointLight);
-            light.* = .{
-                .position = math.vec3(one.position[0], one.position[1], one.position[2]),
-                .color = math.vec3(one.color[0], one.color[1], one.color[2]),
-                .intensity = one.intensity,
-                .range = one.range,
-                .cast_shadows = one.shadows,
-            };
+            light.* = lightOf(one);
             try renderer.builder.addLight(light.light());
         }
     }
 
-    /// Keep `one` if it can light anything in the picture, in place of a
-    /// weaker one when there are too many.
-    fn choose(self: *const WorldEffects, chosen: *[most_lights]parts.LitPlace, count: *usize, one: parts.LitPlace) void {
-        if (!self.look.sees(one.position, one.range)) return;
-        const most: usize = if (self.simple) most_simple_lights else chosen.len;
-        if (count.* < most) {
-            chosen[count.*] = one;
-            count.* += 1;
-            return;
+    /// The lights of all that plays around `eye`, for the light that bounces
+    /// (`bounced_light.zig`): those that reach nothing in this picture as well,
+    /// since what they light sends some of it on into the picture. The same
+    /// whichever way the camera looks, and whoever's picture is drawn.
+    pub fn lightsAround(self: *WorldEffects, renderer: *const WorldRenderer, arena: Allocator, world: *const World, eye: [3]f32) ![]const GpuLight {
+        const system = effects.of(world) orelse return &.{};
+        if (system.instances.items.len == 0) return &.{};
+        self.world = world;
+        const flash = self.flashShare(system);
+        const lag = if (renderer.presentation) |presentation| presentation.lag() else 0;
+        var chosen: Chosen = .{ .most = mostLights(system), .eye = eye };
+        for (system.instances.items) |instance| {
+            if (instance.over or instance.steps == 0) continue;
+            const moment = Moment.of(instance, lag);
+            if (distance(moment.place.position, eye) > instance.definition().far) continue;
+            self.throwLights(system, instance, &moment, flash, &chosen);
         }
-        var weakest: usize = 0;
-        for (chosen[0..most], 0..) |*kept, index| {
-            if (self.weight(kept) < self.weight(&chosen[weakest])) weakest = index;
-        }
-        if (self.weight(&one) > self.weight(&chosen[weakest])) chosen[weakest] = one;
+        const lights = try arena.alloc(GpuLight, chosen.count);
+        for (lights, chosen.places[0..chosen.count]) |*light, *one| light.* = lightOf(one).toGpu();
+        return lights;
     }
 
-    fn weight(self: *const WorldEffects, one: *const parts.LitPlace) f32 {
-        const away = distance(one.position, self.look.eye[0..3].*);
-        return one.intensity * one.range * one.range / (away * away + 1);
+    /// Hand `chosen` each light `instance` throws at `moment`.
+    fn throwLights(self: *WorldEffects, system: *System, instance: *Instance, moment: *const Moment, flash: f32, chosen: *Chosen) void {
+        const definition = instance.definition();
+        for (definition.lights, 0..) |*part, index| {
+            var turns = moment.turns(part.at, part.lasts);
+            while (turns.next()) |turn| {
+                if (parts.light(moment, index, turn, flash)) |one| chosen.add(one);
+            }
+        }
+        for (definition.emitters, 0..) |*from, index| {
+            if (from.light.strength <= 0) continue;
+            self.bringUp(system, instance);
+            var carried: [parts.most_particle_lights]parts.LitPlace = undefined;
+            for (carried[0..parts.particleLights(moment, index, &carried, flash)]) |one| chosen.add(one);
+        }
     }
+
+    fn mostLights(system: *const System) usize {
+        return if (system.isSimple()) most_simple_lights else most_lights;
+    }
+
+    fn lightOf(one: *const parts.LitPlace) PointLight {
+        return .{
+            .position = math.vec3(one.position[0], one.position[1], one.position[2]),
+            .color = math.vec3(one.color[0], one.color[1], one.color[2]),
+            .intensity = one.intensity,
+            .range = one.range,
+            .cast_shadows = one.shadows,
+        };
+    }
+
+    /// The strongest lights where the camera is, as many as there is room for.
+    const Chosen = struct {
+        places: [most_lights]parts.LitPlace = undefined,
+        count: usize = 0,
+        most: usize,
+        eye: [3]f32,
+        /// Only those that can light anything it sees.
+        look: ?*const Look = null,
+
+        /// Keep `one`, in place of a weaker one when there are too many.
+        fn add(self: *Chosen, one: parts.LitPlace) void {
+            if (self.look) |look| if (!look.sees(one.position, one.range)) return;
+            if (self.count < self.most) {
+                self.places[self.count] = one;
+                self.count += 1;
+                return;
+            }
+            var weakest: usize = 0;
+            for (self.places[0..self.most], 0..) |*kept, index| {
+                if (self.weight(kept) < self.weight(&self.places[weakest])) weakest = index;
+            }
+            if (self.weight(&one) > self.weight(&self.places[weakest])) self.places[weakest] = one;
+        }
+
+        fn weight(self: *const Chosen, one: *const parts.LitPlace) f32 {
+            const away = distance(one.position, self.eye);
+            return one.intensity * one.range * one.range / (away * away + 1);
+        }
+    };
 
     // ─── What the processor runs ─────────────────────────────────────────────
 
@@ -759,7 +800,7 @@ pub const WorldEffects = struct {
         const encoder = buffers.newEncoder(self.device, "effects");
         // Of one that is alone nobody has to ask what is in it.
         self.look.forward[3] = if (self.layers > 1) Look.only(layer) else 0;
-        const light = sceneLight(&renderer.pipeline);
+        const light = sceneLight(renderer);
         if (layer == 0) try self.workOut(encoder, renderer, system, &light) else self.drawing.setLook(&self.look);
         const behind = self.laid_on.?;
         const views = self.pictures.views();
@@ -896,7 +937,7 @@ pub const WorldEffects = struct {
     pub fn countPixels(self: *WorldEffects, pass: wgpu.WGPURenderPassEncoder, counting: *effects_draw.Counting) void {
         const behind = self.laid_on orelse return;
         const views = self.pictures.views();
-        const light = sceneLight(&self.renderer.pipeline);
+        const light = sceneLight(self.renderer);
         effects_draw.Counting.weigh(pass, 1);
         self.airs.countPixels(pass, counting, &light, &self.drawing.look, behind.depth, .{ .sizes = if (self.halves) .fine else .all });
         self.drawing.countPixels(pass, counting, &self.simulation, &self.drawing.look, &behind, &views);
@@ -1303,7 +1344,8 @@ fn lengthOf(way: [3]f32) f32 {
 }
 
 /// What the world is lit by this frame, for the particles that are lit too.
-fn sceneLight(pipeline: *const forward.ForwardPipeline) effects_draw.SceneLight {
+fn sceneLight(renderer: *const WorldRenderer) effects_draw.SceneLight {
+    const pipeline = &renderer.pipeline;
     return .{
         .scene = pipeline.uniform_buffer,
         .scene_size = wgpu.wgpuBufferGetSize(pipeline.uniform_buffer),
@@ -1323,6 +1365,8 @@ fn sceneLight(pipeline: *const forward.ForwardPipeline) effects_draw.SceneLight 
         .atlas = pipeline.shadow_atlas_buffer,
         .atlas_size = wgpu.wgpuBufferGetSize(pipeline.shadow_atlas_buffer),
         .air = pipeline.env_views[1],
+        .table = pipeline.env_views[2],
+        .bounces = renderer.bounced.used != null,
         .compare = pipeline.shadow_sampler,
         .compare_round = pipeline.shadow_wrap_sampler,
         .smooth = pipeline.env_sampler,
@@ -1334,5 +1378,6 @@ test {
     _ = @import("effects_panes_tests.zig");
     _ = @import("effects_simple_tests.zig");
     _ = @import("effects_small_tests.zig");
+    _ = @import("effects_bounced_tests.zig");
     _ = @import("effects_strips_tests.zig");
 }

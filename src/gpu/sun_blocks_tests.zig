@@ -105,8 +105,8 @@ test "the clusters' numbers end where a bind group may begin" {
 }
 
 test "picture quality: the sun's blocker tap wraps at most once, including the last corner" {
-    const pbr = @embedFile("../shaders/pbr.wgsl");
-    try std.testing.expect(std.mem.indexOf(u8, pbr, "select(wrapped, wrapped - side, wrapped >= vec2<i32>(side))") != null);
+    const soft = @embedFile("../shaders/sun_soft.wgsl");
+    try std.testing.expect(std.mem.indexOf(u8, soft, "select(wrapped, wrapped - side, wrapped >= vec2<i32>(side))") != null);
     for ([_]u32{ 1, 27, 1024, 2048, 4096 }) |side| {
         // All possible sums of a clamped tap and a corner in [0, side).
         for (0..2 * side - 1) |sum| {
@@ -118,12 +118,13 @@ test "picture quality: the sun's blocker tap wraps at most once, including the l
 
 test "the lit shader picks the levels by the reaches they have" {
     const pbr = @embedFile("../shaders/pbr.wgsl");
-    for ([_][]const u8{ pbr, @embedFile("../shaders/sun_meets.wgsl") }, [_][]const u8{ "reach", "far" }) |shader, name| {
+    const soft = @embedFile("../shaders/sun_soft.wgsl");
+    for ([_][]const u8{ "reach", "far" }) |name| {
         var buffer: [128]u8 = undefined;
         const picked = try std.fmt.bufPrint(&buffer, "i32({0s} > {1d}.0) + i32({0s} > {2d}.0) + i32({0s} > {3d}.0) + i32({0s} > {4d}.0)", .{ name, reaches[0], reaches[1], reaches[2], reaches[3] });
-        try std.testing.expect(std.mem.indexOf(u8, shader, picked) != null);
+        try std.testing.expect(std.mem.indexOf(u8, soft, picked) != null);
     }
-    try std.testing.expect(std.mem.indexOf(u8, pbr, std.fmt.comptimePrint("const SUN_BLOCK: i32 = {d};", .{block})) != null);
+    try std.testing.expect(std.mem.indexOf(u8, soft, std.fmt.comptimePrint("const SUN_BLOCK: i32 = {d};", .{block})) != null);
     // The widest search, and the texel a read beside it takes, are known.
     try std.testing.expect(std.mem.indexOf(u8, pbr, "const PCSS_MAX_TEXELS: f32 = 64.0;") != null);
     try std.testing.expect(reaches[4] >= 64 + 1);

@@ -19,6 +19,7 @@ const material_file = @import("../assets/material_file.zig");
 const texture_mod = @import("../assets/texture.zig");
 const gltf = @import("../assets/gltf.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
+const reflection_probes = @import("reflection_probes.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const gltf_material = @import("../assets/gltf_material.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
@@ -305,6 +306,11 @@ pub const CustomEntry = struct {
 
     pub fn variant(self: *CustomEntry, skinned: bool) *?Variant {
         return if (skinned) &self.skinned else &self.unskinned;
+    }
+
+    /// Its file changed.
+    pub fn forget(self: *const CustomEntry) void {
+        for ([_]?Variant{ self.unskinned, self.skinned }) |made| if (made) |one| one.pipelines.forget();
     }
 
     pub fn deinit(self: *CustomEntry, allocator: std.mem.Allocator) void {
@@ -645,6 +651,11 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLo
     const entry = entryFor(self, path) orelse return .failed;
     if (entry.failed) return .failed;
     const variant = entry.variant(skinned);
+    // Bounced light went on or off since.
+    if (variant.*) |*made| if (made.pipelines.shape.probes != self.pipeline.probes) {
+        made.deinit(self.allocator);
+        variant.* = null;
+    };
     if (variant.* == null) {
         if (!buildCustom(self, entry, skinned)) {
             entry.failed = true;
@@ -656,6 +667,10 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLo
         if (entry.failed) return .failed;
     }
     const made = &variant.*.?;
+    if (made.pipelines.soft) |*soft| if (!soft.said and (soft.refused[0] or soft.refused[1])) {
+        soft.said = true;
+        log.warn("{s}: the graphics driver refuses it with a soft sun's shadows; its shadows keep a hard edge", .{entry.path});
+    };
     return if (made.asked == null) .{ .ready = &made.pipelines } else .waiting;
 }
 
@@ -755,8 +770,10 @@ pub fn takeShaderAnswers(self: *WorldRenderer) void {
     // frame: the probes wait for the last answer and take one for all of them.
     if (self.shaders_waiting or !self.probes_owed) return;
     self.probes_owed = false;
-    var probes = self.probes.valueIterator();
-    while (probes.next()) |capture| capture.captured_key = null;
+    for ([_]*reflection_probes.Captures{ &self.probes, &self.still_probes }) |captures| {
+        var probes = captures.valueIterator();
+        while (probes.next()) |capture| capture.captured_key = null;
+    }
 }
 
 /// The outline hull of one drawn mesh (docs/RENDERING.md → "Outlines"):

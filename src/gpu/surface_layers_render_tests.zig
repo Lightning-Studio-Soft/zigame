@@ -9,6 +9,7 @@ const fixture = @import("../assets/material_fixture.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const reference_picture = @import("reference_picture.zig");
+const tracesFast = @import("trace_test_support.zig").tracesFast;
 
 const expect = std.testing.expect;
 const Picture = fixture.Picture;
@@ -88,6 +89,33 @@ test "gltf_material: a layer its map takes away leaves the plain surface, and a 
         try expect(off <= 2);
         // One pipeline for each, built as it was first drawn.
         try std.testing.expectEqual(built, stage.renderer.pipeline.layered.built);
+    }
+}
+
+test "gltf_material: where light bounces, a layer its map takes away leaves the plain surface too" {
+    if (!try tracesFast()) return error.SkipZigTest;
+    var stage: Stage = undefined;
+    try stage.init();
+    defer stage.deinit();
+    stage.environment = .{ .bounced_light = .low };
+    stage.lamp = .{ 1.5, 1.5, 2.5 };
+    const dark = [_]Picture{Picture.solid(.{ 0, 0, 0, 0 })};
+    const base = "\"baseColorFactor\":[0.7,0.4,0.2,1],\"metallicFactor\":0.2,\"roughnessFactor\":0.35";
+    const plain = try stage.draw(.{ .shape = .ball, .materials = "{\"pbrMetallicRoughness\":{" ++ base ++ "}}" }, null);
+    defer plain.deinit();
+    inline for (.{
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1,\"clearcoatTexture\":{\"index\":0}}",
+        "\"KHR_materials_sheen\":{\"sheenColorFactor\":[1,1,1],\"sheenRoughnessFactor\":0.5,\"sheenColorTexture\":{\"index\":0}}",
+        "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":1,\"anisotropyTexture\":{\"index\":0}}",
+    }) |extension| {
+        var layered = withPictures(spec(base, extension), &dark);
+        layered.shape = .ball;
+        const shot = try stage.draw(layered, null);
+        defer shot.deinit();
+        const off = furthest(plain, shot);
+        std.debug.print("gm: where light bounces, {s}: {d} levels from the plain surface\n", .{ extension[0..28], off });
+        // At the ball's edge, where a surface mirrors most, as in its middle.
+        try expect(off <= 2);
     }
 }
 

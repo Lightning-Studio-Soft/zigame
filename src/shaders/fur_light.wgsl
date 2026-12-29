@@ -2,6 +2,23 @@
 // The strand functions return linear radiance for both output paths.
 fn fur_level(v: FurIn, cut: f32) -> f32 { return fur_height(v, cut); }
 
+// The light from all around at a hair that faces `hair`: the sky's, or with light that bounces what arrives at the skin it grows from.
+// The picture of that light shows the body and no hair.
+fn fur_around(s: Shell, normal: vec3<f32>, hair: vec3<f32>) -> vec3<f32> {
+    if (PROBE_LIT) {
+        let nearer = probe_nearer(s.skin, dpdx(s.skin), dpdy(s.skin));
+        let found = probe_matte(probe_light_here(s.skin + nearer, normal, hair, hair, false), hair);
+        if (probe_lacks() > 0.0) {
+            return probe_comes(found, sh_irradiance(hair) * env.lighting.y);
+        }
+        return found;
+    }
+    if (env_active()) {
+        return sh_irradiance(hair) * env.lighting.y;
+    }
+    return vec3<f32>(scene.ambient);
+}
+
 fn fur_radiance(s: Shell) -> vec3<f32> {
     let hair = fur_sample(s,s.sample_info.y);
     if (faded_out(s.controls.y,s.clip.xy)) { discard; }
@@ -12,10 +29,7 @@ fn fur_radiance(s: Shell) -> vec3<f32> {
     sun_normal_see(s.normal,s.world);
     sun_see(s.normal,s.world,s.clip.xy,SHADOW_TENT_PBR,s.controls.x>0.5);
     let eye = normalize(scene.camera_pos-s.world);
-    var ambient = vec3<f32>(scene.ambient);
-    if (env_active()) {
-        ambient = sh_irradiance(strand_normal(hair,normal,tangent)) * env.lighting.y;
-    }
+    let ambient = fur_around(s, normal, strand_normal(hair,normal,tangent));
     let color = strand_color(hair,dye,s.root,s.tip);
     var total = strand_ambient(hair,color,ambient,normal,eye);
     let cluster = cluster_offsets[get_cluster_index(s.clip)];

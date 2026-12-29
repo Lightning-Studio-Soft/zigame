@@ -265,8 +265,8 @@ pub const all = [_]Recipe{
         ++ model_sidecar_example ++
             \\`.
             \\6. **Light**: the `Environment` — an HDRI sky, the sun matched to it (`hdri_rotation`),
-            \\   fog for depth; a restrained `PostProcess` (`ssr` where a floor, water or metal is
-            \\   glossy: it mirrors the screen).
+            \\   fog; indoors `bounced_light`, lamps; a restrained `PostProcess` (`ssr` where a
+            \\   floor, water or metal is glossy).
             \\7. **Score**: `Music`; a sound for every action, pickup, hit and failure (`play_sound`
             \\   rows, `AudioSource`); made ones from `make_sound` and `make_music`.
             \\8. **Feel**: `FollowCamera` (a fixed camera or a light: `aim` it); `PlayerController`

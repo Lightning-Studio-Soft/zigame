@@ -1,11 +1,16 @@
+//! The meshes the engine builds without a file, by the names `MeshRenderer.mesh` has for
+//! them. No GPU: the renderer draws them, and `zigame check` measures them.
 const std = @import("std");
 const mesh_mod = @import("mesh.zig");
 const cube_mesh = @import("cube.zig");
-const plane_mesh = @import("plane.zig");
 const sphere_mesh = @import("sphere.zig");
+const plane_mesh = @import("plane.zig");
 const cylinder_mesh = @import("cylinder.zig");
 const cone_mesh = @import("cone.zig");
 const torus_mesh = @import("torus.zig");
+
+/// Side of the `plane` primitive in metres (a ground at scale 1, like Unity's);
+/// the other primitives are unit-sized (cube 1 m, sphere radius 0.5).
 pub const plane_size: f32 = 10.0;
 
 /// The primitive meshes a `MeshRenderer.mesh` name can select.

@@ -120,14 +120,15 @@ test "fewer pixels: nobody is told of them who has fewer, chose them for the loo
 test "fewer pixels: a card that does not count what it shades is judged by what is in the picture" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const uncounted = [_]report.Pass{ .{ .name = "main", .ms = 15 }, .{ .name = "ssao", .ms = 3 }, .{ .name = "particles", .ms = 1 }, .{ .name = "decals", .ms = 1 }, .{ .name = "velocity", .ms = 2 }, .{ .name = "sun_shadow", .ms = 3 } };
+    const uncounted = [_]report.Pass{ .{ .name = "main", .ms = 15 }, .{ .name = "ssao", .ms = 3 }, .{ .name = "particles", .ms = 1 }, .{ .name = "decals", .ms = 1 }, .{ .name = "velocity", .ms = 2 }, .{ .name = "sun_shadow", .ms = 2 }, .{ .name = "probe_rays", .ms = 1 } };
     var facts = slow();
     facts.passes = &uncounted;
     const wide = [_]report.Drawn{.{ .who = .{ .name = "Floor" }, .mesh = "plane", .triangles = 0, .pixels = 4_000_000, .ms = 15, .how = .share }};
     facts.drawn = &wide;
     const asked: Asked = try .of(arena_state.allocator(), &facts);
     try testing.expectEqual(1, asked.place);
-    // The scene, an effect over all of it, the particles and the decals.
+    // The scene, an effect over all of it, the particles and the decals: rays are
+    // as many in a small picture.
     try testing.expectApproxEqAbs(20, asked.finding.ms, 0.001);
 
     const dense = [_]report.Drawn{.{ .who = .{ .name = "Statue" }, .mesh = "assets/statue.glb", .triangles = 8_000_000, .pixels = 400_000, .ms = 15, .how = .share }};

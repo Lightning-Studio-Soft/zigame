@@ -510,8 +510,9 @@ test "what a lit pixel costs: one copy of the sun's filter, and no loop a driver
     // the scene (docs/RENDERING.md -> "What a lit pixel costs").
     const pbr = @embedFile("../shaders/pbr.wgsl");
     const count = std.mem.count;
-    // One definition and one call each.
-    try std.testing.expectEqual(@as(usize, 2), count(u8, pbr, "sun_pcss("));
+    // One call each, and one definition.
+    try std.testing.expectEqual(@as(usize, 1), count(u8, pbr, "sun_pcss("));
+    try std.testing.expectEqual(@as(usize, 1), count(u8, @embedFile("../shaders/sun_soft.wgsl"), "sun_pcss("));
     try std.testing.expectEqual(@as(usize, 2), count(u8, pbr, "sun_tent("));
     try std.testing.expectEqual(@as(usize, 2), count(u8, pbr, "sample_cascade("));
     // The tap count is the uniform's, so it is known to no compiler.

@@ -73,12 +73,13 @@ fn cs_light(@builtin(global_invocation_id) at: vec3<u32>) {
     let own = puff_hides(color.w, 2.0 * length(half_right), 2.0 * length(half_up));
     let passes_on = 0.12 + 0.65 * saturate(max(color.x, max(color.y, color.z)));
     let puff = Puff(place - cloud.middle.xyz, 0.35 * (length(half_right) + length(half_up)), saturate(1.0 - own / max(cloud.middle.w, 1e-9)));
-    var from_right = ambient_from(right) * (even * open_to(cloud, puff, right));
-    var from_left = ambient_from(-right) * (even * open_to(cloud, puff, -right));
-    var from_above = ambient_from(up) * (even * open_to(cloud, puff, up));
-    var from_below = ambient_from(-up) * (even * open_to(cloud, puff, -up));
-    var from_front = ambient_from(front) * (even * open_to(cloud, puff, front));
-    var from_back = ambient_from(-front) * (even * open_to(cloud, puff, -front));
+    let known = known_around(place);
+    var from_right = ambient_from(right, known) * (even * open_to(cloud, puff, right));
+    var from_left = ambient_from(-right, known) * (even * open_to(cloud, puff, -right));
+    var from_above = ambient_from(up, known) * (even * open_to(cloud, puff, up));
+    var from_below = ambient_from(-up, known) * (even * open_to(cloud, puff, -up));
+    var from_front = ambient_from(front, known) * (even * open_to(cloud, puff, front));
+    var from_back = ambient_from(-front, known) * (even * open_to(cloud, puff, -front));
 
     let cluster = cluster_offsets[cluster_of(place)];
     for (var index = 0u; index < cluster.count; index = index + 1u) {

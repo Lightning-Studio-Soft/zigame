@@ -9,8 +9,8 @@ const std = @import("std");
 /// The backend and the card, the driver and its switches, how busy the machine may be, where a
 /// test leaves its pictures. A name that only its beginning tells is here with the next one too.
 const beginnings = [_][]const u8{ "ZIGAME_", "VK_", "MESA_", "RADV_", "ACO_", "LP_", "GALLIUM_", "LIBGL_", "WGPU_", "SDL_" };
-/// Where the GPU's loader is, and whether a window can open: without them tests skip.
-const names = [_][]const u8{ "LD_LIBRARY_PATH", "DISPLAY", "WAYLAND_DISPLAY" };
+/// Where the GPU's loader is, which card of two is asked, and whether a window can open: without them tests skip.
+const names = [_][]const u8{ "LD_LIBRARY_PATH", "DRI_PRIME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR" };
 
 pub fn counts(name: []const u8) bool {
     for (beginnings) |beginning| if (std.ascii.startsWithIgnoreCase(name, beginning)) return true;

@@ -75,9 +75,10 @@ fn cs_light_box(@builtin(global_invocation_id) cell: vec3<u32>) {
     // sides through half as much as that.
     let up = vec3<f32>(0.0, 1.0, 0.0);
     let over = smoke_towards(here, up, 1e3, 6) * stops;
-    let round_about = 0.25 * (ambient_from(vec3<f32>(1.0, 0.0, 0.0)) + ambient_from(vec3<f32>(-1.0, 0.0, 0.0))
-        + ambient_from(vec3<f32>(0.0, 0.0, 1.0)) + ambient_from(vec3<f32>(0.0, 0.0, -1.0)));
-    var lit = (0.4 * ambient_from(up) + 0.15 * ambient_from(-up)) * arriving(over) + 0.45 * round_about * arriving(0.5 * over);
+    let known = known_around(place);
+    let round_about = 0.25 * (ambient_from(vec3<f32>(1.0, 0.0, 0.0), known) + ambient_from(vec3<f32>(-1.0, 0.0, 0.0), known)
+        + ambient_from(vec3<f32>(0.0, 0.0, 1.0), known) + ambient_from(vec3<f32>(0.0, 0.0, -1.0), known));
+    var lit = (0.4 * ambient_from(up, known) + 0.15 * ambient_from(-up, known)) * arriving(over) + 0.45 * round_about * arriving(0.5 * over);
 
     let cluster = cluster_offsets[cluster_of(place)];
     var marched = 0;
