@@ -9,6 +9,7 @@ const Library = @import("../animation/library.zig").Library;
 const components = @import("../components/mod.zig");
 const surface = @import("surface.zig");
 const stroke = @import("stroke.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 const vec3 = @import("../math/vec.zig").vec3;
 const alloc = std.testing.allocator;
 const expect = std.testing.expect;
@@ -342,7 +343,7 @@ test "a script sees the fur as it is after one cut was refused at once and an ea
 }
 
 test "when memory runs out nothing is taken back, and nothing is lost" {
-    try std.testing.checkAllAllocationFailures(alloc, struct {
+    try std.testing.checkAllAllocationFailures(steady_memory.allocator, struct {
         fn run(short: std.mem.Allocator) !void {
             var stage = try Stage.init();
             defer stage.deinit();

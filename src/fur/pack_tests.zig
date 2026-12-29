@@ -4,6 +4,7 @@ const codec = @import("codec.zig");
 const edits = @import("edits.zig");
 const pack = @import("pack.zig");
 const save = @import("../save/save.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 const alloc = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -172,7 +173,7 @@ test "fur pack: a coat takes its room before it is unpacked, once, also one that
     defer alloc.free(former_damaged);
     for ([_][]const u8{ damaged, former_damaged }) |text| {
         budget = bytes * 3 + bytes / 2;
-        var counted = std.testing.FailingAllocator.init(alloc, .{});
+        var counted = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
         for (0..3) |_| try expectError(error.Malformed, codec.decode(counted.allocator(), text, patch.key, &budget));
         for (0..20) |_| try expectError(error.TooManyCoats, codec.decode(counted.allocator(), text, patch.key, &budget));
         // Each square is one of its own. Of the twenty not one was unpacked.
@@ -190,7 +191,7 @@ test "fur pack: a coat that promises more than its bytes can hold is refused bef
         std.mem.writeInt(u32, data[16..20], row[1], .little);
         var text: [160]u8 = undefined;
         _ = std.base64.standard.Encoder.encode(&text, &data);
-        var counted = std.testing.FailingAllocator.init(alloc, .{});
+        var counted = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
         try expectError(error.Malformed, codec.decode(counted.allocator(), &text, 77, &budget));
         try expect(counted.allocated_bytes < 1000);
     }
