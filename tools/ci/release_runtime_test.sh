@@ -82,8 +82,8 @@ else
     entry_ok "the engine archive" "$temp/pin/web_archive.json" web_archive libzigame-web.a "$work/web/zig-out/web/libzigame-web.a"
 fi
 
-# The runtime builds zigame without the game template. A plain build makes both, about 11 GB and
-# 10 GB in ReleaseFast; at once they outgrow the 16 GB Linux runner, which is shut down mid-build.
+# The runtime builds zigame without the game template. A plain build makes both at once, and zigame alone
+# takes about 17 GB in ReleaseFast: the 16 GB Linux runner is shut down mid-build.
 # `-j1` doesn't keep them apart: this Zig counts the steps its worker threads run and not the one
 # the main thread runs, so it still runs two. The step runs here with a `zig` that notes what it
 # is given.
@@ -98,6 +98,57 @@ if [ -n "$game" ] && [ -f "$work/build/$game/game.zig" ] && ! grep -q '@import' 
 else
     fail "the runtime is built with -Dgame naming a game that imports nothing (it got \"$game\")"
 fi
+
+# One compiler alone outgrows the Linux runner too, so it gets more swap, as much as its disk has room
+# for: 12 GB at most, and 20 GB of the disk stay free. The step runs here with stand-ins that note what
+# they are given.
+swap="$(step "More swap for the compiler")"
+for tool in free mountpoint df sudo nohup; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\n' "$tool" "$work/swap-said" > "$work/bin/$tool"
+done
+printf 'if [ "$1" = --output=avail ] || [ "$2" = --output=avail ]; then printf "Avail\n %%s\n" "$ROOM"; fi\n' >> "$work/bin/df"
+printf 'exit "$NO_SECOND_DISK"\n' >> "$work/bin/mountpoint"
+printf '[ "$1" != "${REFUSED:-}" ]\n' >> "$work/bin/sudo"
+chmod +x "$work"/bin/*
+swaps() { # <MB free> <0: a second disk at /mnt, 1: none> <the size and the file it makes, or "none">
+    : > "$work/swap-said"
+    local said got
+    said="$(ROOM="$1" NO_SECOND_DISK="$2" RUNNER_TEMP="$work" PATH="$work/bin:$PATH" bash -eo pipefail -c "$swap" 2>&1)"
+    got="$(sed -n 's/^sudo fallocate -l //p' "$work/swap-said")"
+    if [ "$3" = none ]; then
+        if [ -z "$got" ] && grep -q '^::warning title=No room for more swap::' <<< "$said"; then pass; else fail "with $1 MB free there is no more swap, and a warning (it made \"$got\")"; fi
+    elif [ "$got" = "$3" ] && grep -q "^sudo swapon ${3#* }\$" "$work/swap-said"; then pass
+    else fail "with $1 MB free it makes and uses $3 (it made \"$got\": $said)"; fi
+}
+swaps 66000 0 "12G /mnt/more-swap"
+swaps 28700 1 "8G /more-swap"
+swaps 20600 1 none
+swaps 900 1 none
+# A machine that takes no more swap may still get through: a warning, and the step goes on to its second `free`.
+for refused in fallocate mkswap swapon; do
+    : > "$work/swap-said"
+    if said="$(REFUSED="$refused" ROOM=66000 NO_SECOND_DISK=0 RUNNER_TEMP="$work" PATH="$work/bin:$PATH" bash -eo pipefail -c "$swap" 2>&1)" &&
+        grep -q '^::warning title=No more swap::' <<< "$said" && [ "$(grep -c '^free ' "$work/swap-said")" = 2 ]; then pass
+    else fail "when $refused fails there is a warning, and the build goes on (it said \"$said\")"; fi
+done
+
+# What was left is said on every run, and is a warning under 4 GB.
+left="$(step "What the build left of the memory")"
+memory() { # <MB left, or nothing> <a pattern of what it says> <0: with a warning, 1: without>
+    rm -f "$work/memory-left"
+    if [ -n "$1" ]; then echo "$1" > "$work/memory-left"; fi
+    local said warned=1
+    said="$(RUNNER_TEMP="$work" bash -eo pipefail -c "$left" 2>/dev/null)" || { fail "\"What the build left of the memory\" passes with \"$1\" left"; return; }
+    if grep -q '^::warning ' <<< "$said"; then warned=0; fi
+    if [ "$warned" = "$3" ] && grep -q "$2" <<< "$said"; then pass; else fail "with \"$1\" MB left it says \"$2\", warning $3 (it said \"$said\")"; fi
+}
+if [ -r /proc/meminfo ]; then
+    memory 9000 "^At the worst moment 9000 MB of " 1
+    memory 4095 "^At the worst moment 4095 MB of " 0
+fi
+memory "" "nothing was noted" 0
+order="$(grep -oE '^      - name: (More swap for the compiler|Build the runtime \(ReleaseFast\)|What the build left of the memory)$' "$workflow" | sed 's/.*name: \(....\).*/\1/' | paste -sd' ')"
+if [ "$order" = "More Buil What" ]; then pass; else fail "the swap is there before the build, and what was left is said after it (the order is \"$order\")"; fi
 
 # A release is for every PC of its kind. A build with no -Dtarget and no -Dcpu is for the CPU it is
 # built on: a Linux runner can have AVX-512, and what it made stopped with an illegal instruction on

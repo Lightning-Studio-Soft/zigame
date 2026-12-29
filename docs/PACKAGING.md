@@ -1179,6 +1179,10 @@ break in the release build shows before a tag does. (`bash tools/ci/release_runt
 that no step can publish from one.) On each platform it also plays the museum's games on the released
 1.0.0 and on the new build (`tools/ci/old_games.sh`, docs/TESTING.md → "The museum").
 
+**The Linux runner is almost too small for the compiler**: zigame takes it 17 GB in ReleaseFast, and the machine has 16 GB. So
+the job gives it up to 12 GB more swap, and says how much memory and swap was left at the worst moment, as a warning
+under 4 GB.
+
 Every runtime is built for the **baseline CPU** of its platform, any x86-64 PC and any Apple silicon
 Mac: `-Dcpu=baseline` on Linux, `-Dtarget` on Windows (which means the same), and an M1 runner on the
 Mac, where SDL's build takes a CPU named for a cross build. A build that names neither is for the CPU it
