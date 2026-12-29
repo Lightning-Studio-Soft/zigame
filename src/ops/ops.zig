@@ -2764,6 +2764,7 @@ test {
     // The authoring doors run 6 lacked: each file names its tests.
     _ = @import("aim_ops.zig");
     _ = @import("place_ops.zig");
+    _ = @import("copies_ops.zig");
     _ = @import("entity_batch_ops.zig");
     _ = @import("spawner_ops.zig");
     _ = @import("texture_ops.zig");

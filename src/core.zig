@@ -427,6 +427,7 @@ test {
     _ = @import("gpu/painted_glows.zig");
     // A kept texture, level by level: pure, and only the texture cook reads it.
     _ = @import("assets/level_file.zig");
+    _ = @import("assets/scatter_levels.zig");
     // Which levels of which textures are held: pure, for the texture stream.
     // The heights a normal map adds up to, and what the levels of one for close
     // up leave out: pure, and only a load asks for them.
