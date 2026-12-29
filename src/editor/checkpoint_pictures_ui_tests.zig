@@ -152,6 +152,14 @@ const Stage = struct {
     }
 };
 
+/// The pictures an agent takes with a tool: its name and what it is called with.
+const pictures = [_][2][]const u8{
+    .{ "screenshot", "{\"path\":\".zigame/screenshots/light.png\",\"width\":64,\"height\":36}" },
+    .{ "capture", "{\"path\":\".zigame/captures/light.png\",\"width\":64,\"height\":36}" },
+    .{ "probe_pixels", "{\"render_width\":64,\"render_height\":36}" },
+    .{ "play_look", "{\"moments\":[{\"frames\":1}],\"width\":64,\"height\":36}" },
+};
+
 test "checkpoint_pictures: the timeline and the history sheet show a picture for each checkpoint an agent made" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(1280 * scale)), @intFromFloat(@round(720 * scale)));
@@ -213,12 +221,6 @@ test "checkpoint_pictures: with light still on its way a checkpoint's picture an
         try expect(renderer.bounced.behind.shown == .off and renderer.bounced.behind.coming != null);
     }
 
-    const pictures = [_][2][]const u8{
-        .{ "screenshot", "{\"path\":\".zigame/screenshots/light.png\",\"width\":64,\"height\":36}" },
-        .{ "capture", "{\"path\":\".zigame/captures/light.png\",\"width\":64,\"height\":36}" },
-        .{ "probe_pixels", "{\"render_width\":64,\"render_height\":36}" },
-        .{ "play_look", "{\"moments\":[{\"frames\":1}],\"width\":64,\"height\":36}" },
-    };
     for (pictures) |one| try expect(std.mem.indexOf(u8, try stage.ask(arena, one[0], one[1]), api.late_light) != null);
     try expect(renderer.bounced.behind.shown == .off);
 
@@ -229,4 +231,41 @@ test "checkpoint_pictures: with light still on its way a checkpoint's picture an
     try session.project.writeFile("scripts/note.lua", "-- nothing on screen\n");
     try stage.call("checkpoint", "{\"summary\":\"A script\"}");
     try expect(!std.mem.eql(u8, without, try stage.newest(arena)));
+}
+
+test "checkpoint_pictures: on a lower picture quality a picture has the lesser light that the window shows, and none is begun for it" {
+    var harness = try harness_mod.openShared(allocator, 640, 360);
+    defer harness.deinit();
+    harness.drawn = false;
+    const stage = try Stage.init(&harness);
+    defer stage.deinit();
+    try stage.settle(ui_dump.Run.settle_frames);
+    const renderer = &stage.scene.preview.scene.renderer;
+    const behind = &renderer.bounced.behind;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    renderer.setAssetLoading(@import("project_runtime.zig").preview_asset_loading);
+    // The scene asks for more than Low makes of it.
+    try stage.session.ops().setRenderingSettings("{\"resolution\":{\"quality\":\"low\"}}");
+    try stage.call("spawn", "{\"name\":\"Sky\",\"components\":{\"Environment\":{\"bounced_light\":\"high\"}}}");
+    for (0..200) |_| {
+        try stage.settle(1);
+        if (behind.shown != .off) break;
+        light_behind.finish(renderer);
+    }
+    try expect(behind.shown == .low and behind.coming == null);
+    // From here on whatever is begun stays unfinished.
+    try first_use.hold(&renderer.pipeline.builder);
+    for (pictures) |one| {
+        try stage.settle(1);
+        const answer = try stage.ask(arena, one[0], one[1]);
+        if (std.mem.indexOf(u8, answer, api.late_light) != null or behind.coming != null) {
+            std.debug.print("{s}: {s}\n", .{ one[0], answer });
+            return error.LightWasBegunForAPicture;
+        }
+    }
+    try stage.call("checkpoint", "{\"summary\":\"A sky\"}");
+    try std.testing.expectEqual(1, try stage.pictured(1));
+    try expect(behind.shown == .low and behind.coming == null);
 }

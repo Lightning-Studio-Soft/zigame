@@ -558,7 +558,9 @@ pub const PreviewScene = struct {
         // One whose light is path-traced has none of this.
         if (session.window_light.takes and session.render_path_traced == null) {
             const environment = @import("../components/environment.zig").active(&session.world);
-            const bounced = if (environment) |component| component.bounced_light else .off;
+            // As much of it as the window makes: a lower picture quality makes less than the scene asks for.
+            const level = self.renderer.frame_rate.levelOf(self.session.project.manifest().rendering orelse .{});
+            const bounced = if (environment) |component| level.bounces(component.bounced_light) else .off;
             self.renderer.bounced.as_window = !@import("../gpu/light_behind.zig").reaches(&self.renderer, bounced);
             session.window_light.lacks = self.renderer.bounced.as_window;
         }
