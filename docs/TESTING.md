@@ -3391,10 +3391,11 @@ job's log names the files the plan had no time for, and the job's last step the 
 not start.
 `tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). For any change under `src/`
 it adds the tests that hold a budget or a whole list over one of the engine's tables (recipes, features,
-components, settings, tools, commands: `tools/ci/plan.sh --tables`), because a row added anywhere can
-break one of them. They run first and count as no change (`--also`), so the tests named like them stay as
-far away as they are. A new test of that kind goes in that list, in a file that takes a second or two. To
-see what a change would run by its imports alone:
+components, settings, tools, commands), because a row added anywhere can break one of them, and the tests
+that read all of `src/`, which a line in any file can break: `tools/ci/plan.sh --tables` prints them all.
+They run first and count as no change (`--also`), so the tests named like them stay as far away as they
+are. A new test of either kind goes in that list, in a file that takes a second or two. To see what a
+change would run by its imports alone:
 
 ```bash
 tools/graph plan --tier all --shards 1 --procs 4 --budget 120 \

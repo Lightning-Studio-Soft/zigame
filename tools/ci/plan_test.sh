@@ -160,6 +160,14 @@ done < <({ bash tools/ci/plan.sh --readers; bash tools/ci/plan.sh --tables; } | 
 check "the table of what is embedded names some" "$(grep -q 'src/' <<< "$(bash tools/ci/plan.sh --readers)"; echo $?)"
 check "a new reaction, setting or feature runs the recipes' budgets" "$(grep -qw 'src/project/agent_recipes_tests.zig' <<< "$tables"; echo $?)"
 
+# A test that reads all of src/ can fail for a change to any file, and no import leads the graph to it.
+scans=0
+while read -r file; do
+    scans=$((scans + 1))
+    check "$file reads all of src/, so it always runs (put it into the tables of tools/ci/plan.sh)" "$(grep -qwF -- "$file" <<< "$tables"; echo $?)"
+done < <(grep -rlE 'openDir\([^"]*"src",|sep_str \+\+ "src";|\{ "src", "game" \}' src --include='*_tests.zig' | sort)
+check "the search for tests that read all of src/ finds them" "$([ "$scans" -ge 17 ]; echo $?)"
+
 # zig build runs one step fewer than the machine has cores unless it is told, and a job has a shard a core
 # (four on Linux and Windows, three on a Mac): the last shard then begins when another has ended. The times
 # say which test a job was in that ran out of its own, and what the weights are remade from.
