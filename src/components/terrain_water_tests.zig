@@ -45,11 +45,22 @@ test "Occluder defaults to enabled and describes one field" {
     try std.testing.expectEqual(@as(usize, 1), occluder_mod.fields.len);
 }
 
-test "Water defaults describe eight fields" {
+test "Water defaults: the flat water of 1.0, and what it is made of beyond that is left out of a file and of the state" {
     const water = water_mod.Water{};
     try std.testing.expectEqual(@as(u32, 64), water.resolution);
     try std.testing.expect(water.color[3] < 1);
-    try std.testing.expectEqual(@as(usize, 8), water_mod.fields.len);
+    try std.testing.expect(!water.isDeep());
+    try std.testing.expect(!(water_mod.Water{ .clarity = std.math.nan(f32) }).isDeep());
+    try std.testing.expect((water_mod.Water{ .clarity = 0.5 }).isDeep());
+    try std.testing.expectEqual(@as(usize, 24), water_mod.fields.len);
+    for (water_mod.fields[8..]) |field| {
+        errdefer std.debug.print("{s}\n", .{field.name});
+        // How high it stands and where it flows is play: a boat goes by it.
+        const plays = for ([_][]const u8{ "depth", "tide", "tide_time", "current" }) |name| {
+            if (std.mem.eql(u8, name, field.name)) break true;
+        } else false;
+        try std.testing.expect(field.omit_default and field.presentation != plays);
+    }
 }
 
 test "the waves stay within wave_height from trough to crest, and still water is flat" {

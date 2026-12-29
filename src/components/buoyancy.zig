@@ -13,6 +13,10 @@
 //! the water's density to the BODY's, so a 1 kg crate and a 1000 kg barge with
 //! the same buoyancy float the same way.
 //!
+//! On an entity with a `Water` it can be that water instead of a box
+//! (`follow_water`): what floats goes up and down with its waves and its tide and
+//! drifts with its current, on the surface one sees (`water/surface.zig`).
+//!
 //! In 3D it is Jolt's own `ApplyBuoyancyImpulse`, which works out the submerged
 //! volume and its centre from the shape (a tipped boat rights itself); in 2D the
 //! same formula over the submerged area of each body's polygon or circle, so the
@@ -39,6 +43,8 @@ pub const Buoyancy = struct {
     flow: math.Vec = .{ 0, 0, 0, 0 },
     /// Off drains the pool without deleting it.
     enabled: bool = true,
+    /// The water is the `Water` on this entity, not the box of `size` and `offset`.
+    follow_water: bool = false,
 };
 
 pub const fields = [_]FieldDescriptor{
@@ -49,13 +55,14 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "angular_drag", .display_name = "Angular Drag", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.01, .tooltip = "How hard the water slows a body's spin." },
     .{ .name = "flow", .display_name = "Flow", .field_type = .vec3, .speed = 0.05, .tooltip = "The current in metres per second: what a floating body drifts with." },
     .{ .name = "enabled", .display_name = "Enabled", .field_type = .bool, .tooltip = "Off drains the pool without deleting it." },
+    .{ .name = "follow_water", .display_name = "Follow Water", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "The water is the Water on this entity: as wide and as deep, with its waves, its tide and its current, and Flow on top. Size and Offset are not used." },
 };
 
 pub const meta = component_meta.describe(Buoyancy, .{
     .name = "Buoyancy",
     .category = "Physics",
-    .description = "A body of water: every dynamic body reaching into its box floats (by the ratio Buoyancy), feels drag, and drifts with the flow. The surface is the top face.",
-    .also = "swim float boat",
+    .description = "A body of water: every dynamic body reaching into its box floats (by the ratio Buoyancy), feels drag, and drifts with the flow. The surface is the top face, or with Follow Water the waves of the Water on the same entity.",
+    .also = "swim float boat waves",
 }, &fields);
 
 test {

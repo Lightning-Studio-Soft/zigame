@@ -78,6 +78,8 @@ pub const nav = @import("nav/grid_nav.zig");
 pub const navmesh = @import("nav/navmesh.zig");
 /// Real-time XPBD cloth simulation for any garment with zero-interpenetration body & self collision.
 pub const cloth = @import("cloth/cloth.zig");
+/// The ripples on water one sees into, and who wades in it (docs/RENDERING.md → "Wading").
+pub const water = @import("water/water.zig");
 /// Scenes that play on a time line, talk and quests (docs/STORY.md).
 pub const story = @import("story/story.zig");
 
@@ -754,6 +756,9 @@ test {
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");
     _ = @import("video/avi.zig");
+    _ = @import("components/water.zig");
+    _ = @import("scripting/water_bindings_tests.zig");
+    _ = @import("math/exact_inverse.zig");
     _ = @import("math/matrix_parts.zig");
     _ = @import("math/steady.zig");
     _ = @import("mcp/jsonrpc.zig");
@@ -848,5 +853,6 @@ test {
     _ = nav;
     _ = navmesh;
     _ = cloth;
+    _ = water;
     _ = story;
 }

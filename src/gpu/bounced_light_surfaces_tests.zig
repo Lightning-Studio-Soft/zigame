@@ -245,6 +245,51 @@ test "bounced_light: no kind of surface shows the sky in a room without a window
     try testing.expect(on[1] > 60);
 }
 
+test "bounced_light: water one sees into has no sky in a room without a window, from over it and from in it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    // The room is 6 by 6 metres and 3 high over a pool two metres deep.
+    const white = painted(0, 0.9);
+    try build(&world, .{ -0.3, -2.3, -0.3 }, .{ 6.3, -2, 6.3 }, white);
+    try build(&world, .{ -0.3, 3, -0.3 }, .{ 6.3, 3.3, 6.3 }, white);
+    try build(&world, .{ -0.3, -2, -0.3 }, .{ 0, 3, 6.3 }, white);
+    try build(&world, .{ 6, -2, -0.3 }, .{ 6.3, 3, 6.3 }, white);
+    try build(&world, .{ 0, -2, -0.3 }, .{ 6, 3, 0 }, white);
+    try build(&world, .{ 0, -2, 6 }, .{ 6, 3, 6.3 }, white);
+    const lamp = try world.createEntity();
+    try world.setComponent(lamp, Transform, at(3, 2.4, 3));
+    try world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .color = .{ 1, 0.6, 0, 1 }, .intensity = 9, .range = 12 });
+    const pool = try world.createEntity();
+    try world.setComponent(pool, Transform, at(3, 0, 3));
+    try world.setComponent(pool, components.Water, .{ .size = .{ 6, 6, 0, 0 }, .resolution = 2, .color = .{ 0.5, 0.5, 0.5, 1 }, .clarity = 1.5, .wave_height = 0.02, .wave_length = 1 });
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 0, 0, 3, 1 } });
+
+    const over = world_renderer.EntityCamera.lookingAt(math.vec3(3, 2, 5.6), math.vec3(3, -0.4, 2.6));
+    const under = world_renderer.EntityCamera.lookingAt(math.vec3(3, -0.8, 5.6), math.vec3(3, -1.1, 2.6));
+    for ([_]world_renderer.EntityCamera{ over, under }, [_][]const u8{ "pool, over it", "pool, in it" }) |camera, name| {
+        var pictures: [2][]const u8 = undefined;
+        for ([_]components.EnvironmentBouncedLight{ .off, .low }, &pictures) |quality, *picture| {
+            world.getComponentMut(sky, components.Environment).?.bounced_light = quality;
+            picture.* = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+        }
+        defer for (pictures) |picture| allocator.free(picture);
+        try lab.showPictures(name, width, height, &.{ pictures[0], pictures[1] });
+        const off = blueAndRed(pictures[0], 60);
+        const on = blueAndRed(pictures[1], 8);
+        lab.say("{s}: off {d:.4} blue, red {d:.1}; on {d:.5} blue, red {d:.1}\n", .{ name, off[0], off[1], on[0], on[1] });
+        errdefer std.debug.print("\n[{s}] off {d:.4} blue, red {d:.1}; on {d:.5} blue, red {d:.1}\n", .{ name, off[0], off[1], on[0], on[1] });
+        try testing.expect(off[0] > 0.9);
+        try testing.expect(on[0] < 0.004);
+        // The lamp's light is in it.
+        try testing.expect(on[1] > 20);
+    }
+}
+
 test "bounced_light: on a bumpy floor the light ends as on a smooth one" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var files = try Files.init();

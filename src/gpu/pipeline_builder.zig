@@ -46,6 +46,7 @@ pub const Recipe = union(enum) {
     custom: custom_ahead.Recipe,
     fur: @import("fur_pipeline.zig").Recipe,
     fur_velocity: @import("velocity_pass.zig").FurRecipe,
+    water: @import("water_pipeline.zig").Recipe,
     /// Of `lit_ahead.zig`: no frame has asked for it.
     lit: lit_ahead.Recipe,
 

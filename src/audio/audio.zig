@@ -65,5 +65,6 @@ test {
     _ = @import("occlusion_tests.zig");
     _ = @import("made_tests.zig");
     _ = @import("weather_audio.zig");
+    _ = @import("under_water.zig");
     _ = @import("held_clips.zig");
 }

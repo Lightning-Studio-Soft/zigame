@@ -38,6 +38,8 @@ const per_view = @import("per_view.zig");
 const world_instances = @import("world_instances.zig");
 const world_motion = @import("world_motion.zig");
 const world_surface = @import("world_surface.zig");
+const world_water = @import("world_water.zig");
+const water_pipeline = @import("water_pipeline.zig");
 const Primitive = world_renderer.Primitive;
 const placedMatrix = world_renderer.placedMatrix;
 const WorldRenderer = world_renderer.WorldRenderer;
@@ -104,6 +106,18 @@ pub const WaterMesh = struct {
     written: [8]u32,
     bounds: culling.Box,
     seen: u64,
+    /// What water one sees into has on the card besides (`world_water.zig`).
+    look: ?*water_pipeline.Surface = null,
+
+    fn deinit(self: *WaterMesh, allocator: std.mem.Allocator) void {
+        self.buffer.deinit();
+        allocator.free(self.vertices);
+        if (self.look) |look| {
+            look.deinit();
+            allocator.destroy(look);
+        }
+        self.* = undefined;
+    }
 };
 
 /// Every `Terrain` becomes one draw of its noise field (docs/RENDERING.md
@@ -496,6 +510,8 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
     defer self.work.end(.waves, began);
     // A frame that waits for its textures is collected more than once.
     if (self.downfall) |*state| state.waters.clearRetainingCapacity();
+    self.looks.list.clearRetainingCapacity();
+    self.looks.under = null;
     for (world.entitiesWith(components.Water)) |entity| {
         const water = world.getComponent(entity, components.Water) orelse continue;
         const resolution = std.math.clamp(water.resolution, 2, 256);
@@ -519,19 +535,28 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             @bitCast(self.frame_time),   resolution,
         };
         const key = world_motion.ShapeKey{ .shape = .water, .entity = entity };
-        if (!std.mem.eql(u32, &written, &mesh.written)) {
+        // Water one sees into is drawn pixel by pixel, and its grid is only for a
+        // probe's picture: here it is the box its surface lies in.
+        const deep = water.isDeep() and !self.capturing;
+        if (!deep and !std.mem.eql(u32, &written, &mesh.written)) {
             self.motion.rewrite(self, key, &mesh.buffer.vertex_buffer, mesh.buffer.vertex_count);
             self.writeWater(mesh, water, resolution);
             mesh.written = written;
         }
+        mesh.bounds = waterBounds(water);
         const params = InstanceData.Material{
             .albedo = math.vec4(water.color[0], water.color[1], water.color[2], 1),
             .alpha = std.math.clamp(finite(water.color[3], 1), 0.0, 1.0),
             .roughness = std.math.clamp(finite(water.roughness, 0.08), 0.0, 1.0),
             .metallic = 0,
         };
-        const material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
-        const model = self.world_matrices.worldOf(entity);
+        var material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
+        if (deep) material.params.alpha = @min(material.params.alpha, world_water.most_opaque);
+        const placed = self.world_matrices.worldOf(entity);
+        var model = placed;
+        // The tide is in metres, and not in the entity's own.
+        const tide = water.tideAt(self.frame_time);
+        if (tide != 0) model[3] += math.normalize3(model[1]) * @as(math.Vec, @splat(tide));
         self.draw_scene_group = self.probeGroupFor(model);
         if (material.isTranslucent()) try world_downfall.addWater(self, &mesh.buffer, model, material);
         // The waves are vertex motion no model matrix carries: the motion
@@ -539,9 +564,18 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         mesh.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, mesh.buffer.vertex_count);
         if (try self.pushDraw(&mesh.buffer, model, self.previousWorld(entity, model), material, .{}, true, camera_pos, null, 0, mesh.bounds) == .drawn) {
             self.noteHeaviest(entity, meshTriangles(mesh.buffer));
-        }
+            if (deep and material.isTranslucent()) try world_water.note(self, &mesh.look, world, entity, placed, material.params.albedo, camera_pos, true);
+        } else if (deep) try world_water.note(self, &mesh.look, world, entity, placed, material.params.albedo, camera_pos, false);
     }
     self.pruneMeshes(WaterMesh, &self.water_meshes);
+}
+
+/// The box that holds the surface of `water`, in its entity's frame.
+fn waterBounds(water: *const components.Water) culling.Box {
+    const under, const over = world_water.reachOf(water);
+    const half_x = @abs(finite(water.size[0], 1)) * 0.5;
+    const half_z = @abs(finite(water.size[1], 1)) * 0.5;
+    return .{ .min = .{ -half_x, -under, -half_z }, .max = .{ half_x, over, half_z } };
 }
 
 /// A water grid's buffers at `resolution`, flat until `writeWater`.
@@ -594,15 +628,12 @@ pub fn writeWater(self: *WorldRenderer, mesh: *WaterMesh, water: *const componen
             );
         }
     }
-    const reach = @max(finite(water.wave_height, 0), 0) * 0.5 + 0.01;
-    mesh.bounds = .{ .min = .{ -span_x * 0.5, -reach, -span_z * 0.5 }, .max = .{ span_x * 0.5, reach, span_z * 0.5 } };
     const bytes = std.mem.sliceAsBytes(mesh.vertices);
     wgpu.wgpuQueueWriteBuffer(self.queue, mesh.buffer.vertex_buffer, 0, bytes.ptr, bytes.len);
 }
 
 pub fn dropWater(self: *WorldRenderer, mesh: *WaterMesh) void {
-    mesh.buffer.deinit();
-    self.allocator.free(mesh.vertices);
+    mesh.deinit(self.allocator);
 }
 
 /// Drop every kept terrain mesh or water grid not seen this frame (its
@@ -649,10 +680,7 @@ pub fn dropTerrainAndWater(self: *WorldRenderer) void {
 /// `frame_past.FramePast`.
 pub fn dropWaters(line: anytype, allocator: std.mem.Allocator) void {
     var waters = line.water_meshes.valueIterator();
-    while (waters.next()) |mesh| {
-        mesh.buffer.deinit();
-        allocator.free(mesh.vertices);
-    }
+    while (waters.next()) |mesh| mesh.deinit(allocator);
     line.water_meshes.clearRetainingCapacity();
 }
 

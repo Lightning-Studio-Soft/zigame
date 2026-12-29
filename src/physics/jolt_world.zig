@@ -1062,6 +1062,8 @@ pub const JoltWorld = struct {
     /// Every enabled `Buoyancy` pool, in world space, as the last `sync` read
     /// them (`water.zig`, docs/PHYSICS.md -> "Buoyancy").
     water: std.ArrayList(water_mod.Water) = .empty,
+    /// The scene's clock, which says where those with waves have them.
+    scene_time: f32 = 0,
     /// Every `Vehicle` as a Jolt `VehicleConstraint`, by the chassis entity
     /// (`jolt_vehicles.zig`, docs/PHYSICS.md -> "Vehicles").
     vehicles: std.AutoHashMapUnmanaged(Entity, jolt_vehicles.Record) = .empty,
@@ -2053,7 +2055,7 @@ pub const JoltWorld = struct {
         // Joints last, once every body they could name exists.
         jolt_joints.sync(self, world);
         // The pools the next step floats bodies in.
-        water_mod.gather(world, self.allocator, &self.water);
+        water_mod.gather(world, self.allocator, &self.water, self.scene_time);
         // Vehicles, and this frame's driver.
         jolt_vehicles.sync(self, world);
         // Active ragdolls over their joints, and the hands' grips over what
@@ -3188,22 +3190,20 @@ pub const JoltWorld = struct {
 
     /// One body in the first pool that holds it.
     fn float(self: *JoltWorld, id: zphy.BodyId, body: *const zphy.Body, dt: f32) void {
-        const up = [3]f32{ 0, 1, 0 };
         const gravity = [3]f32{ self.gravity[0], self.gravity[1], self.gravity[2] };
         const bounds = body.getWorldSpaceBounds();
         for (self.water.items) |pool| {
             if (!pool.touches(bounds.min, bounds.max, 3)) continue;
-            const position = body.getPosition();
-            const surface = [3]f32{ @floatCast(position[0]), pool.surface(), @floatCast(position[2]) };
+            const bed = pool.bed(bounds.min, bounds.max) orelse continue;
             _ = jolt_glue.JPC_ZG_Body_ApplyBuoyancy(
                 @ptrCast(self.system),
                 @backingInt(id),
-                &surface,
-                &up,
+                &bed.point,
+                &bed.normal,
                 pool.buoyancy,
                 pool.linear_drag,
                 pool.angular_drag,
-                &pool.flow,
+                &bed.flow,
                 &gravity,
                 dt,
             );

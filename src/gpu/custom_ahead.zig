@@ -110,13 +110,16 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
     return makings.items;
 }
 
-/// All of `makings` are made: draw with them, or, when the compiler refused any,
+/// Whether the compiler refused any, or what was made beside them.
+pub fn anyRefused(makings: []const Making) bool {
+    for (makings) |making| if (!making.answer.isIn() or making.answer.problem() != null) return true;
+    return false;
+}
+
+/// All of `makings` are made: draw with them, or, when any was `refused`,
 /// with none, since only the draw that asks for one alone learns which it was.
 /// True if a warmed shader can mirror the screen.
-pub fn end(renderer: *WorldRenderer, makings: []Making) bool {
-    const refused = for (makings) |making| {
-        if (!making.answer.isIn() or making.answer.problem() != null) break true;
-    } else false;
+pub fn end(renderer: *WorldRenderer, makings: []Making, refused: bool) bool {
     var mirrors = false;
     for (makings) |*making| {
         making.answer.release();

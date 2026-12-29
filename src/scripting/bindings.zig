@@ -379,6 +379,11 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "normal", luaTerrainNormal);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "terrain");
+
+    lua.newTable();
+    @import("water_bindings.zig").install(lua);
+    pushReadOnlyProxy(lua);
+    lua.setField(-2, "water");
     // An active ragdoll's pose and dials (docs/PHYSICS.md -> "Active
     // ragdolls"): the pose is runtime state a script writes by part name,
     // which `self:set` cannot reach; the dials are the component's fields,

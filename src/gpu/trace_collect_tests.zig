@@ -1237,6 +1237,23 @@ test "trace_collect: a colour below nothing is none, of a thing and of water" {
     for (collector.scene.instances.items) |*instance| for (instance.surface.base) |lane| try testing.expect(lane >= 0 and lane <= 1);
 }
 
+test "trace_collect: light goes by water that is blended or seen into, and ends at the rest" {
+    const device = try headless.sharedDevice();
+    var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    const pool = try world.createEntity();
+    try world.setComponent(pool, Transform, .{});
+    for ([_]components.Water{ .{ .color = .{ 0.1, 0.2, 0.3, 1 } }, .{ .color = .{ 0.1, 0.2, 0.3, 0.5 } }, .{ .color = .{ 0.1, 0.2, 0.3, 1 }, .clarity = 2 } }, [_]usize{ 1, 0, 0 }) |water, solid| {
+        try world.setComponent(pool, components.Water, water);
+        var collector = try collectorWith(.{ .background = false });
+        defer collector.deinit();
+        for (0..2) |_| try look(&collector, &renderer, &world, .{ 0, 2, 0 }, false);
+        try testing.expectEqual(solid, collector.scene.instanceCount());
+    }
+}
+
 test "trace_collect: another mesh is there as soon as it is built, whatever else happens" {
     const device = try headless.sharedDevice();
     var renderer = WorldRenderer.init(allocator, device.device, device.queue);

@@ -124,6 +124,8 @@ pub fn isGlossy(draw: DrawCommand, instances: []const InstanceData, max_roughnes
     if (draw.shadow_only or draw.indirect != null or draw.instance_count == 0) return false;
     // Glass is drawn after the reflections, so it is not in their picture.
     if (draw.seesThrough()) return false;
+    // Such water mirrors the picture by itself (`shaders/water.wgsl`).
+    if (draw.water != null) return false;
     // Only the shader knows the roughness of a custom pixel. It may be
     // glossy even on a matte or unlit instance, or a kept run of models.
     if (draw.custom) |custom| return !draw.fur and custom.mayMirror();

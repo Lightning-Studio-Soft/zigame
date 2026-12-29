@@ -17,11 +17,11 @@ const allocator = std.testing.allocator;
 const Entity = u32;
 
 /// A project with a low and a high tone, one second each.
-const Fixture = struct {
+pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
 
-    fn init() !Fixture {
+    pub fn init() !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -37,7 +37,7 @@ const Fixture = struct {
         return .{ .tmp = tmp, .root = root };
     }
 
-    fn deinit(self: *Fixture) void {
+    pub fn deinit(self: *Fixture) void {
         allocator.free(self.root);
         self.tmp.cleanup();
     }
@@ -69,7 +69,7 @@ const FakeWall = struct {
 
 /// A listener at the origin and one flat source 4 m away playing `clip`,
 /// with `occlusion` (or none).
-fn scene(world: *World, clip: []const u8, occlusion: ?components.AudioOcclusion) !struct { ears: Entity, speaker: Entity } {
+pub fn scene(world: *World, clip: []const u8, occlusion: ?components.AudioOcclusion) !struct { ears: Entity, speaker: Entity } {
     const ears = try world.createNamedEntity("Ears");
     try world.setComponent(ears, Transform, .{});
     try world.setComponent(ears, components.AudioListener, .{});
@@ -83,14 +83,14 @@ fn scene(world: *World, clip: []const u8, occlusion: ?components.AudioOcclusion)
 }
 
 /// Tick `ticks` times, pulling 800 frames each, and keep the last pull.
-fn play(engine: *audio.AudioEngine, world: *World, ticks: usize, out: *[800 * 2]f32) !void {
+pub fn play(engine: *audio.AudioEngine, world: *World, ticks: usize, out: *[800 * 2]f32) !void {
     for (0..ticks) |_| {
         engine.update(world, 1.0 / 60.0);
         if (engine.readFrames(out) != 800) return error.ShortRead;
     }
 }
 
-fn rms(block: []const f32) f64 {
+pub fn rms(block: []const f32) f64 {
     var sum: f64 = 0;
     for (block) |sample| sum += @as(f64, sample) * @as(f64, sample);
     return @sqrt(sum / @as(f64, @floatFromInt(block.len)));

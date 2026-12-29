@@ -3,7 +3,7 @@
 //! `gpu/trace_scene.zig` which meshes stand where and what they look like.
 //!
 //! In it: the built-in shapes, glTF models, `Terrain` from noise and from height
-//! maps, planets and voxel ground with what stands on them, opaque water, skinned
+//! maps, planets and voxel ground with what stands on them, water nobody sees through, skinned
 //! characters, and cloth for a picture. Out of it: see-through surfaces, sprites,
 //! particles, decals and crowds.
 //!
@@ -1018,11 +1018,13 @@ pub const Collector = struct {
         try self.want(try self.primitiveMesh(primitive), local, try self.surfaceOf(&material, casts));
     }
 
-    /// Water nobody sees through is a floor of its colour; its waves are left out.
+    /// Water nobody sees through is a floor of its colour; its waves are left out. Light goes
+    /// by one that is blended or seen into, as by glass: as a lid it would be dark in the pool,
+    /// and right on the lid half of the light would be what is on its other side.
     fn collectWaters(self: *Collector, renderer: *WorldRenderer, world: *const World) !void {
         for (world.entitiesWith(components.Water)) |entity| {
             const water = world.getComponent(entity, components.Water) orelse continue;
-            if (water.color[3] < 1) continue;
+            if (water.color[3] < 1 or water.isDeep()) continue;
             const group = try self.other(.{ .kind = .water, .entity = entity });
             const digest = std.hash.Wyhash.hash(0x7761746572, std.mem.asBytes(water)) | 1;
             const matrix = renderer.world_matrices.worldOf(entity);

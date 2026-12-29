@@ -1,0 +1,247 @@
+//! **Water one sees into, on a real device** (docs/RENDERING.md → "Water one
+//! sees into"): its colour grows with its depth, foam lies where it is shallow,
+//! it bends what stands in it, mirrors the land, carries the sun's light to its
+//! floor, and a `Water` without `clarity` is the picture it always was. Two
+//! places are kept as pictures where a folder `try-out` is there for them.
+const std = @import("std");
+const components = @import("../components/mod.zig");
+const fixture = @import("water_look_fixture.zig");
+const stage_fixture = @import("sky_stage_fixture.zig");
+const support = @import("render_test_support.zig");
+const reference_picture = @import("reference_picture.zig");
+
+const allocator = std.testing.allocator;
+const width = fixture.width;
+const height = fixture.height;
+
+/// Glassy and at rest: what is seen is the depth's doing.
+const still = components.Water{ .size = .{ 60, 60, 0, 0 }, .resolution = 8, .wave_height = 0, .clarity = 3, .foam = 0, .chop = 0, .caustics = 0 };
+
+test "water look: without clarity a Water is the picture it was, whatever its new numbers say, and makes nothing" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try fixture.slope(&stage, 0.2, fixture.sand);
+    var plain = still;
+    plain.clarity = 0;
+    const lake = try fixture.water(&stage, 0, plain);
+    stage.view = fixture.lookingFrom(.{ 0, 5, 8 }, .{ 0, 0, 0 });
+    const before = try stage.picture();
+    defer allocator.free(before);
+    const there = stage.world.getComponentMut(lake, components.Water).?;
+    there.foam = 1;
+    there.chop = 1;
+    there.caustics = 1;
+    there.foam_width = 3;
+    const after = try stage.picture();
+    defer allocator.free(after);
+    try reference_picture.expectSame(before, after);
+    try std.testing.expect(stage.renderer.pipeline.water.made == null);
+    // And with it, it is another.
+    there.clarity = 3;
+    const deep = try stage.picture();
+    defer allocator.free(deep);
+    try std.testing.expect(stage.renderer.pipeline.water.made != null);
+    try reference_picture.expectNotSame(before, deep);
+}
+
+test "water look: the floor is clear where it is shallow and gone where it is deep, and the water's own colour comes instead" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    // White: 20 cm down on the left, six metres down on the right.
+    try stage.thing("cube", .{ -10, -0.7, 0 }, .{ 20, 1, 40 }, fixture.chalk);
+    try stage.thing("cube", .{ 10, -6.5, 0 }, .{ 20, 1, 40 }, fixture.chalk);
+    _ = try fixture.water(&stage, 0, still);
+    stage.view = fixture.lookingFrom(.{ 0, 9, 3 }, .{ 0, 0, -0.5 });
+    const pixels = try stage.picture();
+    defer allocator.free(pixels);
+    const shallow = stage_fixture.mean(pixels, width, 20, 35, 30, 20);
+    const deep = stage_fixture.mean(pixels, width, 110, 35, 30, 20);
+    errdefer std.debug.print("\n[water] shallow {any} deep {any}\n", .{ shallow, deep });
+    if (support.printMode()) std.debug.print("\n[water] shallow {any} deep {any}\n", .{ shallow, deep });
+    try std.testing.expect(shallow[0] > deep[0] + 60);
+    // Red goes first: what is left of a white floor is not red.
+    try std.testing.expect(deep[2] > deep[0] + 20);
+    try std.testing.expect(shallow[2] - shallow[0] < deep[2] - deep[0]);
+}
+
+test "water look: foam lies along the shore and round what stands in the water, and none where it is deep" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try fixture.slope(&stage, 0.2, fixture.rock);
+    try stage.thing("cylinder", .{ 4, 0, 0 }, .{ 0.6, 4, 0.6 }, fixture.rock);
+    var foaming = still;
+    foaming.foam = 1;
+    foaming.foam_width = 0.3;
+    const lake = try fixture.water(&stage, 0, foaming);
+    stage.view = fixture.lookingFrom(.{ 3, 7, 5 }, .{ 3, 0, 0 });
+    const with = try stage.picture();
+    defer allocator.free(with);
+    stage.world.getComponentMut(lake, components.Water).?.foam = 0;
+    const without = try stage.picture();
+    defer allocator.free(without);
+    // How much brighter each column of the middle rows became: the shore is at
+    // x = 0, the post at 4, and past 5.5 it is more than a metre deep.
+    var shore: f64 = 0;
+    var open: f64 = 0;
+    const rows = [2]u32{ height / 2 - 12, 24 };
+    for (0..width / 8) |step| {
+        const x: u32 = @intCast(step * 8);
+        const more = stage_fixture.brightness(with, x, rows[0], 8, rows[1]) - stage_fixture.brightness(without, x, rows[0], 8, rows[1]);
+        if (support.printMode()) std.debug.print("[water] foam at column {d}: {d:.1}\n", .{ x, more });
+        if (x < width / 2) shore = @max(shore, more);
+        if (x >= width - 24) open = @max(open, @abs(more));
+    }
+    errdefer std.debug.print("\n[water] foam: shore {d:.1}, open water {d:.1}\n", .{ shore, open });
+    try std.testing.expect(shore > 25);
+    try std.testing.expect(open < 1);
+}
+
+test "water look: the sun's light gathers on the floor, and not in a shadow or without the small waves" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try stage.thing("cube", .{ 0, -1.7, 0 }, .{ 60, 1, 60 }, fixture.chalk);
+    var rippled = still;
+    rippled.clarity = 20;
+    rippled.chop = 0.5;
+    const lake = try fixture.water(&stage, 0, rippled);
+    stage.view = fixture.lookingFrom(.{ 0, 5, 1.5 }, .{ 0, -1, -0.3 });
+    const dull = try stage.picture();
+    defer allocator.free(dull);
+    const there = stage.world.getComponentMut(lake, components.Water).?;
+    there.caustics = 1;
+    const playing = try stage.picture();
+    defer allocator.free(playing);
+    const flat = fixture.spread(dull, width, 40, 25, 80, 40);
+    const lit = fixture.spread(playing, width, 40, 25, 80, 40);
+    errdefer std.debug.print("\n[water] floor without {any}, with {any}\n", .{ flat, lit });
+    if (support.printMode()) std.debug.print("\n[water] floor without {any}, with {any}\n", .{ flat, lit });
+    try std.testing.expect(lit[1] > flat[1] * 1.5 + 2);
+    // It moves light about, it makes none.
+    try std.testing.expect(@abs(lit[0] - flat[0]) < 25);
+    // Under a roof that keeps the sun out: the floor is what it is without.
+    try stage.thing("cube", .{ 0, 12, 0 }, .{ 80, 0.5, 80 }, fixture.rock);
+    const shaded = try stage.picture();
+    defer allocator.free(shaded);
+    there.caustics = 0;
+    const shaded_dull = try stage.picture();
+    defer allocator.free(shaded_dull);
+    const kept = stage_fixture.apart(shaded, shaded_dull);
+    errdefer std.debug.print("\n[water] in the shade: {d:.3} apart\n", .{kept});
+    try std.testing.expect(kept < 0.5);
+}
+
+test "water look: where the bent light comes from past the picture's edge there is no line across the water" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try fixture.slope(&stage, 0.35, fixture.chalk);
+    var clear = still;
+    clear.clarity = 2;
+    clear.wetness = 0;
+    _ = try fixture.water(&stage, 0, clear);
+    // Down the slope, so that a floor from another place is another depth.
+    stage.view = fixture.lookingFrom(.{ 0.5, 1.2, 0 }, .{ 3, -0.6, 0 });
+    const pixels = try stage.picture();
+    defer allocator.free(pixels);
+    var steepest: f64 = 0;
+    var before = fixture.spread(pixels, width, width / 2 - 10, height / 2, 20, 1)[0];
+    for (height / 2 + 1..height) |row| {
+        const here = fixture.spread(pixels, width, width / 2 - 10, @intCast(row), 20, 1)[0];
+        steepest = @max(steepest, @abs(here - before));
+        before = here;
+    }
+    errdefer std.debug.print("\n[water] a step of {d:.1} from one row to the next\n", .{steepest});
+    if (support.printMode()) std.debug.print("\n[water] a step of {d:.1} from one row to the next\n", .{steepest});
+    try std.testing.expect(steepest < 4);
+}
+
+test "water look: what stands in it is bent at the surface, and what stands before it is not" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try stage.thing("cube", .{ 0, -2.5, 0 }, .{ 60, 1, 60 }, fixture.chalk);
+    // A plank that leans to the right as it goes down: under water it seems to
+    // lean the less.
+    try stage.thing("cube", .{ 0, -1, -2 }, .{ 0.5, 2, 0.5 }, fixture.wood);
+    var clear = still;
+    clear.clarity = 40;
+    const lake = try fixture.water(&stage, 0, clear);
+    stage.view = fixture.lookingFrom(.{ 0, 3, 5 }, .{ 0, -0.5, -1 });
+    const bent = try stage.picture();
+    defer allocator.free(bent);
+    stage.world.getComponentMut(lake, components.Water).?.size = .{ 0.01, 0.01, 0, 0 };
+    const dry = try stage.picture();
+    defer allocator.free(dry);
+    // The dark post's lowest row: a floor under water seems higher than it is.
+    const shown = footOf(bent);
+    const real = footOf(dry);
+    errdefer std.debug.print("\n[water] the post ends at row {d}, dry at {d}\n", .{ shown, real });
+    if (support.printMode()) std.debug.print("\n[water] the post ends at row {d}, dry at {d}\n", .{ shown, real });
+    try std.testing.expect(shown > 20 and shown + 2 <= real);
+}
+
+/// The lowest row in which the middle of the picture is darker than its side.
+fn footOf(pixels: []const u8) u32 {
+    var row: u32 = height - 1;
+    while (row > 0) : (row -= 1) {
+        const middle = stage_fixture.brightness(pixels, width / 2 - 1, row, 3, 1);
+        const side = stage_fixture.brightness(pixels, 20, row, 10, 1);
+        if (middle < side * 0.7) return row;
+    }
+    return 0;
+}
+
+test "water look: it mirrors the land across it without asking the camera for reflections" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try stage.thing("cube", .{ 0, -4.5, 0 }, .{ 80, 1, 80 }, fixture.rock);
+    // A wall that glows red, on the far shore.
+    try stage.thing("cube", .{ 0, 2, -12 }, .{ 10, 4, 0.5 }, .{ .base_color = .{ 0, 0, 0, 1 }, .emissive = .{ 1, 0.02, 0.02, 1 }, .emissive_strength = 2 });
+    _ = try fixture.water(&stage, 0, still);
+    stage.view = fixture.lookingFrom(.{ 0, 1.2, 6 }, .{ 0, 0.4, -6 });
+    const pixels = try stage.picture();
+    defer allocator.free(pixels);
+    // Below the wall's foot, and the same row far beside it.
+    const under = stage_fixture.mean(pixels, width, width / 2 - 8, height * 6 / 10, 16, 5);
+    const beside = stage_fixture.mean(pixels, width, 4, height * 6 / 10, 16, 5);
+    errdefer std.debug.print("\n[water] under the wall {any}, beside {any}\n", .{ under, beside });
+    if (support.printMode()) std.debug.print("\n[water] under the wall {any}, beside {any}\n", .{ under, beside });
+    try std.testing.expect(under[0] - under[2] > beside[0] - beside[2] + 30);
+}
+
+test "water look: the same moment is the same picture, with post-processing and without, and nothing is drawn with it from a probe" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try fixture.slope(&stage, 0.15, fixture.sand);
+    var lively = still;
+    lively.foam = 0.8;
+    lively.chop = 0.6;
+    lively.caustics = 0.8;
+    lively.wave_height = 0.1;
+    lively.resolution = 65;
+    _ = try fixture.water(&stage, 0, lively);
+    stage.view = fixture.lookingFrom(.{ -2, 2, 6 }, .{ 2, 0, 0 });
+    stage.time = 4;
+    const once = try stage.picture();
+    defer allocator.free(once);
+    const again = try stage.picture();
+    defer allocator.free(again);
+    try reference_picture.expectSame(once, again);
+    stage.settings.post_process = .{ .bloom = 0 };
+    const graded = try stage.picture();
+    defer allocator.free(graded);
+    // The composite's own rounding and nothing else of a look.
+    const off = stage_fixture.apart(once, graded);
+    errdefer std.debug.print("\n[water] with post-processing {d:.2} apart\n", .{off});
+    if (support.printMode()) std.debug.print("\n[water] with post-processing {d:.2} apart\n", .{off});
+    try std.testing.expect(off < 4);
+}
+
+test "water look: a beach, kept to be looked at" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try fixture.beach(&stage);
+    _ = try fixture.water(&stage, 0, .{ .size = .{ 700, 700, 0, 0 }, .resolution = 250, .wave_height = 0.12, .wave_length = 7, .color = .{ 0.01, 0.16, 0.2, 1 }, .clarity = 4, .direction = 170 });
+    stage.time = 6;
+    try fixture.photograph(&stage, "water-beach.png", .{ -4.5, 1.8, 5.5 }, .{ 4, -0.4, -4 });
+    try fixture.photograph(&stage, "water-shallows.png", .{ 0.6, 1.7, 3.6 }, .{ 2.6, -0.4, -0.6 });
+    try fixture.photograph(&stage, "water-out-to-sea.png", .{ -3, 1.7, -1 }, .{ 30, -1, 6 });
+}

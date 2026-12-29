@@ -166,6 +166,8 @@ const world_materials = @import("world_materials.zig");
 const world_visibility = @import("world_visibility.zig");
 const world_lighting = @import("world_lighting.zig");
 const world_terrain = @import("world_terrain.zig");
+const world_water = @import("world_water.zig");
+const water_shader = @import("water_shader.zig");
 const height_terrain = @import("height_terrain.zig");
 const height_ground = @import("height_ground.zig");
 const height_scatter = @import("height_scatter.zig");
@@ -796,6 +798,10 @@ pub const WorldRenderer = struct {
     air_view: u32 = 0,
     sky_tables: ?*sky_model.Tables = null,
     water_meshes: std.AutoHashMapUnmanaged(Entity, WaterMesh) = .empty,
+    /// This frame's water one sees into (`world_water.zig`).
+    looks: world_water.Looks = .{},
+    /// The files the project's own waters are drawn by (`water_shader.zig`).
+    water_shaders: water_shader.Files = .{},
     cloth_meshes: std.AutoHashMapUnmanaged(Entity, ClothMesh) = .empty,
     /// Reusable scratch buffer for `smooth_motion` sub-frame cloth interpolation.
     cloth_interp_scratch: std.ArrayList(mesh_mod.Vertex) = .empty,
@@ -1069,6 +1075,7 @@ pub const WorldRenderer = struct {
         self.probe_prefilter.deinit();
         self.terrain_meshes.deinit(self.allocator);
         self.water_meshes.deinit(self.allocator);
+        self.looks.deinit(self.allocator);
         self.cloth_meshes.deinit(self.allocator);
         self.cloth_interp_scratch.deinit(self.allocator);
         self.joint_uploads.deinit(self.allocator);
@@ -1159,6 +1166,7 @@ pub const WorldRenderer = struct {
 
     pub fn dropCustomPipelines(self: *WorldRenderer) void {
         self.screen_shaders.deinit(self.allocator);
+        self.water_shaders.deinit(self.allocator);
         var entries = self.custom_pipelines.valueIterator();
         while (entries.next()) |entry| {
             entry.*.deinit(self.allocator);
@@ -1210,6 +1218,7 @@ pub const WorldRenderer = struct {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = asset_path.normalize(&buffer, path) orelse return;
         self.screen_shaders.invalidate(self.allocator, key);
+        self.water_shaders.invalidate(self.allocator, key);
         if (self.custom_pipelines.fetchRemove(key)) |removed| {
             self.forgetKept();
             removed.value.forget();
@@ -1539,6 +1548,7 @@ pub const WorldRenderer = struct {
         if (self.bounced.behind.coming != null) self.frame_rate.leaveOut(self);
         // Traced paths have that light by themselves, but not what a reflection probe shows.
         const shades = self.bounced.used != null and (self.capturing or self.path_traced == null);
+        self.looks.sky = world_water.skyLight(null);
         if (environment) |component| {
             // An atmosphere sky lights the scene as the gradient it makes at
             // the camera (`atmosphere.Frame.gradientAt`), rounded so the
@@ -1550,6 +1560,7 @@ pub const WorldRenderer = struct {
             };
             if (quality == .minimum) lit_as.shadow_quality = .low;
             const value = &lit_as;
+            self.looks.sky = world_water.skyLight(value);
             // The HDRI loads the way every asset does: in the background on
             // the editor's preview and `zigame run`'s window, resolved before
             // the frame everywhere else and in every readback.
@@ -1746,8 +1757,9 @@ pub const WorldRenderer = struct {
         // with glass and no intermediate is drawn on one, then shown.
         const glass = self.sees_through and !self.capturing;
         const glass_format = self.pipeline.surface_format;
-        // So does an effect that bends or tints it (docs/EFFECTS.md).
-        const on_screen = (glass or self.effect_draw.needsCopy()) and !hdr and !apart;
+        // So does an effect that bends or tints it (docs/EFFECTS.md), and water
+        // one sees into (docs/RENDERING.md → "Water one sees into").
+        const on_screen = (glass or self.looks.any() or self.effect_draw.needsCopy()) and !hdr and !apart;
         if (on_screen) color_view = self.pipeline.layered.screenView(self.device, self.queue, glass_format, target.width, target.height);
         // Every morphed copy that is drawn below is written now.
         self.morphs.finish(self.device, self.queue, &self.morph_buffers);
@@ -1756,7 +1768,7 @@ pub const WorldRenderer = struct {
         // Particles are collected BEFORE any translucent draw: an emitter
         // behind a pane is drawn before the pane (docs/RENDERING.md →
         // "Transparency"), so the plan needs every emitter's depth first.
-        try self.collectParticles(arena, world, camera.position());
+        try self.collectParticles(arena, world, camera.position(), data.gpu_lights[0..data.light_count]);
         self.noteBillboardDepths(camera.position());
         // GPU-simulated emitters: step them to this frame's time (one compute
         // submit, before any particle pass reads their buffers) and draw each
@@ -1861,7 +1873,7 @@ pub const WorldRenderer = struct {
         const draws_layers = self.drawsLayers();
         const keeps_history = rebuilds or (follows_all and post_params != null and post_params.?.keepsHistory());
         const marks_layers = keeps_history and (draws_layers or (self.layer_change != null and self.layer_change.?.lingers(self.view_frame, shot)));
-        const one_pass = contact_reach == 0 and self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and paths == null and !marks_layers;
+        const one_pass = contact_reach == 0 and self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and paths == null and !self.looks.any() and !marks_layers;
         const main_draws = if (one_pass) self.draws.items else self.draws.items[0..self.opaque_count];
         // Before what follows, behind which nothing may fail.
         const learning = self.work.begin(self.bounced.used != null or self.bounced.behind.coming != null);
@@ -1936,10 +1948,12 @@ pub const WorldRenderer = struct {
         // (docs/RENDERING.md → "Transparency"). A scene with no pane before
         // one draws them all, in one pass, before the sprites.
         self.translucent_passes = 0;
+        const water_lens = scene_camera.projectionMatrix(aspect);
+        const water_scene: world_water.Scene = .{ .picture = picture_view, .width = size.width, .height = size.height, .hdr = hdr, .view_proj = scene_view_proj, .lens = water_lens, .from_clip = zm.inverse(env_uniforms.skyProjection(view, water_lens)), .eye = camera_view.position, .forward = camera_view.forward, .lights = data.gpu_lights[0..data.light_count] };
+        world_water.begin(self, water_scene);
         if (!one_pass) for (steps) |step| switch (step) {
             .meshes => |range| {
-                self.pipeline.renderTranslucent(picture_view, self.translucentDraws(range), hdr);
-                self.translucent_passes += 1;
+                self.translucent_passes += world_water.drawAmong(self, self.translucentDraws(range), water_scene);
             },
             .particles => |range| self.renderParticles(picture_view, range, hdr, false),
             .effects => |layer| {
@@ -2655,6 +2669,8 @@ test {
     _ = @import("sprite_light_render_tests.zig");
     // Terrain from noise, water from the clock.
     _ = @import("terrain_water_render_tests.zig");
+    _ = world_water;
+    _ = @import("water_pipeline.zig");
     _ = @import("height_terrain_tests.zig");
     _ = @import("height_terrain_flight_tests.zig");
     _ = @import("height_cliff_tests.zig");

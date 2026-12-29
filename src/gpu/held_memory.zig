@@ -300,7 +300,11 @@ fn grounds(list: *List, renderer: *WorldRenderer, world: *const World) Error!voi
     try made.finish("the chunks", "the `detail` or the `resolution` of its Planet");
     inline for (.{ renderer, &renderer.past_aside }) |line| {
         var waters = line.water_meshes.iterator();
-        while (waters.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+        while (waters.next()) |entry| {
+            const numbers: wgpu.WGPUBuffer = if (entry.value_ptr.look) |deep| deep.numbers else null;
+            const rings: ?screen_pass.Surface = if (entry.value_ptr.look) |deep| deep.ripples else null;
+            try made.add(entry.key_ptr.*, .{ &entry.value_ptr.buffer, numbers, rings });
+        }
     }
     try made.finish("the water", "the `resolution` of its Water");
     inline for (.{ renderer, &renderer.past_aside }) |line| {
@@ -347,6 +351,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     if (renderer.frame_size.resized()) try list.use("the scene at its own resolution", .{ post.hdr, pipeline.depth_texture, screen });
     // What was not counted above.
     try list.use("the picture before its effects", .{ post.hdr, post.ldr, pipeline.depth_texture, screen });
+    if (pipeline.water.made) |*made| try list.use("what is seen through water", .{ made.light, made.depth, made.calm, pipeline.water.passes.buffers() });
     try effects(list, renderer);
     try effectFiles(list, renderer);
     try sky(list, renderer);

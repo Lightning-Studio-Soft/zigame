@@ -77,6 +77,7 @@ const surface_pipeline = @import("surface_pipeline.zig");
 const morph_pass = @import("morph_pass.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const height_ground = @import("height_ground.zig");
+const water_pipeline = @import("water_pipeline.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 
 const SceneUniforms = gpu_types.SceneUniforms;
@@ -149,6 +150,10 @@ pub const DrawCommand = struct {
     /// materials"): drawn through `GroundPipelines` with this group 3, or
     /// null for every other surface.
     ground: ?*const height_ground.Ground = null,
+    /// Water one sees into (docs/RENDERING.md → "Water one sees into"), or null for
+    /// every other surface. This draw is its place among the blended ones and no
+    /// more: `gpu/world_water.zig` draws it, pixel by pixel.
+    water: ?*const water_pipeline.Surface = null,
 
     /// Whether the shadow passes draw this command (`MeshRenderer.cast_shadows`).
     cast_shadows: bool = true,
@@ -729,6 +734,8 @@ pub const ForwardPipeline = struct {
     surfaced: surface_pipeline.SurfacePipelines = .{},
     /// The pipelines of terrains with ground materials; empty until one is drawn.
     ground: height_ground.GroundPipelines = .{},
+    /// The pipelines of water one sees into; empty until some is drawn.
+    water: water_pipeline.WaterPipelines = .{},
     /// Makes pipelines beside the frame in a live window: those of depth, wear and lit decals, and whatever
     /// a sun that turns soft asks for.
     builder: pipeline_builder.Builder = .{},
@@ -2622,6 +2629,7 @@ pub const ForwardPipeline = struct {
         self.layered.deinit();
         self.surfaced.deinit();
         self.ground.deinit();
+        self.water.deinit();
         pipeline_share.releaseRenderPipeline(self.shadow_pipeline);
         pipeline_share.releaseRenderPipeline(self.cutout_shadow_pipeline);
         pipeline_share.releaseRenderPipeline(self.skin_cutout_shadow_pipeline);

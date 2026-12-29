@@ -134,18 +134,79 @@ fn stripComment(line: []const u8) []const u8 {
     return line[0..at];
 }
 
+/// A function that the engine calls in a project's file, and how the file writes it.
+const Called = struct {
+    name: []const u8,
+    /// The type of the one thing it is handed, and of what it gives: `vec2f` stands
+    /// for `vec2<f32>` too.
+    takes: []const u8,
+    gives: []const u8,
+    signature: []const u8,
+};
+
+/// What a file keeps that is drawn over the whole picture.
+const Contract = struct {
+    /// Any of these, each once.
+    called: []const Called,
+    /// The names the engine hands it, which it may not give to something else.
+    names: []const []const u8,
+    bound: []const u8,
+    entries: []const u8,
+    missing: []const u8,
+};
+
+const screen_contract = Contract{
+    .called = &.{.{ .name = "screen", .takes = "Screen", .gives = "vec3f", .signature = "write fn screen(in: Screen) -> vec3<f32> once" }},
+    .names = &.{ "Screen", "scene", "env", "screen_color", "screen_distance", "screen_normal", "shader_texture1", "shader_texture2", "shader_sampler" },
+    .bound = "the engine binds the screen textures and uniforms",
+    .entries = "a screen shader has no entry points of its own: write fn screen(in: Screen) -> vec3<f32>",
+    .missing = "no screen function: write fn screen(in: Screen) -> vec3<f32>",
+};
+
+const water_contract = Contract{
+    .called = &.{
+        .{ .name = "water", .takes = "Water", .gives = "vec4f", .signature = "write fn water(in: Water) -> vec4<f32> once" },
+        .{ .name = "water_height", .takes = "vec2f", .gives = "f32", .signature = "write fn water_height(at: vec2<f32>) -> f32 once" },
+    },
+    .names = &.{ "Water", "scene", "env", "water_data", "water_value", "water_picture", "water_floor", "water_lit", "water_shaded", "shader_texture1", "shader_texture2", "shader_sampler" },
+    .bound = "the engine binds the pictures and numbers of a water",
+    .entries = "a water's shader has no entry points of its own: write fn water(in: Water) -> vec4<f32>, fn water_height(at: vec2<f32>) -> f32, or both",
+    .missing = "no water function: write fn water(in: Water) -> vec4<f32>, fn water_height(at: vec2<f32>) -> f32, or both",
+};
+
 /// The project's screen shader has one entry in the engine's fragment stage.
-/// Read tokens so spaces, line breaks and nested comments cannot hide a binding.
 pub fn checkScreen(file: []const u8) ?Finding {
+    return checkContract(&screen_contract, file);
+}
+
+/// The file a `Water` names (docs/RENDERING.md → "Water of your own").
+pub fn checkWater(file: []const u8) ?Finding {
+    return checkContract(&water_contract, file);
+}
+
+/// Which of the two a water's file brings.
+pub fn waterParts(file: []const u8) struct { look: bool, height: bool } {
+    var look = false;
+    var height = false;
+    var declared: wgsl.Declarations = .{ .tokens = .{ .text = wgsl.withoutByteOrderMark(file) } };
+    while (declared.next()) |each| {
+        if (each.kind != .function) continue;
+        look = look or std.mem.eql(u8, each.name, "water");
+        height = height or std.mem.eql(u8, each.name, "water_height");
+    }
+    return .{ .look = look, .height = height };
+}
+
+/// Read tokens so spaces, line breaks and nested comments cannot hide a binding.
+fn checkContract(contract: *const Contract, file: []const u8) ?Finding {
     const source = wgsl.withoutByteOrderMark(file);
     if (source.len > max_bytes) return .{ .line = 1, .message = "the shader is larger than 256 KiB" };
     // The compiler ends a line at these, and an editor shows nothing: what stands behind one in a comment runs.
     // Spelled in bytes: in a string they'd be words of zigame's own that no font has a letter for.
     for ([_][]const u8{ &.{ 0xc2, 0x85 }, &.{ 0xe2, 0x80, 0xa8 }, &.{ 0xe2, 0x80, 0xa9 } }) |line_break| if (std.mem.indexOf(u8, source, line_break)) |at|
         return .{ .line = wgsl.lineAt(source, at), .message = "a line break that no editor shows (U+0085, U+2028 or U+2029): take it out" };
-    const signature = "write fn screen(in: Screen) -> vec3<f32>";
     var tokens: wgsl.Tokens = .{ .text = source };
-    var found = false;
+    var found: std.StaticBitSet(2) = .empty;
     var depth: usize = 0;
     while (true) {
         const token = tokens.next();
@@ -153,17 +214,18 @@ pub fn checkScreen(file: []const u8) ?Finding {
         if (token.is("@")) {
             const attribute = tokens.peek();
             if (attribute.is("group") or attribute.is("binding"))
-                return .{ .line = wgsl.lineAt(source, token.at), .message = "the engine binds the screen textures and uniforms" };
+                return .{ .line = wgsl.lineAt(source, token.at), .message = contract.bound };
             if (attribute.is("vertex") or attribute.is("fragment") or attribute.is("compute"))
-                return .{ .line = wgsl.lineAt(source, token.at), .message = "a screen shader has no entry points of its own: " ++ signature };
+                return .{ .line = wgsl.lineAt(source, token.at), .message = contract.entries };
         }
         // Set back in a loop, it would never leave that.
         if (token.is(shader_steps.counter)) return .{ .line = wgsl.lineAt(source, token.at), .word = token.text, .message = "is a name of the engine's: choose another" };
-        if (depth == 0 and token.is("fn") and tokens.peek().is("screen")) {
-            if (found or !screenSignature(tokens))
-                return .{ .line = wgsl.lineAt(source, token.at), .message = signature ++ " once" };
-            found = true;
-        }
+        if (depth == 0 and token.is("fn")) for (contract.called, 0..) |called, index| {
+            if (!tokens.peek().is(called.name)) continue;
+            if (found.isSet(index) or !isWritten(tokens, &called))
+                return .{ .line = wgsl.lineAt(source, token.at), .message = called.signature };
+            found.set(index);
+        };
         if (token.is("{")) depth += 1;
         if (token.is("}")) {
             if (depth == 0) return .{ .line = wgsl.lineAt(source, token.at), .message = "a closing brace with nothing open" };
@@ -173,24 +235,30 @@ pub fn checkScreen(file: []const u8) ?Finding {
     if (depth != 0) return .{ .line = wgsl.lineAt(source, source.len), .message = "unbalanced braces: the file ends inside a block" };
     var declared: wgsl.Declarations = .{ .tokens = .{ .text = source } };
     while (declared.next()) |each| {
-        for ([_][]const u8{ "Screen", "scene", "env", "screen_color", "screen_distance", "screen_normal", "shader_texture1", "shader_texture2", "shader_sampler" }) |name| {
+        for (contract.names) |name| {
             if (std.mem.eql(u8, each.name, name))
                 return .{ .line = wgsl.lineAt(source, each.at), .word = each.name, .message = "is a name of the engine's: choose another" };
         }
     }
-    if (!found) return .{ .line = 1, .message = "no screen function: " ++ signature };
+    if (found.count() == 0) return .{ .line = 1, .message = contract.missing };
     return null;
 }
 
-fn screenSignature(start: wgsl.Tokens) bool {
+fn isWritten(start: wgsl.Tokens, called: *const Called) bool {
     var tokens = start;
     _ = tokens.next();
-    if (!tokens.next().is("(") or tokens.next().kind != .word or !tokens.next().is(":") or !tokens.next().is("Screen")) return false;
+    if (!tokens.next().is("(") or tokens.next().kind != .word or !tokens.next().is(":") or !isType(&tokens, called.takes)) return false;
     if (tokens.peek().is(",")) _ = tokens.next();
     if (!tokens.next().is(")") or !tokens.next().is("-") or !tokens.next().is(">")) return false;
-    const result = tokens.next();
-    if (!result.is("vec3f") and !(result.is("vec3") and tokens.next().is("<") and tokens.next().is("f32") and tokens.next().is(">"))) return false;
-    return tokens.next().is("{");
+    return isType(&tokens, called.gives) and tokens.next().is("{");
+}
+
+/// Whether the next words are the type `name`, `vec3f` being `vec3<f32>` as well.
+fn isType(tokens: *wgsl.Tokens, name: []const u8) bool {
+    const written = tokens.next();
+    if (written.is(name)) return true;
+    const vector = std.mem.cutSuffix(u8, name, "f") orelse return false;
+    return vector.len == "vec3".len and written.is(vector) and tokens.next().is("<") and tokens.next().is("f32") and tokens.next().is(">");
 }
 
 test {

@@ -834,6 +834,9 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
             const cloth = world.getComponent(entity, components.Cloth) orelse continue;
             if (cloth.enabled) try tally.add(entity, world.getName(entity) orelse "one without a name", 1);
         },
+        .ripples => for (session.waters.instances.values()) |instance| {
+            if (!instance.field.still) try tally.add(instance.entity, world.getName(instance.entity) orelse "one without a name", 1);
+        },
         .fights => for (world.entitiesWith(components.FightStage)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
         .movers => for (world.entitiesWith(components.Mover)) |entity| {
             const mover = world.getComponent(entity, components.Mover) orelse continue;

@@ -26,6 +26,7 @@ const particles = @import("../particles/particles.zig");
 const fighting = @import("../fighting/fighting.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const water_ops = @import("water_ops.zig");
 const effect_ops = @import("effect_ops.zig");
 const cue_ops = @import("cue_ops.zig");
 const harness = @import("../harness/harness.zig");
@@ -336,6 +337,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
             // this frame's sync gives them bodies.
             if (self.kit) |*kit| kit.beforeStep(simulation, &self.world, dt);
             simulation.useModels(&self.animation_library);
+            simulation.scene_time = self.elapsed;
             simulation.sync(&self.world);
             // A spawner's new copies take the velocity their rows drew.
             spawner_ops.launchCopies(simulation, &self.world);
@@ -438,6 +440,13 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         cloth_ops.tick(self, dt);
         timing.end(.cloth, "", began);
     }
+    // Who wades is where it is drawn now, legs and all. For the eye only: a step
+    // that runs again has stirred the water already.
+    if (!world_frozen and !self.resimulating) {
+        const began = timing.begin(self.waters.instances.count() != 0);
+        water_ops.tick(self, dt);
+        timing.end(.ripples, "", began);
+    }
     cue_ops.keepPlaces(self);
     if (!world_frozen) particles.tickWith(&self.world, script_ops.particleHooks(self), dt);
     // Effects after all that moves: one on a hand is where the hand is.
@@ -471,6 +480,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         // host's retune) is never left asking the old one.
         sound.occluder = audio_ops.audioOccluder(self);
         sound.setWorldPaused(world_frozen);
+        sound.scene_time = self.elapsed;
         // The mixer plays in real time, and a tick that runs again takes none:
         // it hears the world as the last of them leaves it. So it is with the
         // steps a skipped film's rest is run in.

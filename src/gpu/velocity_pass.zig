@@ -18,6 +18,7 @@ const pipeline_share = @import("pipeline_share.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
+const exact_inverse = @import("../math/exact_inverse.zig");
 const gpu_types = @import("gpu_types.zig");
 const constants = @import("constants.zig");
 const forward = @import("forward_pipeline.zig");
@@ -553,8 +554,8 @@ pub const VelocityPass = struct {
 /// matrices nearly cancel; a camera that did not move moves nothing at all.
 pub fn reprojection(view_proj: Mat, previous_view_proj: Mat) Mat {
     if (std.mem.eql(u8, std.mem.asBytes(&view_proj), std.mem.asBytes(&previous_view_proj))) return math.identity();
-    const back = inverse(doubled(view_proj)) orelse return math.identity();
-    const before = doubled(previous_view_proj);
+    const back = exact_inverse.ofDoubles(exact_inverse.doubled(view_proj)) orelse return math.identity();
+    const before = exact_inverse.doubled(previous_view_proj);
     var result: Mat = undefined;
     for (0..4) |row| {
         var lanes: [4]f32 = undefined;
@@ -566,45 +567,6 @@ pub fn reprojection(view_proj: Mat, previous_view_proj: Mat) Mat {
         result[row] = lanes;
     }
     return result;
-}
-
-fn doubled(matrix: Mat) [4][4]f64 {
-    var out: [4][4]f64 = undefined;
-    for (matrix, 0..) |row, index| out[index] = @as(@Vector(4, f64), row);
-    return out;
-}
-
-/// The inverse of a 4 × 4 matrix in doubles (Gauss-Jordan with row swaps), or
-/// null when it has none.
-fn inverse(matrix: [4][4]f64) ?[4][4]f64 {
-    var left = matrix;
-    var right: [4][4]f64 = @splat(@splat(0));
-    for (0..4) |row| right[row][row] = 1;
-    for (0..4) |column| {
-        var pivot = column;
-        for (column + 1..4) |row| {
-            if (@abs(left[row][column]) > @abs(left[pivot][column])) pivot = row;
-        }
-        if (!(@abs(left[pivot][column]) > 0)) return null;
-        if (pivot != column) {
-            std.mem.swap([4]f64, &left[column], &left[pivot]);
-            std.mem.swap([4]f64, &right[column], &right[pivot]);
-        }
-        const share = 1.0 / left[column][column];
-        for (0..4) |index| {
-            left[column][index] *= share;
-            right[column][index] *= share;
-        }
-        for (0..4) |row| {
-            if (row == column) continue;
-            const times = left[row][column];
-            for (0..4) |index| {
-                left[row][index] -= times * left[column][index];
-                right[row][index] -= times * right[column][index];
-            }
-        }
-    }
-    return right;
 }
 
 fn label(text: []const u8) wgpu.WGPUStringView {

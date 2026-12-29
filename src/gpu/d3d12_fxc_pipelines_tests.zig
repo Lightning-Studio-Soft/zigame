@@ -18,6 +18,7 @@ const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
 const passes = @import("passes.zig");
+const water_pipeline = @import("water_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const forward = @import("forward_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
@@ -238,6 +239,9 @@ fn frameWorld(world: *World) !void {
     ball_mesh.setMaterial("white");
     try world.setComponent(ball, components.MeshRenderer, ball_mesh);
     try world.setComponent(ball, components.Outline, .{});
+    const pond = try world.createNamedEntity("Pond");
+    try world.setComponent(pond, Transform, Transform.ident.translate(math.vec3(3, 0.2, 2)));
+    try world.setComponent(pond, components.Water, .{ .size = .{ 2, 2, 0, 0 }, .resolution = 2, .clarity = 2 });
     const swarm = try world.createNamedEntity("Swarm");
     try world.setComponent(swarm, Transform, .{ .position = math.vec3(-3, 0, 0) });
     var settings = components.Crowd{ .capacity = 256, .spawn_at_start = 32, .spawn_radius = 2, .region_size = 40, .radius = 0.4, .unit_height = 1 };
@@ -470,6 +474,15 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
             std.debug.print("FXC: custom material that asks for another place, skinned {}: {s}\n", .{ skinned, text });
         }
     }
+
+    // Water one sees into, from over it and from in it. A frame below draws what it
+    // needs besides.
+    for ([_]bool{ false, true }) |hdr| for (std.enums.values(water_pipeline.Side)) |side| {
+        renderer.pipeline.soft_sun = hdr;
+        checker.open();
+        _ = renderer.pipeline.water.own(&renderer.pipeline, side, hdr);
+        checker.close("water, {t}, hdr and under a soft sun {}", .{ side, hdr });
+    };
 
     // The passes a frame builds on first use.
     checker.open();

@@ -792,12 +792,13 @@ the game asks for Vulkan first, so this is a PC without a Vulkan driver. On that
 - A game's own shaders that the scene shows are made with them (`gpu/custom_ahead.zig`), for the kind
   of picture that is drawn, with post-processing or without, and for the other when one is drawn.
   When the compiler refuses one of them, each is made alone as it is first drawn, and the log names
-  the one that is wrong.
+  the one that is wrong. The engine's own water one sees into is made with them too, from over it and from
+  in it (`gpu/water_ahead.zig`).
 - **Under a hard sun a shader has nothing of a soft one in it** (`sun_asks.hardOnly`, `shaders/sun_hard.wgsl`): the
   rays and the wide filter are a third of what FXC has to do, whether a pixel comes by them or not. It draws the same
   picture to the byte. That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
-  contact shadows and a game's own shaders, but for one that names a function of `sun_soft.wgsl` itself. **When the
-  sun turns soft in play**, those stand in, so every shadow is there with a hard edge, until the ones with the rays
+  contact shadows, water one sees into and a game's own shaders, but for one that names a function of
+  `sun_soft.wgsl` itself. **When the sun turns soft in play**, those stand in, so every shadow is there with a hard edge, until the ones with the rays
   are made behind the frames, and no frame waits. Those draw a hard sun too, so turning back needs nothing. A new
   scene under a soft sun has its own before its first frame, but for a game's own shader that it knows from a scene
   under a hard one. A `ReflectionProbe` that is captured meanwhile is captured again once they are there. Should
@@ -1401,6 +1402,192 @@ so bodies, characters and raycasts land on it, and a script asks
 `ops/stream5_upgrades_tests.zig` drops a ball on one. A 2D project's physics has no terrain.
 A height map is solid in its own way (docs/PHYSICS.md → "Height maps").
 
+### Water one sees into
+
+`Water.clarity` is the metres down one sees, and above 0 the water is drawn as water: 0.5 is a
+muddy pond, 4 a lake, 20 a tropical sea. At 0, the default, it is the flat water above, the same
+pipeline and the same bytes, and the fields below are not read.
+
+| Field | Default | What |
+| --- | --- | --- |
+| `clarity` | 0 (off) | metres down one sees; `color` is what the water becomes where one sees no floor (its opacity is not read) |
+| `foam` | 0.6 | foam along a shore and round what stands in the water |
+| `foam_width` | 0.35 | metres of depth the foam at a shore goes out to |
+| `chop` | 0.35 | the small waves the wind draws, along `direction`: 0 glassy, 1 a fresh wind |
+| `caustics` | 0.6 | the sun's light on the floor, gathered by those small waves; needs `chop` and a sun |
+| `ripples` | 1 | how strongly whoever wades stirs it (below); 0 leaves it alone |
+| `ripple_area` | 16 | metres along the square round the camera in which it is stirred |
+| `wetness` | 0.6 | how dark the ground under it is, and a strip over its edge as high as its waves run up |
+| `depth` | 50 | metres of water under the surface, for whoever is in it (below) |
+| `tide`, `tide_time` | 0, 600 | metres from low to high water, and seconds from one high water to the next ("How high it is") |
+| `current` | 0, 0 | metres a second along the entity's X and Z that its foam and small waves drift |
+| `shader` and what follows it | none | a WGSL file of the project's that draws it ("Water of your own") |
+
+**How it is drawn** (`gpu/water_pipeline.zig`, `gpu/world_water.zig`, `shaders/water.wgsl` after
+`pbr.wgsl` in a module of its own). It has its place among the blended meshes, by how far off it is, so a
+pane is before or behind it as ever, and it writes its depth, so an effect, a particle or fog drawn after it
+knows how far off it is. Right before it, what is drawn so far and its depth are copied (`water_behind`, 12
+bytes a pixel; once for all waters that do not lie before one another), and a pixel of the surface
+
+- looks for the floor where the light that comes up through it left it: the ray bent by the surface at an
+  index of 1.33. What stands before the water, or out of it, is not taken for its floor;
+- takes away, for every metre of that way, most of the colours `color` has least of;
+- lays its own light over it: `color` for what was taken away, foam where the water is shallow, lit by
+  the same lights, shadows and sky as any surface;
+- mirrors the land: twenty steps of the reflected ray through the copied depth, and where they find
+  nothing the sky or the probe. No `ssr` is needed, and with it on such water is left to itself;
+- finds how bright the sun is on that floor. Nine small waves, each with the speed deep water gives its
+  length, bend the light; the brightness is one over how much a patch of the surface shrinks on its way
+  down, so the pattern belongs to the waves one sees. In a shadow there is none.
+
+Before it, one pass darkens what the water wets (`shaders/water_wet.wgsl`), by the depth alone:
+the ground under it and the strip over its edge, rocks and legs too.
+
+Waves too fine for a pixel make the surface rougher instead of flickering. The rain's rings are on it while
+it rains. From below, the world above is seen in a round window and the water mirrors itself past its edge.
+
+Everything comes from the place and the scene clock, so at a given time it is always the same. A
+reflection probe's capture has the flat water in it.
+
+#### How the surface is found
+
+Such water has no mesh. One triangle covers the part of the picture its box may be in, and every pixel goes
+along its own ray to where that comes through the waves (`shaders/water_surface.wgsl`). So a sea reaches the
+horizon at any `size`, its waves are as fine as the picture wherever one looks, its edge against a rock or
+across the lens is as sharp as anything else, and `resolution` only counts for a probe's picture.
+
+- **The ray starts at the eye, not at the world's middle** (`gpu/water_rays.zig` works the four corners out
+  in 64 bits), so a water ten kilometres out is as steady as one at home.
+- **It is cut to the box the waves never leave**, `wave_height` high, and goes through that in steps as long
+  as the water is sure to be free: how far it is over the surface, over how fast that can come nearer. From
+  above that is one or two; along the crests of a storm it is held to 48, growing with the distance.
+- **Seven halvings** then find the place between the last two steps, to a small part of a pixel.
+- Waves a pixel hides are none: from there on it is a plane, and its roughness says that there were some.
+- **Depth is read and left from the eye** (`water_floor`, `water_depth_at`): what lies behind it, and its own
+  for whatever is drawn or painted after it. The scene's own matrix would leave the water a hundredth of
+  every distance off a few kilometres from the world's middle: a camera's `near` of 10 cm makes that of a
+  millimetre's rounding.
+- **What lies in it asks for the sun by one comparison** of the shadow map (`water_sun_at`), under a soft sun
+  too: a shadow on the bed is seen through waves in moving light, and one soft edge more would show nowhere.
+
+#### How high it is
+
+The large waves (`wave_height`, `wave_length`, `wave_speed`, `direction`) and the tide are the game's as much
+as the picture's: `water/surface.zig` has the same surface the shader draws, at any place and moment.
+
+- **A script asks** (docs/SCRIPTING.md): `zigame.water.height(x, z)`, `zigame.water.depth(place)` and
+  `zigame.water.at(place)`, which also says how the surface leans and where the current goes. So may a watch
+  and the agent's `eval`. The flat water of `clarity` 0 answers too.
+- **Boats and crates ride it**: a `Buoyancy` with `follow_water` on the same entity is that water, with its
+  waves, its tide and its current (docs/PHYSICS.md → "`Buoyancy`").
+- **The tide** (`tide`, `tide_time`) moves the surface up and down by a sine that begins half way up. For a
+  sea that comes when the story says so, move the entity: with a script, or with a `Mover`.
+- The small waves of `chop`, the rings of who wades and a project's own `fn water_height` are the picture's
+  alone. None of the above knows of them.
+
+#### Water of your own
+
+`Water.shader` names a WGSL file under `assets/shaders/`, for a sea the fields do not make: another look, a
+flood that comes down a valley, breakers, lava. The engine still finds where the eye meets it, sorts it, takes
+what is behind it and makes the rings of who wades. The file has one function or both:
+
+```wgsl
+// Metres over the water's rest at a place of the world (x, z).
+fn water_height(at: vec2<f32>) -> f32 {
+    return 0.8 * sin(at.x * 0.2 - water_value(0u));
+}
+
+// What is seen of it: the light, and how much of the picture it covers, 0 to 1.
+fn water(in: Water) -> vec4<f32> {
+    let engines = water_shaded(in);
+    return vec4<f32>(mix(engines.rgb, vec3<f32>(2.0, 0.4, 0.1), 0.3), engines.a);
+}
+```
+
+What it leaves out is the engine's: a file with `fn water_height` alone has the engine's look on its own
+waves, one with `fn water` alone its own look on the component's. With `fn water_height`, `shader_reach` says
+how far under and over its rest the surface may be, metres; the tighter, the faster it is found. **A place
+where the function answers lower than that has no water**, so a sea can have a coast, a hole or a front that
+runs. Its slope is taken from the function; steeper than 1.4 to 1 it is found with small gaps.
+
+`fn water` is called for every pixel the water's box is in, also where the eye meets no water (`in.met` is
+false), so it can paint what is wet, or the lens. Answer 0 for the last number to leave the picture alone.
+It works with light, before exposure and tone mapping. Water keeps a reflection of its own: `water_mirrored` below
+is what the `fn mirror` of a material's shader ("To mirror the screen") is to a floor, and that one is not asked for here.
+
+| of `in` | |
+| --- | --- |
+| `met`, `below` | whether the eye meets the surface here before anything else, and whether from under it |
+| `world_position`, `distance` | where, and metres from the eye; without water, of what stands there |
+| `normal`, `uneven` | the way the surface faces, and how rough it stays by the waves too fine to be drawn |
+| `ray`, `footprint` | the eye's way, of length one, and how many metres of the surface a pixel covers |
+| `color`, `behind_position`, `behind_distance`, `sky` | the picture without the water, what stands there and how far off, and whether that is only the sky |
+| `uv`, `pixel_size`, `pixel` | the place in the picture, 0 to 1, a pixel of it, and the place and depth the lights go by |
+| `eye_depth`, `camera_position`, `time` | metres of water over the eye (less than 0 in the dry), where that is, and the scene's clock |
+
+| it may call | |
+| --- | --- |
+| `water_value(i)` | `shader_values[i]`, 0 to 31: what a script tells it |
+| `shader_texture1`, `shader_texture2`, `shader_sampler` | its two pictures; the sampler repeats them |
+| `water_picture(uv)`, `water_floor(uv)` | the picture behind the water at another place, and what stands there: `.xyz` where, `.w` its depth, 1 the sky |
+| `water_mirrored(from, way)` | what of the picture is seen in the surface along `way`: `.rgb`, and `.w` how sure that is |
+| `water_rippled(point, footprint)` | what who wades did there: `.xyz` how the surface leans, to be taken from the normal, `.w` foam |
+| `water_shaded(in)` | the whole look of the engine's water |
+| `water_lit(in, color, normal, roughness)` | the light on a surface there, by every lamp, shadow and the sky; `.color` and `.fog` |
+| `scene`, `env`, `lights`, and the functions of a material's shader | as in "Custom materials" |
+
+A file that does not compile is named once in the log with its line, and the engine's water stands in for it;
+`zigame check` says the same without a graphics card (`project/shader_check.zig`). An edit shows while the
+game runs. It is compiled and its loops are counted as a camera's ("Screen shaders"): before the scene's
+first frame on a thread of its own, also while `clarity` is still 0, so that a sea which comes at dusk stops
+nothing when it does. That frame waits for it for up to 30 seconds, for the whole lit shader is in it. A
+file that is not there yet leaves its water out of a window's picture. The 16,384 steps of a pixel's loops
+are for both functions together, and `fn water_height` is asked some dozens of times a pixel: give its loops
+a fixed number of steps.
+
+The engine's pass for a camera under water ("Under water") is for its own water: what one sees from inside a
+file's is the file's to draw, and `in.eye_depth` says when.
+
+#### Wading
+
+Whoever walks, swims, sails or falls into water one sees into stirs it, with nothing to set up: rings run
+out from every leg, foam lies where it was pushed hard, a run and a foot that comes down throw drops, a
+drop leaves a ring where it lands, and a leg that comes out of the water drips. `Water.ripples` (1) is how
+strongly, 0 leaves the water alone; `ripple_area` (16) is the length of the square in which it
+happens, metres. The square follows the camera's look at the water. Its 256 × 256 cells grow with it: 16 m gives
+cells of 6 cm, right for legs; a ship wants 60.
+
+- **Who stirs it.** A character with a skeleton by its limbs (docs/PHYSICS.md → "A body from a
+  skeleton", fitted when there is no file), in the pose it is drawn in: the shins, the feet and the belly,
+  two legs or four, limb IK and a fall included. A `CharacterBody` with no such model by its capsule, a
+  `RigidBody` that moves by its `Collider` (a mesh or a convex one by its box). The sixteen nearest to the
+  middle of the square; a static body, a trigger and what only a script moves stir nothing.
+- **How** (`src/water/`). `wading.zig` sees how much water a body takes the place of in every cell, now and
+  a step ago. More, and the water rises there; less, and it falls in. So a shin has a wave before it and a
+  hollow behind it, and one that stands has nothing. What is deeper than about a metre hardly counts.
+  `ripples.zig` lets the water run on, one wave equation at 1.4 m/s, `drops.zig` has what is in the air,
+  and `system.zig` holds them all by entity, beside the `World`.
+- **How it is drawn.** The heights, their slopes and the foam go to the card as one texture (512 KB) when
+  they changed; the shader leans the surface by them, lays the foam on it and bends the sun's light to the
+  floor through them. The drops are billboards, lit by the sun and the sky together.
+- **It is for the eye only.** No digest, no save and no rule has it; a step that is run again (a rollback, a
+  replay's seek) leaves it as it is, and on another machine it may differ. It is not made for a water the
+  camera is more than two squares away from, and a square on which nothing moves is not worked on.
+
+Everything blended that is on the other side of such water than the camera is drawn before it, everything
+on the camera's side after it, wherever the middle of either is.
+
+#### Under water
+
+A camera under the surface, and no more than `Water.depth` (50) metres under it, sees as one does down there:
+what is far off fades into the water's own colour, `color`, the reds first; what is deep is dark and blue;
+the sun comes down in shafts that drift with the wind and stop at what is in their way; its light plays on
+what stands in the water. Half in and half out, the line runs across the lens where the waves are. It is
+one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel), drawn right
+after the surface, so an effect or a particle near the camera is not dimmed by the water behind it, nor by
+the water before it. No camera under water, no pass. A room under a lake is in the dry when the water's
+`depth` ends over it.
+
 ### Height maps
 
 `Terrain.heightmap` names a file under `assets/` that shapes the ground instead of the noise,
@@ -1474,10 +1661,11 @@ map with `cuts_terrain`.
 
 **Left:** the noise terrain wears one material (ground materials are a height map's) and stays one
 mesh of at most 256²; growth is primitives, not models; a ground
-material's maps other than its colour and its normal map are not read; water has no refraction,
-depth fade or foam, and floats nothing by itself (`Buoyancy`, a box of water beside it, does:
-docs/PHYSICS.md). It mirrors the sky or a probe, and what is on screen where the camera asks for
-it ("Screen-space reflections").
+material's maps other than its colour and its normal map are not read; water
+floats nothing by itself (a `Buoyancy` on it does: docs/PHYSICS.md); a river that follows its bed and waves
+that break on a shore by themselves are a project's own shader's. Without `clarity`
+it mirrors the sky or a probe, and what is on screen where the camera asks for it ("Screen-space
+reflections").
 
 A ground that streams, has caves, collides and can be dug is the `Planet` / `TerrainVolume`
 pair (docs/PROCGEN.md): the same renderer draws their chunks through `collectChunks`, one draw
@@ -4345,7 +4533,8 @@ light that component's sky throws: a scene has one of the two.
   room's light instead, without a sharp picture: a `ReflectionProbe` or "Screen-space reflections"
   adds that, and a surface inside a probe's box takes the probe's as before.
 - **Everything lit has it**: PBR, toon and layered materials, surfaces with depth or wear, lit decals,
-  terrain, voxel ground, crowds, skinned characters, custom shaders that use the engine's lighting.
+  terrain, voxel ground, crowds, skinned characters, water (also what a camera in it sees), custom shaders
+  that use the engine's lighting.
   Sprites and the particles of a `ParticleEmitter` don't.
 - **The smoke and the live fire of an effect** have it, by one value for all sides as fog does, and the
   lights an effect throws light the room as lamps do, also those of a fire behind the camera
@@ -5491,14 +5680,14 @@ and glow, vertex colours and pictures included. Rays in hardware would replace `
 file and the trees behind `trace_scene.zig`, and nothing that uses them.
 
 **What is in it:** the built-in shapes, glTF models, `Terrain` from noise and from height maps, voxel
-ground, planets and what is scattered on them, opaque water, skinned characters, and cloth. A volume
+ground, planets and what is scattered on them, water nobody sees through, skinned characters, and cloth. A volume
 set into a landscape is its ground for rays as well: the map is open there, and what nobody dug has
 the landscape's materials.
 Light that bounces needs less detail than a picture does, so it gets a model's coarser detail level
 where that strays little, ground in wider steps farther off, a character as a rounded box around
 each joint (`Surface.ball`, "What is far away"), a face at rest whatever shapes it wears ("Morph targets"), and no cloth. A traced picture has
 every one of them as it is drawn, shapes for this picture alone too: it moves the triangles itself
-(`wornOf`), for no ray reads the vertices a frame draws. **What isn't:** see-through surfaces, sprites, particles, decals, the depth in a
+(`wornOf`), for no ray reads the vertices a frame draws. **What isn't:** see-through surfaces, water one sees into, sprites, particles, decals, the depth in a
 surface, its detail map and what wears it, crowds, what a `TerrainScatter` grows, the copies of a `ModelScatter`,
 the waves of water, pictures on a second UV set, and what a custom shader does to its surface (the `Material`'s
 own values stand in for it).
@@ -7574,7 +7763,7 @@ Set the numbers from Lua with `self:set("PostProcess", {shader_values = {0.5, 2}
 points. A compiler error leaves the picture alone and logs the file and line
 once. Editing the file retries it. See "Custom materials" for browser uniformity.
 
-**No frame compiles it** (`gpu/screen_shader.zig`). The shaders of all of a scene's
+**No frame compiles it** (`gpu/picture_shader.zig`). The shaders of all of a scene's
 cameras are made before its first frame, each on a thread of its own, and that frame
 waits for the active camera's for up to 3 seconds. One that a script names later, or
 that a file change brings, is made while the frames go on without it, and so is one
@@ -8184,6 +8373,9 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   it time: a custom shader with six took 50 s. It puts a function in at every place that calls it, also where no pixel
   can ever come by, an `if` on a constant included, and drops that only afterwards: what a shader never does must not
   stand in its text, and what it does four times is one call in a loop. `sun_asks_tests.zig` counts the soft sun's rays.
+  Water that lit both sides of its surface and asked the sun for its bed the way a surface does took over twenty times as long as a
+  lit surface; with one `water_lit` and `water_sun_at`, one comparison, it takes less than twice as long. So a file of your own
+  water calls `water_shaded` or `water_lit` once.
   `gpu/d3d12_fxc_pipelines_tests.zig` builds every
   lit, layered and custom variant, the passes a frame builds on first use, everything an effect is
   drawn with (`effects_ahead.Needs`, kind by kind), one frame with an outline, a crowd and GPU

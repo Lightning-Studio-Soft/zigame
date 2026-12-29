@@ -270,6 +270,9 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     // Blending needs the far surfaces drawn first, and the depth-test pass
     // needs every opaque surface already there — so: opaque, then sorted.
     // Laid out by `planTranslucent`, once the particle emitters are known.
+    if (self.looks.any()) for (self.translucent.items) |*pending| {
+        if (pending.draw.water == null) pending.depth = self.looks.depthOf(math.vec3(pending.instance.model_c3[0], pending.instance.model_c3[1], pending.instance.model_c3[2]), pending.depth);
+    };
     const keys = try arena.alloc(DepthKey, self.translucent.items.len);
     for (self.translucent.items, keys, 0..) |pending, *key, index| key.* = .{ .depth = pending.depth, .index = @intCast(index) };
     std.mem.sort(DepthKey, keys, {}, DepthKey.farthestFirst);

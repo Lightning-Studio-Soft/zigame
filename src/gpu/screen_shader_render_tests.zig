@@ -1,6 +1,9 @@
 //! Screen shaders through the same device and renderer as a screenshot.
 const std = @import("std");
 const first_use = @import("first_use_render_tests.zig");
+const gpu_errors = @import("gpu_errors.zig");
+const log = @import("../util/log.zig");
+const Slow = @import("slow_compiler_fixture.zig").Slow;
 const headless = @import("headless.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const meanwhile = @import("meanwhile.zig");
@@ -142,7 +145,6 @@ test "screen shader runs before or after the tone curve with live values and rep
 }
 
 test "screen shader waits, reports a broken line once, reloads and leaves other cameras byte identical" {
-    const log = @import("../util/log.zig");
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit();
@@ -201,6 +203,29 @@ test "screen shader identity is byte exact after grading and before FXAA" {
     try testing.expectEqual(0, rig.renderer.custom_failures);
 }
 
+test "a screen shader that only the graphics driver refuses leaves the picture alone, the first one too, and says why once" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const before = try rig.render(1);
+    defer allocator.free(before);
+    // The module compiles, and no pipeline of it: nobody says how strong.
+    try rig.shader("override strength: f32;\nfn screen(in: Screen) -> vec3f { return in.color * strength; }");
+    try rig.look(.{});
+    const dropped = gpu_errors.droppedSubmits();
+    var buffer: [1024]u8 = undefined;
+    _ = log.last.take(&buffer);
+    for ([_]bool{ true, false }) |is_first| {
+        const after = try rig.render(1);
+        defer allocator.free(after);
+        try testing.expectEqualSlices(u8, before, after);
+        const line = log.last.take(&buffer);
+        try testing.expectEqual(is_first, std.mem.indexOf(u8, line, "strength") != null and std.mem.startsWith(u8, line, path));
+    }
+    try testing.expectEqual(1, rig.renderer.custom_failures);
+    try testing.expectEqual(dropped, gpu_errors.droppedSubmits());
+}
+
 test "film grain is as strong with a screen shader as without one" {
     var rig: Rig = undefined;
     try rig.init();
@@ -244,38 +269,33 @@ test "screen shader keeps a receding floor level across output pixels at half sc
     }
 }
 
-/// Keeps a screen shader's compiler at work until a test lets it go.
-const Slow = struct {
-    const io = testing.io;
-    var may_end: std.Io.Event = .unset;
-    var begun: std.atomic.Value(u32) = .init(0);
-    var on_the_window: std.atomic.Value(bool) = .init(false);
-    var window: std.Thread.Id = undefined;
-
-    fn hold(_: []const u8) void {
-        if (std.Thread.getCurrentId() == window) {
-            // What a frame compiles for itself is none of this, but for the screen's.
-            if (pipeline_share.alone) on_the_window.store(true, .monotonic);
-            return;
-        }
-        if (!pipeline_share.alone) return;
-        _ = begun.fetchAdd(1, .monotonic);
-        may_end.waitUncancelable(io);
-    }
-
-    fn begin() void {
-        may_end = .unset;
-        begun.store(0, .monotonic);
-        on_the_window.store(false, .monotonic);
-        window = std.Thread.getCurrentId();
-        pipeline_share.before_compile = &hold;
-    }
-
-    fn end() void {
-        may_end.set(io);
-        pipeline_share.before_compile = null;
-    }
-};
+test "screen shader: water lies where it is, kilometres from the world's middle" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const sea = try rig.world.createNamedEntity("Sea");
+    try rig.world.setComponent(sea, Transform, .{ .position = math.vec3(7498, 189.7, 2077) });
+    try rig.world.setComponent(sea, components.Water, .{ .size = .{ 4000, 4000, 0, 0 }, .resolution = 2, .wave_height = 0, .clarity = 3, .chop = 0, .wetness = 0 });
+    // Green where its place is right to a finger's breadth, near and a hundred metres off.
+    try rig.shader(
+        \\fn screen(in: Screen) -> vec3f {
+        \\    let right = !in.sky && abs(in.world_position.y - 189.7) < 0.03;
+        \\    return vec3f(select(1.0, 0.0, right), select(0.0, 1.0, right), 0.0);
+        \\}
+    );
+    try rig.look(.{});
+    var camera = world_renderer.EntityCamera.lookingAt(math.vec3(7498, 210.3, 2077), math.vec3(7458, 189.7, 2080));
+    camera.near = 0.1;
+    camera.far = 100000;
+    const pixels = try headless.renderToPixelsWithSettings(allocator, &rig.renderer, rig.device.instance, &rig.world, camera.camera(), width, height, 0.75, null, .{});
+    defer allocator.free(pixels);
+    var wrong: usize = 0;
+    for (height / 3..height) |y| for (0..width) |x| {
+        if (pixels[(y * width + x) * 4 + 1] < 255) wrong += 1;
+    };
+    errdefer std.debug.print("\n[screen shader] {d} pixels of the water lie somewhere else\n", .{wrong});
+    try testing.expectEqual(0, wrong);
+}
 
 fn tint(window: *first_use.Window, stage: components.post_process_mod.ShaderStage) !void {
     try window.slab.tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/tint.wgsl", .data = "fn screen(in: Screen) -> vec3f { return vec3f(1.0, in.color.g, 0.0); }" });
@@ -302,6 +322,7 @@ test "a window goes on without a screen shader that a slow driver compiles, and 
     try testing.expect(!Slow.on_the_window.load(.monotonic));
     try testing.expectEqual(0, renderer.custom_failures);
     try testing.expect(!isTinted(without));
+    try testing.expect(try Slow.hasBegun());
     Slow.end();
     const tinted = for (0..4000) |_| {
         try window.frame();

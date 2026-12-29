@@ -331,6 +331,7 @@ pub const Before = struct {
         self.restoreBodies(session);
         // A garment made in the chunk goes, one that lost its cloth comes back.
         session.cloths.rebind(&session.world);
+        session.waters.rebind(&session.world);
         if (session.play_state == .stopped) {
             cloth_ops.syncStopped(session);
         } else {

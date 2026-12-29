@@ -35,6 +35,9 @@ pub const Kind = enum {
     /// A saved game being written.
     saving,
     cloth,
+    /// The rings and the drops on water one sees into, and who wades in it
+    /// (`Water.ripples`).
+    ripples,
     /// Everything an effect file plays (docs/EFFECTS.md), seen or not.
     effects,
     /// Things that only turn (`Spinner`).
@@ -77,7 +80,7 @@ pub const Kind = enum {
             .native, .fights => .behaviours,
             .ground, .movers, .navigation => .physics,
             .texts, .saving => .animation,
-            .cloth, .effects => .particles,
+            .cloth, .ripples, .effects => .particles,
             .spinners => .audio,
             .drawn_particles, .drawn_effects, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes, .air, .bounced_light, .loading => .render,
         };

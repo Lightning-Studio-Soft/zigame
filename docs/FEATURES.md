@@ -286,6 +286,13 @@ One object or a whole street gets dirty, rusty, mossy, dusty, wet or snowy, a li
 - **Where:** Ask for it. By hand: Add component, Rendering, SurfaceWear, on one object or on the one that holds a whole place; its numbers are in the drawer.
 - **Say:** “Let the street get wet in the rain, until puddles stand on the cobbles.”
 
+### Clear water, with foam, rings and splashes
+
+A lake or a sea that is clear at the shore and blue where it is deep, with foam, wet sand and light playing on its floor. Whoever wades or falls in makes rings and splashes, and a camera can go under. Boats ride its waves, a tide comes and goes, and it can have a look of its own. *New in 1.1.* [Read more](RENDERING.md#water-one-sees-into)
+
+- **Where:** Ask for it. By hand: Add component, Rendering, Water, and raise its Clarity: 1 for a pond, 4 for a lake, 15 for a warm sea. Things float on it with Physics, Buoyancy, Follow Water beside it.
+- **Say:** “Make the lake clear at its shore, and let the hero wade in up to the knees.”
+
 ### Posters, cracks and stains, lit like the rest
 
 A sign, road paint, a bullet hole or oil lies across bricks, steps or two crates at once, with bumps and shine of its own. A number on a car goes where the car goes, and stays off the road. *New in 1.1.* [Read more](RENDERING.md#decals)
@@ -836,7 +843,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Thousands of one model, each where you put it; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; and 25 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Thousands of one model, each where you put it; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; and 26 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

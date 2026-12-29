@@ -801,6 +801,20 @@ test "a pool is its box and its surface, in the triggers layer" {
     try expectApproxEqAbs(@as(f32, 4), bounds.max[0], 0.05);
 }
 
+test "a pool that follows its Water is drawn where that is, from its floor to its crests" {
+    var scene = Scene.init();
+    defer scene.deinit();
+    const pool = try scene.spawn("Pool", math.vec3(0, -1, 0));
+    try scene.world.setComponent(pool, components.Buoyancy, .{ .offset = math.vec3(0, 40, 0), .follow_water = true });
+    try scene.world.setComponent(pool, components.Water, .{ .size = .{ 8, 6, 0, 0 }, .wave_height = 1, .depth = 2 });
+    const stats = try scene.draw(.{ .triggers = true }, frontView());
+    try expectEqual(@as(u32, 1), stats.shapes);
+    const bounds = Bounds.of(&scene.batch);
+    try expectApproxEqAbs(@as(f32, -0.5), bounds.max[1], 0.05);
+    try expectApproxEqAbs(@as(f32, -3), bounds.min[1], 0.05);
+    try expectApproxEqAbs(@as(f32, 4), bounds.max[0], 0.05);
+}
+
 test "a reverb zone draws its box and, fade metres in, where the room is full, in the audio layer" {
     var scene = Scene.init();
     defer scene.deinit();

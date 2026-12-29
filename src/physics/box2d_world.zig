@@ -234,6 +234,8 @@ pub const Box2dWorld = struct {
     warned_static_joint: bool = false,
     /// Every enabled `Buoyancy` pool, as the last `sync` read them.
     water: std.ArrayList(water_mod.Water) = .empty,
+    /// The scene's clock, which says where those with waves have them.
+    scene_time: f32 = 0,
     /// Every `Vehicle` as two wheel bodies on wheel joints, by the chassis
     /// entity (`box2d_vehicles.zig`, docs/PHYSICS.md -> "Vehicles").
     vehicles: std.AutoHashMapUnmanaged(Entity, box2d_vehicles.Record) = .empty,
@@ -476,7 +478,7 @@ pub const Box2dWorld = struct {
         // Joints last, once every body they could name exists.
         box2d_joints.sync(self, world);
         // The pools the next step floats bodies in.
-        water_mod.gather(world, self.allocator, &self.water);
+        water_mod.gather(world, self.allocator, &self.water, self.scene_time);
         // Cars, and this frame's driver.
         box2d_vehicles.sync(self, world);
     }
@@ -1666,7 +1668,8 @@ pub const Box2dWorld = struct {
             const hi = [3]f32{ @floatCast(aabb.upperBound.x), @floatCast(aabb.upperBound.y), record.depth };
             for (self.water.items) |pool| {
                 if (!pool.touches(lo, hi, 2)) continue;
-                const shape = shapeAreas(record.id, record.shape, pool.surface()) orelse break;
+                const bed = pool.bed(lo, hi) orelse continue;
+                const shape = shapeAreas(record.id, record.shape, bed.point[1]) orelse break;
                 const centre = box2d.b2Body_GetWorldCenter(record.id);
                 const velocity = box2d.b2Body_GetLinearVelocity(record.id);
                 const push = water_mod.impulse2d(.{
@@ -1679,7 +1682,7 @@ pub const Box2dWorld = struct {
                     .size = .{ hi[0] - lo[0], hi[1] - lo[1] },
                     .total_area = shape.total,
                     .submerged = shape.submerged,
-                }, pool, gravity, dt) orelse break;
+                }, pool, .{ bed.flow[0], bed.flow[1] }, gravity, dt) orelse break;
                 box2d.b2Body_ApplyLinearImpulse(record.id, .{ .x = push.linear[0], .y = push.linear[1] }, .{ .x = push.point[0], .y = push.point[1] }, true);
                 box2d.b2Body_ApplyAngularImpulse(record.id, push.angular, true);
                 break;

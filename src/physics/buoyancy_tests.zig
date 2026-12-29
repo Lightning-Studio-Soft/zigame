@@ -7,6 +7,7 @@ const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
 const Transform = @import("../math/transform.zig").Transform;
+const surface = @import("../water/surface.zig");
 
 const PhysicsWorld = physics.PhysicsWorld;
 const RigidBody = components.RigidBody;
@@ -184,4 +185,107 @@ test "a scene without a Buoyancy has no water to apply" {
     defer simulation.destroy();
     run(simulation, &world, 2);
     try std.testing.expectEqual(@as(usize, 0), simulation.backend.three_d.water.items.len);
+}
+
+/// Ten seconds of a sea with the clock running, `check` being asked every step of the
+/// last five.
+fn atSea(simulation: *PhysicsWorld, world: *World, context: anytype, comptime check: fn (@TypeOf(context), f32) anyerror!void) !void {
+    for (0..600) |frame| {
+        simulation.scene_time = @as(f32, @floatFromInt(frame)) * physics.fixed_dt;
+        simulation.sync(world);
+        simulation.step(physics.fixed_dt);
+        simulation.writeBack(world);
+        if (frame >= 300) try check(context, simulation.scene_time);
+    }
+}
+
+const Riding = struct {
+    world: *World,
+    sea: u32,
+    float: u32,
+    lowest: f32 = std.math.inf(f32),
+    highest: f32 = -std.math.inf(f32),
+    /// Metres from the surface at most.
+    off: f32 = 0,
+
+    fn look(self: *Riding, time: f32) !void {
+        const at = position(self.world, self.float);
+        const here = surface.highest(self.world, at[0], at[2], self.sea, time) orelse return error.LeftTheSea;
+        self.lowest = @min(self.lowest, at[1]);
+        self.highest = @max(self.highest, at[1]);
+        self.off = @max(self.off, @abs(at[1] - here.height));
+    }
+};
+
+test "a ball in a pool that follows its Water goes up and down with the waves one sees, in both engines" {
+    for (engines) |engine| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const sea = try world.createNamedEntity("Sea");
+        try world.setComponent(sea, Transform, .{ .position = math.vec3(0, 3, 0) });
+        try world.setComponent(sea, components.Water, .{ .size = .{ 200, 200, 0, 0 }, .wave_height = 1.6, .wave_length = 24, .wave_speed = 5, .depth = 20 });
+        // Its own box is nowhere near: the water is the Water.
+        try world.setComponent(sea, Buoyancy, .{ .size = math.vec3(1, 1, 1), .offset = math.vec3(0, 50, 0), .buoyancy = 2, .linear_drag = 2, .follow_water = true });
+        const float = try ball(&world, math.vec3(4, 3, 0));
+        const simulation = try PhysicsWorld.createWith(allocator, engine);
+        defer simulation.destroy();
+        var riding: Riding = .{ .world = &world, .sea = sea, .float = float };
+        try atSea(simulation, &world, &riding, Riding.look);
+        errdefer std.debug.print("\n[at sea] {t}: from {d:.2} to {d:.2}, {d:.2} off the surface\n", .{ engine, riding.lowest, riding.highest, riding.off });
+        try std.testing.expect(riding.highest - riding.lowest > 0.7);
+        try std.testing.expect(riding.off < 0.35);
+    }
+}
+
+test "a pool that follows its Water rises with the tide and carries with the current, and one beside no Water floats nothing" {
+    for (engines) |engine| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const sea = try world.createNamedEntity("Sea");
+        try world.setComponent(sea, Transform, .{});
+        try world.setComponent(sea, components.Water, .{ .size = .{ 200, 200, 0, 0 }, .wave_height = 0, .tide = 4, .tide_time = 40, .current = .{ 1, 0, 0, 0 }, .depth = 20 });
+        try world.setComponent(sea, Buoyancy, .{ .buoyancy = 2, .linear_drag = 2, .follow_water = true });
+        const float = try ball(&world, math.vec3(0, 0, 0));
+        const nothing = try world.createNamedEntity("Nothing");
+        try world.setComponent(nothing, Transform, .{ .position = math.vec3(150, 0, 0) });
+        try world.setComponent(nothing, Buoyancy, .{ .follow_water = true });
+        const falls = try ball(&world, math.vec3(150, 0, 0));
+        const simulation = try PhysicsWorld.createWith(allocator, engine);
+        defer simulation.destroy();
+        var riding: Riding = .{ .world = &world, .sea = sea, .float = float };
+        try atSea(simulation, &world, &riding, Riding.look);
+        const end = position(&world, float);
+        errdefer std.debug.print("\n[tide] {t}: at {any}, {d:.2} off the surface\n", .{ engine, end, riding.off });
+        // High water, two metres up, after ten seconds.
+        try std.testing.expectApproxEqAbs(@as(f32, 2), end[1], 0.15);
+        try std.testing.expect(riding.off < 0.15);
+        try std.testing.expect(end[0] > 5 and end[0] < 10.5);
+        try std.testing.expect(position(&world, falls)[1] < -100);
+    }
+}
+
+test "a raft leans with the wave it lies on" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const sea = try world.createNamedEntity("Sea");
+    try world.setComponent(sea, Transform, .{});
+    // It stands still, and is steep where the raft is.
+    try world.setComponent(sea, components.Water, .{ .size = .{ 200, 200, 0, 0 }, .wave_height = 3, .wave_length = 40, .wave_speed = 0, .depth = 20 });
+    try world.setComponent(sea, Buoyancy, .{ .buoyancy = 2, .linear_drag = 4, .angular_drag = 1, .follow_water = true });
+    const raft = try world.createNamedEntity("Raft");
+    try world.setComponent(raft, Transform, .{ .position = math.vec3(0, 0, 0) });
+    try world.setComponent(raft, RigidBody, .{ .mass = 40 });
+    try world.setComponent(raft, Collider, .{ .shape = .box, .size = math.vec3(1, 0.1, 1) });
+    const simulation = try PhysicsWorld.createWith(allocator, .three_d);
+    defer simulation.destroy();
+    run(simulation, &world, 90);
+    const at = position(&world, raft);
+    const here = surface.highest(&world, at[0], at[2], sea, 0).?;
+    const turn = world.getComponent(raft, Transform).?.rotation;
+    const up = [3]f32{ 2 * (turn[0] * turn[1] - turn[3] * turn[2]), 1 - 2 * (turn[0] * turn[0] + turn[2] * turn[2]), 2 * (turn[1] * turn[2] + turn[3] * turn[0]) };
+    const leans = std.math.radiansToDegrees(std.math.acos(@min(here.normal[1], 1)));
+    const off = std.math.radiansToDegrees(std.math.acos(std.math.clamp(up[0] * here.normal[0] + up[1] * here.normal[1] + up[2] * here.normal[2], -1, 1)));
+    errdefer std.debug.print("\n[raft] the sea leans {d:.1} degrees there, the raft is {d:.1} off that\n", .{ leans, off });
+    try std.testing.expect(leans > 8);
+    try std.testing.expect(off < 0.5 * leans);
 }
