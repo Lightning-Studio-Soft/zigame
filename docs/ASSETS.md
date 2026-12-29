@@ -1071,8 +1071,16 @@ shaded a frame:
 ### Detail levels
 
 A model far away covers few pixels and needs few triangles. For each mesh of 300 triangles or more
-up to six levels are made, each about half the one before, and each is drawn where the difference
-is **less than one pixel** on this screen. Nobody sets a distance.
+up to six ordinary levels are made, each about half the one before. A `MeshRenderer` shows a
+level where the difference is **less than one pixel** on this screen. Nobody sets a distance.
+
+For `ModelScatter` and model rules in `TerrainScatter`, the model worker can add up to five
+levels after these (`assets/scatter_levels.zig`). It groups vertices in a grid with 12, 8, 5, 3
+or 2 cells along the longest side. Each cell keeps the source vertex nearest its centre of
+mass, including its paint. Repeated faces and faces that shrink to a line disappear. A small
+shell inside one cell goes whole. The renderer uses the cell diagonal to choose a level and
+fades between levels as usual. The pixel tolerance and shadow choice for these copies are
+in docs/RENDERING.md under `ModelScatter`.
 
 - **How a level is made** (`assets/mesh_simplify.zig`): edges are folded together, the one that
   changes the surface least first, measured against the full mesh by the planes it was made of. A

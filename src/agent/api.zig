@@ -636,6 +636,7 @@ pub const auto_approved_mutators = [_][]const u8{
     "blender_export",
     "regenerate_region",
     "edit_planet",
+    "edit_copies",
     "aim",
     "place",
     "make_texture",

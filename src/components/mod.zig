@@ -122,6 +122,9 @@ pub const cloth_collider_mod = @import("cloth_collider.zig");
 pub const animation_layers_mod = @import("animation_layers.zig");
 pub const animation_states_mod = @import("animation_states.zig");
 pub const terrain_materials_mod = @import("terrain_materials.zig");
+pub const model_scatter_mod = @import("model_scatter.zig");
+pub const ModelScatter = model_scatter_mod.ModelScatter;
+pub const model_scatter_meta = model_scatter_mod.meta;
 pub const terrain_scatter_mod = @import("terrain_scatter.zig");
 pub const limb_ik_mod = @import("limb_ik.zig");
 pub const input_context_mod = @import("input_context.zig");
@@ -712,6 +715,7 @@ pub const builtin_metas = [_]ComponentMeta{
     effect_meta,
     blend_shapes_meta,
     fur_meta,
+    model_scatter_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -819,6 +823,7 @@ test {
     _ = @import("room.zig");
     _ = @import("surface_wear.zig");
     _ = @import("fur_tests.zig");
+    _ = @import("model_scatter_tests.zig");
     _ = @import("ui_list.zig");
     _ = @import("show_when.zig");
     _ = @import("text_field.zig");

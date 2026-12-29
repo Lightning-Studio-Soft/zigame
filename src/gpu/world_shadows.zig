@@ -87,6 +87,7 @@ const Back = struct {
 
 /// What `WorldRenderer` keeps of its shadow maps from frame to frame.
 pub const Maps = struct {
+    models: @import("kept_models.zig").Casters = .{},
     maps: [map_count]shadow_keep.Map = @splat(.{}),
     backs: [map_count]?Back = @splat(null),
     /// The maps this frame draws or looks at, and for how many frames each
@@ -458,6 +459,7 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
     if (maps.whole and maps.atlas_active) for (&maps.atlas.?.slots) |*slot| for (&slot.maps) |*map| map.forget();
     const table = &self.kept.table;
     try table.throwers.settle(self.allocator, table);
+    maps.models.update(self.height_scatter.models.casters, self.allocator, &table.throwers.changes);
     const drawer = drawerOf(self);
     drawer.rest = maps.rest;
     try drawer.sync(self.allocator, arena, table);
@@ -551,7 +553,7 @@ fn trianglesByMesh(arena: Allocator, work: *const shadow_cull.Work) !std.AutoHas
         }
     }
     for (work.movers) |*mover| {
-        var copies: f64 = moving * @as(f64, @floatFromInt(@max(mover.draw.instance_count, 1)));
+        var copies: f64 = (if (mover.still) still else moving) * @as(f64, @floatFromInt(@max(mover.draw.instance_count, 1)));
         if (mover.draw.indirect) |indirect| {
             var count: u64 = 0;
             for (indirect.shadow_copies, moving_lists) |in_list, times| count += in_list * times;
@@ -569,13 +571,18 @@ fn addTriangles(arena: Allocator, meshes: *std.AutoHashMapUnmanaged(usize, f64),
     slot.value_ptr.* += copies * @as(f64, @floatFromInt(corners / 3)) / 1000;
 }
 
-/// The frame's own casters: what it collected itself, and so is another every
-/// frame as far as anyone knows.
+/// Direct shadow draws. A kept model batch is tracked in the same change
+/// log as other standing casters. The rest may move every frame.
 fn listMovers(self: *WorldRenderer, arena: Allocator) ![]shadow_cull.Work.Mover {
     var movers: std.ArrayList(shadow_cull.Work.Mover) = .empty;
     const picked = self.kept.picked_draws;
-    for ([_][]const forward.DrawCommand{ self.draws.items[0..picked.first], self.draws.items[picked.end..self.opaque_count] }) |draws| {
-        for (draws) |*draw| if (draw.cast_shadows) try movers.append(arena, .{ .draw = draw.*, .box = draw.shadow_box });
+    const models = &self.height_scatter.models;
+    for ([_]usize{ 0, picked.end }, [_]usize{ picked.first, self.opaque_count }) |first, end| {
+        for (self.draws.items[first..end], first..) |*draw, i| {
+            if (!draw.cast_shadows) continue;
+            const still = i >= models.first_draw and i < models.first_draw + models.jobs.items.len and !draw.holes;
+            try movers.append(arena, .{ .draw = draw.*, .box = draw.shadow_box, .still = still });
+        }
     }
     var last: ?*const forward.DrawCommand = null;
     for (self.opaque_pending.items, 0..) |*item, index| {
@@ -625,7 +632,7 @@ fn movingBoxes(self: *WorldRenderer, arena: Allocator, movers: []const shadow_cu
             number.* += 1;
         }
     }.put;
-    for (movers) |*mover| try put(&boxes, arena, &count, together, mover.box orelse return null);
+    for (movers) |*mover| if (!mover.still) try put(&boxes, arena, &count, together, mover.box orelse return null);
     for (restless) |row| try put(&boxes, arena, &count, together, known[row]);
     return boxes.items;
 }

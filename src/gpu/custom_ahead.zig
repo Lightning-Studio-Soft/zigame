@@ -21,6 +21,7 @@ const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 pub const Ask = struct {
     path: []const u8,
     skinned: bool,
+    double_sided: bool = false,
 };
 
 /// What is made of one of them, on whatever thread.
@@ -85,8 +86,8 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
     try makings.ensureTotalCapacity(arena, asks.len);
     next: for (asks) |ask| {
         const entry = world_materials.entryFor(renderer, ask.path) orelse continue;
-        if (entry.failed or entry.variant(ask.skinned).* != null) continue;
-        for (makings.items) |other| if (other.entry == entry and other.shape.skinned == ask.skinned) continue :next;
+        if (entry.failed or entry.variant(ask.skinned, ask.double_sided).* != null) continue;
+        for (makings.items) |other| if (other.entry == entry and other.shape.skinned == ask.skinned and other.shape.double_sided == ask.double_sided) continue :next;
         const source = renderer.assets.readText(arena, entry.path, shader_check.max_bytes) orelse continue;
         if (shader_check.check(source) != null) continue;
         const soft = renderer.pipeline.softSunOf(renderer.allocator, source) catch continue;
@@ -103,7 +104,7 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
             if (soft) |held| renderer.allocator.free(held.source);
             continue;
         }
-        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .shape = renderer.pipeline.shapeOf(source, ask.skinned), .kinds = kinds, .module = module, .answer = answer, .soft = soft });
+        makings.appendAssumeCapacity(.{ .owner = &renderer.pipeline, .entry = entry, .shape = renderer.pipeline.shapeOf(source, ask.skinned, ask.double_sided), .kinds = kinds, .module = module, .answer = answer, .soft = soft });
     }
     return makings.items;
 }
@@ -121,7 +122,7 @@ pub fn end(renderer: *WorldRenderer, makings: []Making) void {
             continue;
         }
         const is_whole = making.made[0] != null and making.made[1] != null;
-        making.entry.variant(making.shape.skinned).* = .{
+        making.entry.variant(making.shape.skinned, making.shape.double_sided).* = .{
             .pipelines = .{
                 .kinds = making.made,
                 .shape = making.shape,

@@ -188,7 +188,24 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     };
     picture.textures = try textures(&walk);
     picture.tiles = try tiles(&walk);
+    picture.apart = try copiesApart(&walk);
     return picture;
+}
+
+/// The scatters whose copies were drawn one by one, and why.
+fn copiesApart(walk: *const Walk) ![]const report.Apart {
+    const list = walk.self.height_scatter.models.apart.list.items;
+    const out = try walk.arena.alloc(report.Apart, list.len);
+    for (list, out) |*told, *apart| {
+        const name = try walk.arena.dupe(u8, walk.world.getName(told.owner) orelse "a ModelScatter without a name");
+        apart.* = .{ .who = .{ .entity = told.owner, .name = name, .copies = @intCast(@min(told.copies, std.math.maxInt(u32))) }, .why = told.why.words(), .next = told.why.next() };
+    }
+    std.mem.sort(report.Apart, out, {}, struct {
+        fn more(_: void, left: report.Apart, right: report.Apart) bool {
+            return left.who.copies > right.who.copies;
+        }
+    }.more);
+    return out;
 }
 
 /// How many tiles each `Tilemap` had in the picture: of a large one only the

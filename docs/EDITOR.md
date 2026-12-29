@@ -376,6 +376,13 @@ the spawner. Its card in the drawer picks the **Layout** (box, grid, ring, line)
 adds a row that changes nothing yet (the template's own scale); then name its field and type its **Min** and **Max**.
 `/unpack_spawner` turns the copies into ordinary entities you can edit one by one.
 
+### Copies of a model
+
+A `ModelScatter` draws many copies of one model ([how](RENDERING.md#many-copies-of-a-model)). Its card in the
+drawer has **Place by hand**: from then on a click in the picture puts a copy on the ground there, and `Shift` with a
+click takes the one under the pointer away. `Esc` or **Done placing** ends it, and so does selecting something else.
+Copies placed one after the other are one step of Undo.
+
 ### Animation state machines
 
 A character with `AnimationStates` has a **State** line on its card in the drawer, under the machine's file:

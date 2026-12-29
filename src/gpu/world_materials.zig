@@ -277,6 +277,7 @@ pub const CustomEntry = struct {
     path: []u8,
     unskinned: ?Variant = null,
     skinned: ?Variant = null,
+    two_sided: [2]?Variant = @splat(null),
     /// The file could not be read, broke the contract or did not compile:
     /// every draw naming it is magenta until `invalidateAsset` names it.
     failed: bool = false,
@@ -304,16 +305,18 @@ pub const CustomEntry = struct {
         }
     };
 
-    pub fn variant(self: *CustomEntry, skinned: bool) *?Variant {
+    pub fn variant(self: *CustomEntry, skinned: bool, double_sided: bool) *?Variant {
+        if (double_sided) return &self.two_sided[@intFromBool(skinned)];
         return if (skinned) &self.skinned else &self.unskinned;
     }
 
     /// Its file changed.
     pub fn forget(self: *const CustomEntry) void {
-        for ([_]?Variant{ self.unskinned, self.skinned }) |made| if (made) |one| one.pipelines.forget();
+        for ([_]?Variant{ self.unskinned, self.skinned } ++ self.two_sided) |made| if (made) |one| one.pipelines.forget();
     }
 
     pub fn deinit(self: *CustomEntry, allocator: std.mem.Allocator) void {
+        for (&self.two_sided) |*slot| if (slot.*) |*made| made.deinit(allocator);
         if (self.unskinned) |*made| made.deinit(allocator);
         if (self.skinned) |*made| made.deinit(allocator);
         allocator.free(self.path);
@@ -517,7 +520,7 @@ pub fn stylizeMaterial(
     }
     if (overrides) |authored| {
         if (authored.getShader().len > 0) {
-            switch (self.customFor(authored.getShader(), skinned)) {
+            switch (self.customFor(authored.getShader(), skinned, material.double_sided and self.shades_all)) {
                 .ready => |pipelines| {
                     material.layers = .{};
                     material.custom = pipelines;
@@ -647,23 +650,23 @@ pub fn headMatrix(self: *WorldRenderer, world: *const World, shading: *const com
 /// built on first use (docs/RENDERING.md → "Custom materials"); `.failed` when
 /// the file cannot be read, breaks the contract or does not compile — one
 /// log line naming the file (and the line), and magenta until it changes.
-pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) CustomLook {
+pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool, double_sided: bool) CustomLook {
     const entry = entryFor(self, path) orelse return .failed;
     if (entry.failed) return .failed;
-    const variant = entry.variant(skinned);
+    const variant = entry.variant(skinned, double_sided);
     // Bounced light went on or off since.
     if (variant.*) |*made| if (made.pipelines.shape.probes != self.pipeline.probes) {
         made.deinit(self.allocator);
         variant.* = null;
     };
     if (variant.* == null) {
-        if (!buildCustom(self, entry, skinned)) {
+        if (!buildCustom(self, entry, skinned, double_sided)) {
             entry.failed = true;
             self.custom_failures += 1;
             return .failed;
         }
         // wgpu-native has answered by now, a browser never has.
-        if (!takeAnswer(self, entry, skinned)) self.shaders_waiting = true;
+        if (!takeAnswer(self, entry, skinned, double_sided)) self.shaders_waiting = true;
         if (entry.failed) return .failed;
     }
     const made = &variant.*.?;
@@ -699,7 +702,7 @@ pub fn entryFor(self: *WorldRenderer, path: []const u8) ?*CustomEntry {
 
 /// Give one variant of `entry` to the compiler. False, and one log line, when
 /// it does not come to that.
-fn buildCustom(self: *WorldRenderer, entry: *CustomEntry, skinned: bool) bool {
+fn buildCustom(self: *WorldRenderer, entry: *CustomEntry, skinned: bool, double_sided: bool) bool {
     const source = self.assets.readText(self.allocator, entry.path, shader_check.max_bytes) orelse {
         log.err("{s}: custom material shader could not be read; drawing magenta", .{entry.path});
         return false;
@@ -709,19 +712,19 @@ fn buildCustom(self: *WorldRenderer, entry: *CustomEntry, skinned: bool) bool {
         log.err("{s}:{d}: {f}; drawing magenta", .{ entry.path, finding.line, finding });
         return false;
     }
-    const build = self.pipeline.buildCustomPipelines(self.allocator, source, skinned, self.instance) catch {
+    const build = self.pipeline.buildCustomPipelines(self.allocator, source, skinned, double_sided, self.instance) catch {
         self.allocator.free(source);
         log.err("{s}: out of memory building the custom material; drawing magenta", .{entry.path});
         return false;
     };
-    entry.variant(skinned).* = .{ .pipelines = build.pipelines, .asked = .{ .source = source, .answer = build.answer } };
+    entry.variant(skinned, double_sided).* = .{ .pipelines = build.pipelines, .asked = .{ .source = source, .answer = build.answer } };
     return true;
 }
 
 /// Hear what the compiler says of one variant of `entry`; false while it has
 /// said nothing. What it refuses is dropped, and told once a file.
-fn takeAnswer(self: *WorldRenderer, entry: *CustomEntry, skinned: bool) bool {
-    const variant = entry.variant(skinned);
+fn takeAnswer(self: *WorldRenderer, entry: *CustomEntry, skinned: bool, double_sided: bool) bool {
+    const variant = entry.variant(skinned, double_sided);
     const made = if (variant.*) |*made| made else return true;
     const asked = made.asked orelse return true;
     if (self.shaders_unheard or !asked.answer.isIn()) return false;
@@ -755,11 +758,11 @@ pub fn takeShaderAnswers(self: *WorldRenderer) void {
     var is_heard = false;
     var entries = self.custom_pipelines.valueIterator();
     while (entries.next()) |entry| {
-        for ([_]bool{ false, true }) |skinned| {
-            const made = if (entry.*.variant(skinned).*) |*made| made else continue;
+        for ([_]bool{ false, true }) |skinned| for ([_]bool{ false, true }) |double_sided| {
+            const made = if (entry.*.variant(skinned, double_sided).*) |*made| made else continue;
             if (made.asked == null) continue;
-            if (takeAnswer(self, entry.*, skinned)) is_heard = true else self.shaders_waiting = true;
-        }
+            if (takeAnswer(self, entry.*, skinned, double_sided)) is_heard = true else self.shaders_waiting = true;
+        };
     }
     // Kept draws and the probes' pictures have it the way it was until now.
     if (is_heard) {

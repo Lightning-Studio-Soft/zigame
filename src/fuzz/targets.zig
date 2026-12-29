@@ -19,6 +19,7 @@ pub const hdr = @import("targets/hdr.zig");
 pub const gltf = @import("targets/gltf.zig");
 pub const scene = @import("targets/scene.zig");
 pub const prefab = @import("targets/prefab.zig");
+pub const places = @import("targets/places.zig");
 pub const tilemap = @import("targets/tilemap.zig");
 pub const update_manifest = @import("targets/update_manifest.zig");
 pub const replay = @import("targets/replay.zig");
@@ -82,6 +83,7 @@ pub const all = [_]*const fuzz.Target{
     &prefab.scene_target,
     &prefab.file_target,
     &tilemap.target,
+    &places.target,
     &update_manifest.target,
     &replay.target,
     &project_json.target,

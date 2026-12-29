@@ -220,3 +220,22 @@ test "path_job: a picture whose play is stopped before its end draws nothing tha
         try testing.expectEqual(@as(usize, width * height * 4), pixels.len);
     }
 }
+
+test "path_job: a picture of a moment that is over keeps to what the game was made with" {
+    var sandbox = try Sandbox.open();
+    defer sandbox.close();
+    const world = &sandbox.session.world;
+    world.glass_lets_light_in = false;
+    world.rules_grow_models = false;
+    try sandbox.start();
+    try sandbox.liveOn();
+    var copy: ?@TypeOf(world.*) = null;
+    defer if (copy) |*made| made.deinit();
+    const then = try sandbox.renderer.world.bounced.job.?.moment.?.worldThen(allocator, world, &copy);
+    try testing.expect(then != world);
+    try testing.expect(!then.glass_lets_light_in and !then.rules_grow_models);
+    try testing.expect(then.shadows_meet_casters and then.shaders_on_every_surface);
+    while (!try sandbox.follow(5 * std.time.ns_per_ms)) {}
+    const pixels = try sandbox.draw(.end);
+    allocator.free(pixels);
+}

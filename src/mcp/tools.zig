@@ -24,6 +24,7 @@ const subtitle_tools = @import("subtitle_tools.zig");
 const color_tools = @import("color_tools.zig");
 const system_tools = @import("system_tools.zig");
 const nav_tools = @import("nav_tools.zig");
+const copies_tools = @import("copies_tools.zig");
 const body_tools = @import("body_tools.zig");
 const pose_tools = @import("pose_tools.zig");
 const shape_tools = @import("shape_tools.zig");
@@ -721,6 +722,8 @@ const ToolName = enum {
     planet_stats,
     regenerate_region,
     edit_planet,
+    list_copies,
+    edit_copies,
     fighter_frames,
     bake_vat,
     aim,
@@ -1264,6 +1267,8 @@ fn callTool(
         .planet_stats => try system_tools.planetStats(ctx, args, out),
         .regenerate_region => try system_tools.regenerateRegion(ctx, args, out),
         .edit_planet => try system_tools.editPlanet(ctx, args, out),
+        .list_copies => try copies_tools.listCopies(ctx, args, out),
+        .edit_copies => try copies_tools.editCopies(ctx, args, out),
     }
 }
 
@@ -1453,6 +1458,7 @@ pub const writeAnimationGraph = system_tools.writeAnimationGraph;
 pub const writeLimbStats = system_tools.writeLimbStats;
 pub const LimbStatsView = system_tools.LimbStatsView;
 pub const writeNavReport = nav_tools.writeNavReport;
+pub const writeCopies = copies_tools.writeCopies;
 pub const writeNavRoute = nav_tools.writeNavRoute;
 pub const describePackageError = package_tools.describePackageError;
 pub const writePackageListJson = package_tools.writePackageListJson;

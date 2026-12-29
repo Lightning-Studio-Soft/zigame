@@ -673,6 +673,8 @@ pub const InspectDrawer = struct {
     /// The State line's Graph button asked for the state graph of this
     /// entity. Drained by the preview through `takeGraphRequest`.
     graph_request: ?Entity = null,
+    /// The `ModelScatter` a click in the picture places copies of (`preview_copies.zig`), or null.
+    placing_copies: ?Entity = null,
     /// Where the palette spawns. Null is the origin; the preview writes the
     /// camera's look point here through `setPlacement`.
     placement: ?Vec = null,

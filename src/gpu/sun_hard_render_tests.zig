@@ -400,7 +400,7 @@ test "a game's shader that the compiler refuses with a soft sun's part goes on w
     stage.renderer.setAssetLoading(.background);
     try stage.shine(hard, true);
     try settle(stage);
-    const custom = &stage.renderer.custom_pipelines.get("assets/lit.wgsl").?.variant(false).*.?.pipelines;
+    const custom = &stage.renderer.custom_pipelines.get("assets/lit.wgsl").?.variant(false, false).*.?.pipelines;
     // In the place of a text that only this compiler refuses.
     custom.soft.?.allocator.free(custom.soft.?.source);
     custom.soft.?.source = try custom.soft.?.allocator.dupe(u8, "fn surface(in: Surface) -> vec4<f32> { return nonsense; }");

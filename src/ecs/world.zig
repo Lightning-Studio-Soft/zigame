@@ -233,6 +233,12 @@ pub const World = struct {
     /// `thin_boxes_are_solid` there: whether a box collider under 10 cm thick is
     /// a body in 3D, or nothing.
     thin_boxes_are_solid: bool = true,
+    /// `shaders_on_every_surface` there: whether a material's own shader is drawn
+    /// on a `Terrain`, and on both sides of a `double_sided` surface.
+    shaders_on_every_surface: bool = true,
+    /// `rules_grow_models` there: whether a `TerrainScatter` rule that names a 3D
+    /// model grows copies of it, or nothing.
+    rules_grow_models: bool = true,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.
@@ -285,6 +291,14 @@ pub const World = struct {
         self.parents.deinit();
         self.children.deinit();
         self.root_order.deinit(self.allocator);
+    }
+
+    /// Told all that `other` was told of `project/behaviour.zig`: for a copy made of
+    /// that world, as no capture has it. Every `bool` of a world is one of those.
+    pub fn behaveLike(self: *World, other: *const World) void {
+        inline for (@typeInfo(World).@"struct".field_names) |name| {
+            if (@FieldType(World, name) == bool) @field(self, name) = @field(other, name);
+        }
     }
 
     /// Remove every entity and component but keep the stores and their capacity.

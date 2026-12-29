@@ -41,6 +41,7 @@ const api_frame_report = @import("api/frame_report.zig");
 const api_memory_report = @import("api/memory_report.zig");
 const api_nav = @import("api/nav.zig");
 const api_authoring = @import("api/authoring.zig");
+const api_copies = @import("api/copies.zig");
 const api_skeleton_body = @import("api/skeleton_body.zig");
 const api_ragdolls = @import("api/ragdolls.zig");
 const api_posed_bones = @import("api/posed_bones.zig");
@@ -149,6 +150,10 @@ pub const MadeAudio = api_media.MadeAudio;
 pub const AimRequest = api_authoring.AimRequest;
 pub const Aimed = api_authoring.Aimed;
 pub const PlaceRequest = api_authoring.PlaceRequest;
+pub const Copy = api_copies.Copy;
+pub const CopiesAround = api_copies.Around;
+pub const CopiesRequest = api_copies.CopiesRequest;
+pub const Copies = api_copies.Copies;
 // A drive through the game in one call (`api/play_look.zig`).
 pub const max_look_moments = api_play_look.max_look_moments;
 pub const max_look_pictures = api_play_look.max_look_pictures;
@@ -931,6 +936,13 @@ fn removeFileUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request:
     return error.NotSupported;
 }
 
+fn copiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: CopiesRequest) Error!Copies {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
 fn placeUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
     _ = ctx;
     _ = allocator;
@@ -1450,6 +1462,7 @@ pub const Ops = struct {
         aim: *const fn (ctx: *anyopaque, request: AimRequest) Error!Aimed = aimUnsupported,
         /// A table of entities and prefab instances into a scene, one checkpoint (`place_ops.zig`).
         place: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed = placeUnsupported,
+        copies: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: CopiesRequest) Error!Copies = copiesUnsupported,
         /// A list of moments played and looked at in one call (`play_look_ops.zig`).
         playLook: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlayLookRequest) Error!PlayLookResult = playLookUnsupported,
         // ─── Many entities in one call (`entity_batch_ops.zig`) ─────────
@@ -2624,6 +2637,10 @@ pub const Ops = struct {
     /// "Placing many at once"). Free with `deinit`.
     pub fn place(self: Ops, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
         return self.vtable.place(self.ctx, allocator, request);
+    }
+    /// Put copies of a `ModelScatter`'s model in, take some out, or tell where they are. `deinit` the answer.
+    pub fn copies(self: Ops, allocator: std.mem.Allocator, request: CopiesRequest) Error!Copies {
+        return self.vtable.copies(self.ctx, allocator, request);
     }
     /// Play a list of moments and look at each: input, frames, pictures, what happened
     /// (docs/TESTING.md → "Play and look in one call"). Free with `deinit`.

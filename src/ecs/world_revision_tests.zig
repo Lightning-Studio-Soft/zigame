@@ -187,6 +187,10 @@ const mutating_cases = [_]Case{
 const exempt = [_][]const u8{
     // The world is gone afterwards; there is no one left to compare with.
     "deinit",
+    // It writes no component and no entity, only the flags of `project/behaviour.zig`, which
+    // `ops/procgen_ops.zig` `tellSky` sets without a bump too: whoever keeps something that hangs
+    // on one keeps the flag beside it (`gpu/world_kept.zig` `From`).
+    "behaveLike",
 };
 
 /// Every `*const World` method, asked something.

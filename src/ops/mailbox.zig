@@ -156,6 +156,7 @@ pub const Mailbox = struct {
         make_music: struct { allocator: Allocator, request: api.MakeMusicRequest, result: api.Error!api.MadeAudio = undefined },
         aim: struct { request: api.AimRequest, result: api.Error!api.Aimed = undefined },
         place: struct { allocator: Allocator, request: api.PlaceRequest, result: api.Error!api.Placed = undefined },
+        copies: struct { allocator: Allocator, request: api.CopiesRequest, result: api.Error!api.Copies = undefined },
         play_look: struct { allocator: Allocator, request: api.PlayLookRequest, result: api.Error!api.PlayLookResult = undefined },
         get_entities: struct { allocator: Allocator, request: api.GetEntitiesRequest, result: api.Error!api.EntitiesRead = undefined },
         edit_entities: struct { allocator: Allocator, request: api.EditEntitiesRequest, result: api.Error!api.EditedEntities = undefined },
@@ -590,6 +591,7 @@ pub const Mailbox = struct {
             .make_music => |*call| call.result = self.direct.makeMusic(call.allocator, call.request),
             .aim => |*call| call.result = self.direct.aim(call.request),
             .place => |*call| call.result = self.direct.place(call.allocator, call.request),
+            .copies => |*call| call.result = self.direct.copies(call.allocator, call.request),
             .play_look => |*call| call.result = self.direct.playLook(call.allocator, call.request),
             .get_entities => |*call| call.result = self.direct.getEntities(call.allocator, call.request),
             .edit_entities => |*call| call.result = self.direct.editEntities(call.allocator, call.request),
@@ -835,6 +837,7 @@ pub const Mailbox = struct {
         .makeMusic = proxyMakeMusic,
         .aim = proxyAim,
         .place = proxyPlace,
+        .copies = proxyCopies,
         .playLook = proxyPlayLook,
         .getEntities = proxyGetEntities,
         .editEntities = proxyEditEntities,
@@ -1473,6 +1476,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .place = .{ .allocator = allocator, .request = place } } };
         from(ctx).submit(&request);
         return request.call.place.result;
+    }
+
+    fn proxyCopies(ctx: *anyopaque, allocator: Allocator, wanted: api.CopiesRequest) api.Error!api.Copies {
+        var request = Request{ .call = .{ .copies = .{ .allocator = allocator, .request = wanted } } };
+        from(ctx).submit(&request);
+        return request.call.copies.result;
     }
 
     fn proxyPlayLook(ctx: *anyopaque, allocator: Allocator, look: api.PlayLookRequest) api.Error!api.PlayLookResult {

@@ -30,6 +30,7 @@ const FlyCamera = preview_scene.FlyCamera;
 const log = @import("../util/log.zig").scoped(.preview);
 const notice_bytes: usize = context_mod.DirectEdits.caption_bytes;
 const preview_pane = @import("preview_pane.zig");
+const preview_copies = @import("preview_copies.zig");
 const PreviewPane = preview_pane.PreviewPane;
 const scenePoint = preview_pane.scenePoint;
 const boxTravelled = preview_pane.boxTravelled;
@@ -164,7 +165,8 @@ pub fn processInput(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, r
                     }
                     // 1. A gizmo handle wins over everything: it is drawn on
                     //    top and it is what the pointer was aimed at.
-                    if (!mouse.mod.alt()) {
+                    //    Not while copies are placed: they land where the click is.
+                    if (!mouse.mod.alt() and preview_copies.placingFor(self) == null) {
                         if (frame) |live| {
                             if (self.gizmo.beginDrag(live, view, local_x, local_y)) {
                                 self.captureDragStart();
@@ -540,6 +542,8 @@ pub fn escapeStack(self: *PreviewPane, event_num: u16) bool {
         dvui.captureMouse(null, event_num);
     } else if (self.gizmo.isDragging()) {
         self.cancelGizmoDrag();
+    } else if (preview_copies.placingFor(self) != null) {
+        self.drawer.placing_copies = null;
     } else if (self.show_time_menu) {
         self.show_time_menu = false;
     } else if (self.show_overflow) {
@@ -607,7 +611,9 @@ pub fn viewportRect(self: *const PreviewPane, rect: dvui.Rect.Physical) dvui.Rec
 /// entity within `inspect_drawer.double_click_seconds`/`double_click_slop`
 /// also opens the drawer; a click that hits nothing clears the selection
 /// (unless a modifier is held, where "nothing" means "leave the set alone").
+/// While copies are placed by hand, it places one (`preview_copies.zig`).
 pub fn handleClick(self: *PreviewPane, ctx: *Context, rect: dvui.Rect.Physical, pos: dvui.Point.Physical, mod: dvui.enums.Mod) void {
+    if (preview_copies.placingFor(self)) |entity| return preview_copies.click(self, entity, rect, pos, mod.shift());
     const picked = self.pickEntityAt(rect, pos);
     const entity = picked orelse {
         if (!mod.shift() and !shortcuts.primaryHeld(mod)) self.drawer.state.select(null);

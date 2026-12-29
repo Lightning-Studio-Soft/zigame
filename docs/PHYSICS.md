@@ -2059,6 +2059,32 @@ read the map itself.
 Tests: `physics/height_field_tests.zig`, `ops/height_terrain_ops_tests.zig`,
 `ops/terrain_window_ops_tests.zig`.
 
+## Solid copies of a model
+
+`solid` on a `ModelScatter`, and `whole` on a `TerrainScatter` rule that grows a model, make every copy
+stop a body. Nothing else is needed: no `Collider`, and no body for each. They stand by the same rules
+as "What grows, solid" says below: only squares near something that moves have a body, a ray or an
+overlap finds them all, however far off, and agents go round them or over them.
+
+**The shape** is the model's own, made simpler: its corners are joined on a grid of 16 × 16 × 16 over
+the model (`physics/scatter_shape.zig`), so a thin or very small part may be gone, and what is hollow
+stays so. It is made once for a model, however many copies there are and however each is turned and
+sized, mirrored ones too. `trunk` stands a post up the middle, as for a primitive. A model without a
+single triangle that has an area stops nothing, and the log names it; what grows beside it does. Neither does a
+copy more than 1,000 km from the middle of its file (`places.furthest`), where a body would no longer be
+where the copy is drawn.
+
+**The files** are read beside the game (`ops/solid_models.zig`). A window doesn't begin to play before
+they are there, and shows the scene meanwhile; a step in the middle of a game that asks for one waits
+for it, so what a body meets doesn't follow from how fast a disk is. A file that changes on disk is
+another one: the bodies of its copies are made again, and those who slept on them wake.
+
+What a hit names is the entity with the `ModelScatter` or the terrain, not the single copy. A copy
+can't be pushed or broken: for that spawn an entity in its place.
+
+A game made with zigame 1.0 keeps to that version's rules, which grew no models: there one with a model
+grows nothing until `rules_grow_models` is on (docs/PROJECT_FORMAT.md → "Behaviour").
+
 ## What grows, solid
 
 A `TerrainScatter` rule (docs/RENDERING.md → "What grows on the ground") stops bodies when it says

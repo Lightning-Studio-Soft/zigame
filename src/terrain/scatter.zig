@@ -40,6 +40,17 @@ pub const Placed = extern struct {
     rank: f32,
 };
 
+/// The same scaled axes for an authored model and a primitive lifted off the ground.
+pub fn matrixOf(placed: *const Placed, lift: f32) @import("../math/vec.zig").Mat {
+    const vectors = @import("../math/vec.zig");
+    return .{
+        vectors.vec4(placed.axis_x[0], placed.axis_x[1], placed.axis_x[2], 0),
+        vectors.vec4(placed.axis_y[0], placed.axis_y[1], placed.axis_y[2], 0),
+        vectors.vec4(placed.axis_z[0], placed.axis_z[1], placed.axis_z[2], 0),
+        vectors.vec4(placed.position[0] + placed.axis_y[0] * lift, placed.position[1] + placed.axis_y[1] * lift, placed.position[2] + placed.axis_y[2] * lift, 1),
+    };
+}
+
 /// The ground a rule grows on.
 pub const Ground = struct {
     map: *const HeightMap,

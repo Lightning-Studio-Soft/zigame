@@ -82,7 +82,7 @@ const Cell = struct {
 };
 
 /// A cell some of which is drawn this frame.
-const Shown = struct {
+pub const Shown = struct {
     cell: *Cell,
     /// How many of its places, the lowest ranks.
     count: usize,
@@ -108,6 +108,7 @@ pub const Cache = struct {
     grown_near: u32 = 0,
     /// What is kept of them on the GPU.
     growth: kept_growth.Growth = .{},
+    models: @import("kept_models.zig").Cache = .{},
     /// The wind that leans what grows, this frame's and the last one's, and the
     /// weather's age now. Nothing blows in a scene without weather.
     air: [2]plant_wind.Air = @splat(.{}),
@@ -127,6 +128,7 @@ pub const Cache = struct {
         self.cells.deinit(allocator);
         self.watch.deinit(allocator);
         self.shown.deinit(allocator);
+        self.models.deinit(allocator, &self.growth);
         self.growth.deinit(allocator);
         self.* = .{};
     }
@@ -160,12 +162,13 @@ pub const Cache = struct {
     /// Before a frame's terrains are collected, for a picture of `view`.
     pub fn begin(self: *Cache, allocator: std.mem.Allocator, world: *const World, view: u32) void {
         self.frame += 1;
+        self.models.begin(allocator, &self.growth, self.frame);
         self.feel(world, view);
         self.drawn_before = self.drawn;
         self.drawn = 0;
         if (self.frame % 64 == 0 or self.held > most_held or self.cells.count() > most_cells) {
             self.sweep(allocator);
-            if (self.cells.count() == 0) self.growth.deinit(allocator);
+            if (self.cells.count() == 0 and self.models.entries.count() == 0) self.growth.deinit(allocator);
         }
         if (!self.growth.begin(self.frame)) return;
         var cells = self.cells.valueIterator();
@@ -263,25 +266,16 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
         const reach = rule.draw_distance;
         if (!(reach > 0) or !std.math.isFinite(reach)) continue;
         if (scatter.pitchOf(rule) == null) continue;
-        const primitive = Primitive.fromName(rule.getMesh()) orelse continue;
+        const shape = Primitive.fromName(rule.getMesh());
+        if (shape == null and !world.rules_grow_models) continue;
+        if (shape == null and self.assets.mesh(@import("../assets/asset_path.zig").parseRef(rule.getMesh()).path) == null) continue;
         const rule_mask: ?*const ground_rules.Mask = if (masks) |held| held.rules[rule_index] else null;
         const signature = scatter.signatureOf(ground, handle.id, if (masks) |held| held.id else 0, rule, @intCast(rule_index));
-        const mesh = try self.meshBuffer(primitive);
+
         const name = if (rule.getMaterial().len > 0) rule.getMaterial() else "white";
         const choice = self.materialChoice(name);
         const material = self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
         const casts = rule.cast_shadows and !material.isTranslucent() and !material.params.unlit;
-        const making = kept_growth.Making{
-            .model = model,
-            // A primitive is centred on its origin, a metre each way: lifted by
-            // half its height to stand on the ground.
-            .lift = if (primitive == .plane) 0 else 0.5,
-            .params = material.params,
-            .flags = .{ .receive_shadows = terrain.receive_shadows },
-            // A plane lies flat: there is nothing on it to lean.
-            .share = if (cache.air[0].blows == 0 or primitive == .plane) 0 else plant_wind.shareOf(.{ rule.scale[0], rule.scale[1], rule.scale[2] }, rule.weather_wind),
-        };
-
         const first_x = cellIndex(eye[0] + half - reach, across);
         const last_x = cellIndex(eye[0] + half + reach, across);
         const first_z = cellIndex(eye[2] + half - reach, across);
@@ -320,9 +314,9 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
                     .min = .{ x0 - tallest, there.low - tallest, z0 - tallest },
                     .max = .{ x0 + scatter.cell_size + tallest, there.high + tallest, z0 + scatter.cell_size + tallest },
                 };
-                const visibility = self.visibilityOf(box, model, casts);
+                const visibility = if (shape != null) self.visibilityOf(box, model, casts) else culling.Visibility.drawn;
                 if (visibility == .culled) continue;
-                var kept = scatter.keptAt(there.placed.len, distance, reach);
+                var kept = if (shape != null) scatter.keptAt(there.placed.len, distance, reach) else there.placed.len;
                 if (cache.drawn + kept > most_drawn) {
                     if (!cache.warned) log.warn("a terrain's growth asks to draw more than {d} things at once; the rest are left out (a smaller density or draw_distance draws them all)", .{most_drawn});
                     cache.warned = true;
@@ -334,6 +328,32 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
             }
         }
         if (shown.items.len == 0) continue;
+        if (shape == null) {
+            try @import("model_scatter.zig").draw(self, .{
+                .owner = entity,
+                .parent = model,
+                .mesh = rule.getMesh(),
+                .material = rule.modelMaterial(),
+                .rule = @intCast(rule_index + 1),
+                .reach = reach,
+                .casts = rule.cast_shadows,
+                .receives = terrain.receive_shadows,
+            }, .{ .ground = shown.items }, camera_pos);
+            continue;
+        }
+        const primitive = shape.?;
+        const making = kept_growth.Making{
+            .model = model,
+            // A primitive is centred on its origin, a metre each way: lifted by
+            // half its height to stand on the ground.
+            .lift = if (primitive == .plane) 0 else 0.5,
+            .params = material.params,
+            .flags = .{ .receive_shadows = terrain.receive_shadows },
+            // A plane lies flat: there is nothing on it to lean.
+            .share = if (cache.air[0].blows == 0 or primitive == .plane) 0 else plant_wind.shareOf(.{ rule.scale[0], rule.scale[1], rule.scale[2] }, rule.weather_wind),
+        };
+
+        const mesh = try self.meshBuffer(primitive);
         var draw = DrawCommand{
             .vertex_buffer = mesh.vertex_buffer,
             .vertex_count = mesh.vertex_count,

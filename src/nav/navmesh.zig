@@ -24,6 +24,7 @@ pub const leaps = @import("leaps.zig");
 pub const rules = @import("rules.zig");
 pub const placed = @import("placed.zig");
 pub const growth_ground = @import("growth_ground.zig");
+pub const copies_ground = @import("copies_ground.zig");
 pub const height_ground = @import("height_ground.zig");
 pub const voxel_ground = @import("voxel_ground.zig");
 pub const sources = @import("sources.zig");
@@ -79,6 +80,7 @@ test {
     _ = rules;
     _ = placed;
     _ = growth_ground;
+    _ = copies_ground;
     _ = height_ground;
     _ = voxel_ground;
     _ = sources;

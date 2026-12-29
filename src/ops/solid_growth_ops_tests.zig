@@ -11,6 +11,7 @@ const solid_growth_ops = @import("solid_growth_ops.zig");
 const components = @import("../components/mod.zig");
 const height_map = @import("../terrain/height_map.zig");
 const scatter = @import("../terrain/scatter.zig");
+const growth = @import("../physics/growth.zig");
 const physics = @import("../physics/physics.zig");
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
@@ -156,6 +157,319 @@ fn nearestMiddle(placed: []const scatter.Placed) scatter.Placed {
         if (@abs(place.position[0]) + @abs(place.position[2]) < @abs(best.position[0]) + @abs(best.position[2])) best = place;
     }
     return best;
+}
+
+test "ModelScatter: only a nearby copy stands, independently of the camera and draw distance" {
+    var fixture = try Fixture.init(try level(), straight, "");
+    defer fixture.deinit();
+    const session = fixture.session;
+    const mesh = try @import("../assets/fixtures.zig").boxGlb(allocator, .{ 2, 1, 2 });
+    defer allocator.free(mesh);
+    try session.project.writeFile("assets/rock.glb", mesh);
+    var records: [92]u8 = @splat(0);
+    @memcpy(records[0..12], "ZPLC\x01\x00\x00\x00\x02\x00\x00\x00");
+    for ([_]f32{ 20, 500 }, 0..) |x, index| {
+        for ([_]f32{ x, 12, 0, 0, 0, 0, 1, 1, 2, 1 }, 0..) |number, field| {
+            std.mem.writeInt(u32, records[12 + index * 40 + field * 4 ..][0..4], @bitCast(number), .little);
+        }
+    }
+    try session.project.writeFile("assets/rocks.places", &records);
+    const rocks = try session.ops().spawn(.{ .name = "Rocks", .components_json =
+        \\{"Transform":{"position":[5,0,0]},"ModelScatter":{"mesh":"assets/rock.glb","places":"assets/rocks.places","solid":true,"draw_distance":1}}
+    });
+    const walker = try session.ops().spawn(.{ .name = "Walker", .components_json =
+        \\{"Transform":{"position":[25,17,0]},"CharacterBody":{}}
+    });
+    const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+    _ = try session.ops().spawn(.{ .name = "Origin", .components_json =
+        \\{"FloatingOrigin":{"cell":64,"threshold":125}}
+    });
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(120);
+    try expectEqual(1, session.procgen.growth.bodyCount(rocks));
+    try expect(session.physics.?.isGrounded(walker) orelse false);
+    try std.testing.expectApproxEqAbs(@as(f32, 14.9), fixture.at(walker)[1], 0.12);
+    session.world.getComponentMut(camera, Transform).?.position = math.vec3(505, 15, 0);
+    try session.ops().step(60);
+    try std.testing.expectApproxEqAbs(@as(f32, 25 - 512), fixture.at(walker)[0], 0.02);
+    try std.testing.expectApproxEqAbs(@as(f32, 14.9), fixture.at(walker)[1], 0.12);
+    try expectEqual(1, session.procgen.growth.bodyCount(rocks));
+    try expect(session.physics.?.isGrounded(walker) orelse false);
+    session.world.getComponentMut(rocks, components.ModelScatter).?.solid = false;
+    try session.ops().step(100);
+    try expectEqual(0, session.procgen.growth.bodyCount(rocks));
+    try expect(fixture.at(walker)[1] < 8);
+}
+
+/// A level with nothing but the copies of a box of 4 x 2 x 4 m where `transforms` put it.
+const Stones = struct {
+    fixture: Fixture,
+    stones: api.Entity,
+
+    fn init(transforms: []const Transform, place: []const u8) !Stones {
+        const mesh = try @import("../assets/fixtures.zig").boxGlb(allocator, .{ 2, 1, 2 });
+        defer allocator.free(mesh);
+        return ofModel(mesh, transforms, place);
+    }
+
+    fn ofModel(mesh: []const u8, transforms: []const Transform, place: []const u8) !Stones {
+        var fixture = try Fixture.init(try level(), "\"position\":[0,-500,0]", "");
+        errdefer fixture.deinit();
+        const session = fixture.session;
+        try session.project.writeFile("assets/stone.glb", mesh);
+        const file = try @import("../assets/places.zig").encode(allocator, transforms);
+        defer allocator.free(file);
+        try session.project.writeFile("assets/stones.places", file);
+        var text: [256]u8 = undefined;
+        const stones = try session.ops().spawn(.{ .name = "Stones", .components_json = try std.fmt.bufPrint(&text, "{{\"Transform\":{{{s}}},\"ModelScatter\":{{\"mesh\":\"assets/stone.glb\",\"places\":\"assets/stones.places\",\"solid\":true}}}}", .{place}) });
+        return .{ .fixture = fixture, .stones = stones };
+    }
+
+    fn deinit(self: *Stones) void {
+        self.fixture.deinit();
+    }
+
+    /// How high the stone under a point is, asked from 20 m above it.
+    fn topAt(self: *Stones, x: f32, z: f32) ?f32 {
+        const hit = self.fixture.session.physics.?.raycast(math.vec3(x, 20, z), math.vec3(0, -1, 0), 40) orelse return null;
+        return if (hit.entity == self.stones) hit.point[1] else null;
+    }
+};
+
+test "copies of a model answer a ray, a cast and an overlap wherever they are, stopped or not, and none stands for it" {
+    var level_of = try Stones.init(&.{
+        .{ .position = math.vec3(300, 0, -100) },
+        // On its side, half as big again, and one that is a mirror image.
+        .{ .position = math.vec3(-900, 3, 40), .rotation = .{ 0, 0, @sqrt(0.5), @sqrt(0.5) }, .scale = math.vec3(1.5, 1.5, 1.5) },
+        .{ .position = math.vec3(0, 0, 900), .scale = math.vec3(-1, 2, 1) },
+    }, "\"position\":[10,1,0]");
+    defer level_of.deinit();
+    const session = level_of.fixture.session;
+    for ([_]bool{ false, true }) |plays| {
+        if (plays) {
+            try session.ops().setPlayState(.playing);
+            try session.ops().step(1);
+        } else _ = solid_growth_ops.tick(session);
+        // The hook is set by the frame, as a console's ray has it.
+        if (!plays) procgen_ops.update(session);
+        errdefer std.debug.print("plays: {}\n", .{plays});
+        try std.testing.expectApproxEqAbs(@as(f32, 2), level_of.topAt(310, -100).?, 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, 7), level_of.topAt(-890, 40).?, 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, 3), level_of.topAt(10, 900).?, 0.01);
+        try expect(level_of.topAt(314, -100) == null);
+        const simulation = session.physics.?;
+        const cast = simulation.sphereCast(math.vec3(310, 20, -97.5), 1, math.vec3(0, -1, 0), 40, .{}) orelse return error.TestUnexpectedResult;
+        try expectEqual(level_of.stones, cast.entity);
+        var found: [4]api.Entity = undefined;
+        try expectEqual(1, simulation.overlapSphere(math.vec3(10, 1, 902.5), 1, .{}, &found));
+        try expectEqual(level_of.stones, found[0]);
+        try expectEqual(0, simulation.overlapSphere(math.vec3(10, 1, 904), 1, .{}, &found));
+        try expectEqual(0, session.procgen.growth.bodyCount(level_of.stones));
+    }
+}
+
+test "thousands of copies are one shape, and only the square something is on is made" {
+    var transforms: [4096]Transform = undefined;
+    for (&transforms, 0..) |*transform, index| transform.* = .{ .position = math.vec3(@floatFromInt(index % 64 * 8), 0, @floatFromInt(index / 64 * 8)) };
+    var level_of = try Stones.init(&transforms, "");
+    defer level_of.deinit();
+    const session = level_of.fixture.session;
+    const ball = try level_of.fixture.ball(.{ 200, 3, 200 }, 0.5);
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(120);
+    const state = &session.procgen.growth;
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), level_of.fixture.at(ball)[1], 0.03);
+    try expectEqual(1, state.bodyCount(level_of.stones));
+    try expect(state.made <= 4);
+    var models: usize = 0;
+    for (state.forms.?.shapes.items[physics.growth.form_count..]) |shape| models += @intFromBool(shape != null);
+    try expectEqual(1, models);
+}
+
+test "a places file that changes on disk is another ground on the next step" {
+    var level_of = try Stones.init(&.{.{ .position = math.vec3(0, 0, 0) }}, "");
+    defer level_of.deinit();
+    const session = level_of.fixture.session;
+    const ball = try level_of.fixture.ball(.{ 0, 3, 0 }, 0.5);
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(120);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), level_of.fixture.at(ball)[1], 0.03);
+    const file = try @import("../assets/places.zig").encode(allocator, &.{.{ .position = math.vec3(0, -4, 0) }});
+    defer allocator.free(file);
+    try session.project.writeFile("assets/stones.places", file);
+    procgen_ops.onAssetChanged(session, "assets/stones.places");
+    // What slept on the stone wakes and falls to where that is now.
+    try session.ops().step(240);
+    try std.testing.expectApproxEqAbs(@as(f32, -2.5), level_of.fixture.at(ball)[1], 0.03);
+    try expectEqual(1, session.procgen.growth.bodyCount(level_of.stones));
+}
+
+test "ModelScatter: a copy too far off to be solid leaves the others of its file solid" {
+    const far = @import("../assets/places.zig").furthest;
+    const at = [_]Transform{
+        .ident,
+        Transform.ident.translate(.{ 40, 0, 0, 0 }),
+        // Off to one side, and straight above the first.
+        Transform.ident.translate(.{ far * 5, 0, -far * 3, 0 }),
+        Transform.ident.translate(.{ 1, far * 5, 0, 0 }),
+        // The last that is near enough.
+        Transform.ident.translate(.{ far, 0, 0, 0 }),
+    };
+    var stones = try Stones.init(&at, "");
+    defer stones.deinit();
+    const session = stones.fixture.session;
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(2);
+    for ([_]f32{ 0, 40, far }) |x| try std.testing.expectApproxEqAbs(@as(f32, 1), stones.topAt(x, 0) orelse return error.NotSolid, 0.01);
+    try expect(stones.topAt(far * 5, -far * 3) == null);
+}
+
+/// A dome `size` metres across and half as high, of 40 by 40 squares.
+fn domeGlb(size: f32) ![]u8 {
+    const across = 40;
+    var corners: [(across + 1) * (across + 1)][3]f32 = undefined;
+    for (&corners, 0..) |*corner, index| {
+        const x = @as(f32, @floatFromInt(index % (across + 1))) / across - 0.5;
+        const z = @as(f32, @floatFromInt(index / (across + 1))) / across - 0.5;
+        corner.* = .{ x * size, (0.5 - x * x - z * z) * size, z * size };
+    }
+    var triangles: [across * across][6]u16 = undefined;
+    for (&triangles, 0..) |*pair, index| {
+        const at: u16 = @intCast(index / across * (across + 1) + index % across);
+        pair.* = .{ at, at + across + 1, at + 1, at + 1, at + across + 1, at + across + 2 };
+    }
+    var text: [700]u8 = undefined;
+    const json = try std.fmt.bufPrint(&text,
+        \\{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{d}}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{d}}},{{"buffer":0,"byteOffset":{d},"byteLength":{d}}}],
+        \\"accessors":[{{"bufferView":0,"componentType":5126,"count":{d},"type":"VEC3","min":[{d},0,{d}],"max":[{d},{d},{d}]}},{{"bufferView":1,"componentType":5123,"count":{d},"type":"SCALAR"}}],
+        \\"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],"nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}
+    , .{ @sizeOf(@TypeOf(corners)) + @sizeOf(@TypeOf(triangles)), @sizeOf(@TypeOf(corners)), @sizeOf(@TypeOf(corners)), @sizeOf(@TypeOf(triangles)), corners.len, -size / 2, -size / 2, size / 2, size / 2, size / 2, triangles.len * 6 });
+    const bytes = try std.mem.concat(allocator, u8, &.{ std.mem.sliceAsBytes(&corners), std.mem.sliceAsBytes(&triangles) });
+    defer allocator.free(bytes);
+    return @import("../assets/gltf.zig").encodeGlb(allocator, json, bytes);
+}
+
+test "ModelScatter: a copy is solid all over, whatever unit its model was made in" {
+    // Metres, centimetres, millimetres and kilometres, each drawn two metres large.
+    for ([_]f32{ 1, 0.01, 0.001, 1000 }) |size| {
+        const times = 2 / size;
+        const dome = try domeGlb(size);
+        defer allocator.free(dome);
+        var stones = try Stones.ofModel(dome, &.{ .{ .position = math.vec3(30, 0, 0), .scale = @splat(times) }, .{ .position = math.vec3(-30, 0, 0), .scale = math.vec3(times, times, -times) } }, "");
+        defer stones.deinit();
+        const session = stones.fixture.session;
+        try session.ops().setPlayState(.playing);
+        try session.ops().step(2);
+        errdefer std.debug.print("a model {d} m large, {d} times that\n", .{ size, times });
+        for ([_]f32{ -30, 30 }) |middle| for (0..17) |column| for (0..17) |row| {
+            // Beside the corners and the edges of its triangles, where a ray may slip through.
+            const x = (@as(f32, @floatFromInt(column)) - 8) * 0.0937 + 0.0131;
+            const z = (@as(f32, @floatFromInt(row)) - 8) * 0.0937 + 0.0131;
+            errdefer std.debug.print("the ray at {d}, {d} from the middle\n", .{ x, z });
+            // Its corners are joined on a grid of 16 each way, 12 cm apart.
+            try std.testing.expectApproxEqAbs(1 - (x * x + z * z) / 2, stones.topAt(middle + x, z) orelse return error.Hole, 0.1);
+        };
+        try expect(stones.topAt(31.1, 0) == null);
+    }
+}
+
+/// A model of one triangle whose corners lie on one line.
+fn lineGlb() ![]u8 {
+    var bytes: [44]u8 = @splat(0);
+    @memcpy(bytes[0..36], std.mem.sliceAsBytes(&[_]f32{ -1, 0, 0, 0, 0, 0, 1, 0, 0 }));
+    bytes[38] = 1;
+    bytes[40] = 2;
+    return @import("../assets/gltf.zig").encodeGlb(allocator,
+        \\{"asset":{"version":"2.0"},"buffers":[{"byteLength":44}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],
+        \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,0,0],"max":[1,0,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],
+        \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0}
+    , &bytes);
+}
+
+test "ModelScatter: a model that physics takes no shape of leaves the rest of its square solid, and is asked about once" {
+    var fixture = try Fixture.init(try level(), straight,
+        \\{"mesh":"cube","density":0.004,"spacing":14,"scale":[2,2,2],"scale_jitter":0,"solid":"whole"},
+        \\{"mesh":"assets/line.glb","density":0.02,"spacing":6,"solid":"whole","seed":2}
+    );
+    defer fixture.deinit();
+    const session = fixture.session;
+    const line = try lineGlb();
+    defer allocator.free(line);
+    try session.project.writeFile("assets/line.glb", line);
+    const placed = try fixture.places(0);
+    defer allocator.free(placed);
+    const at = fixture.inWorld(nearestMiddle(placed).position);
+    const ball = try fixture.ball(.{ at[0], at[1] + 5, at[2] }, 0.4);
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(200);
+    try std.testing.expectApproxEqAbs(at[1] + 2.4, fixture.at(ball)[1], 0.03);
+    const made = session.procgen.growth.made;
+    try session.ops().step(20);
+    try expectEqual(made, session.procgen.growth.made);
+
+    // Whatever else it is that physics refuses.
+    var forms = try physics.GrowthForms.init(allocator);
+    defer forms.deinit();
+    const model = growth.Model{
+        .form = @fromBackingInt(growth.form_count + 1),
+        .unit = 1,
+        .corners = &.{ .{ -1, 0, 0 }, .{ 0, 0, 0 }, .{ 1, 0, 0 } },
+        .triangles = &.{ 0, 1, 2 },
+        .bounds = .{ .min = .{ -1, 0, 0 }, .max = .{ 1, 0, 0 } },
+        .radius = 1,
+    };
+    try expect(try forms.hold(&model));
+    try expect(!try forms.hold(&model));
+    try expect(!forms.has(&model));
+}
+
+test "ModelScatter: a solid model rule uses its node offset at the generated place" {
+    var fixture = try Fixture.init(try level(), straight,
+        \\{"mesh":"assets/post.glb","density":0.004,"spacing":14,"scale":[1,2,1],"scale_jitter":0,"solid":"whole"}
+    );
+    defer fixture.deinit();
+    const session = fixture.session;
+    const model = try @import("../assets/fixtures.zig").boxGlbAt(allocator, .{ 1, 1, 1 }, .{ 0, 1, 0 });
+    defer allocator.free(model);
+    try session.project.writeFile("assets/post.glb", model);
+    const placed = try fixture.places(0);
+    defer allocator.free(placed);
+    const at = fixture.inWorld(nearestMiddle(placed).position);
+    const ball = try fixture.ball(.{ at[0], at[1] + 5, at[2] }, 0.4);
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(90);
+    try std.testing.expectApproxEqAbs(at[1] + 4.4, fixture.at(ball)[1], 0.03);
+}
+
+test "behaviour rules_grow_models: a rule grows solid copies of a model, and in a game of 1.0.0 none until that is on" {
+    const model = try @import("../assets/fixtures.zig").boxGlbAt(allocator, .{ 1, 1, 1 }, .{ 0, 1, 0 });
+    defer allocator.free(model);
+    for ([_]struct { rules: []const u8, engine: ?[]const u8 = null, block: ?[]const u8 = null, stops: bool }{
+        .{ .rules = "\"assets/post.glb\",\"solid\":\"whole\"", .stops = true },
+        .{ .rules = "\"assets/post.glb\",\"solid\":\"whole\"", .engine = "\"1.0.0\"", .stops = false },
+        .{ .rules = "\"assets/post.glb\",\"solid\":\"trunk\"", .engine = "\"1.0.0\"", .stops = false },
+        .{ .rules = "\"assets/post.glb\",\"solid\":\"whole\"", .engine = "\"1.0.0\"", .block = "{\"rules_grow_models\":true}", .stops = true },
+        // What 1.0.0 grew is there in either.
+        .{ .rules = "\"cube\",\"solid\":\"whole\"", .engine = "\"1.0.0\"", .stops = true },
+    }) |game| {
+        var buffer: [256]u8 = undefined;
+        var fixture = try Fixture.init(try level(), straight, try std.fmt.bufPrint(&buffer, "{{\"mesh\":{s},\"density\":0.004,\"spacing\":14,\"scale\":[2,2,2],\"scale_jitter\":0}}", .{game.rules}));
+        defer fixture.deinit();
+        const session = fixture.session;
+        try session.project.writeFile("assets/post.glb", model);
+        if (game.engine) |version| try session.project.setManifestKey(allocator, "engine", version);
+        if (game.block) |said| try session.project.setManifestKey(allocator, @import("../project/behaviour.zig").key, said);
+        const placed = try fixture.places(0);
+        defer allocator.free(placed);
+        const at = fixture.inWorld(nearestMiddle(placed).position);
+        const ball = try fixture.ball(.{ at[0], at[1] + 5, at[2] }, 0.4);
+        try session.ops().setPlayState(.playing);
+        // Till it has bounced for the last time.
+        try session.ops().step(300);
+        const stands = fixture.at(ball)[1] - at[1];
+        errdefer std.debug.print("{s}, engine {?s} {?s}: the ball lies {d} m over the ground\n", .{ game.rules, game.engine, game.block, stands });
+        if (game.stops) try expect(stands > 1) else try std.testing.expectApproxEqAbs(@as(f32, 0.4), stands, 0.03);
+    }
 }
 
 test "solid_growth: a ball stops at a trunk, and rolls through what is not solid" {
@@ -323,7 +637,7 @@ test "solid_growth: what nobody asks for any more is let go, though no step is t
     for (0..2) |_| for (placed, 0..) |thing, index| {
         const foot = fixture.inWorld(thing.position);
         const hit = session.physics.?.raycast(math.vec3(foot[0], 80, foot[2]), math.vec3(0, -1, 0), 200) orelse return error.TestUnexpectedResult;
-        const kept = state.groves.getPtr(fixture.land).?.blocks.count();
+        const kept = state.groves.getPtr(.{ .entity = fixture.land }).?.blocks.count();
         errdefer std.debug.print("thing {d}: {d} squares kept, its foot at {d} and met at {d}\n", .{ index, kept, foot[1], hit.point[1] });
         // Whatever was let go, a ray meets the thing and not the ground under it.
         try expect(hit.point[1] > foot[1] + 0.8);
@@ -368,7 +682,7 @@ test "solid_growth: what stands is what something moving may touch, and nothing 
     try session.ops().step(200);
     try expectEqual(@as(u32, 0), fixture.standing());
     try session.ops().step(700);
-    try expectEqual(@as(u32, 0), session.procgen.growth.groves.getPtr(fixture.land).?.blocks.count());
+    try expectEqual(@as(u32, 0), session.procgen.growth.groves.getPtr(.{ .entity = fixture.land }).?.blocks.count());
 }
 
 test "solid_growth: the same game whatever its host draws, and on one thread, three and eight" {

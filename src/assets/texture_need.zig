@@ -83,6 +83,34 @@ pub const Sight = struct {
     }
 };
 
+/// **What many copies of one mesh show together**: the finest any of them needs.
+/// Of nearly all of them the distance says that they need less than another.
+pub const Copies = struct {
+    /// The least a pixel covers of any of them, in the mesh's own units and in
+    /// the world's.
+    pixel: f32 = std.math.inf(f32),
+    wide: f32 = std.math.inf(f32),
+    cover: f32 = 0,
+
+    /// One that can be seen, or with `in_view` false may come in. Nothing of it
+    /// is nearer than `away`, and `scale` is the most it is stretched.
+    pub fn add(self: *Copies, view: *const View, box: Box, placed: math.Mat, away: f32, scale: f32, in_view: bool) void {
+        // No point in the picture is less far ahead than its distance by the
+        // cosine of the corner (`sightOf`).
+        const least = if (view.flat) view.pixel else @max(away, nearest) * view.corner * @sqrt(view.corner) * view.pixel;
+        if (least >= self.wide and least >= self.pixel * scale) return;
+        const seen = sightOf(view, box, placed, in_view);
+        self.pixel = @min(self.pixel, seen.pixel);
+        self.wide = @min(self.wide, seen.pixel * seen.wider);
+    }
+
+    /// Null: there is none of them.
+    pub fn sight(self: *const Copies) ?Sight {
+        if (self.pixel == std.math.inf(f32)) return null;
+        return .{ .pixel = self.pixel, .cover = self.cover, .wider = if (self.pixel > 0) self.wide / self.pixel else 1 };
+    }
+};
+
 /// `box` is the mesh's own, and `placed` where it stands. One the camera does
 /// not see now is taken as if it stood at the picture's corner, where it would
 /// come in.
@@ -152,7 +180,8 @@ fn dotOf(one: [3]f32, two: [3]f32) f32 {
     return one[0] * two[0] + one[1] * two[1] + one[2] * two[2];
 }
 
-fn coverOf(view: *const View, radius: f32, distance: f32) f32 {
+/// How much of the picture a ball fills, of 1.
+pub fn coverOf(view: *const View, radius: f32, distance: f32) f32 {
     const across = radius / (distance * view.pixel);
     const share = std.math.pi * across * across / view.pixels;
     return if (std.math.isFinite(share)) @min(share, 1) else 1;

@@ -486,6 +486,13 @@ test "fuzz: prefab_file, coverage-guided" {
     try coverageGuided("prefab_file");
 }
 
+test "fuzz: places, corpus mode" {
+    try corpusMode("places");
+}
+test "fuzz: places, coverage-guided" {
+    try coverageGuided("places");
+}
+
 test "fuzz: tilemap, corpus mode" {
     try corpusMode("tilemap");
 }

@@ -106,6 +106,8 @@ const From = struct {
     bounced: bool,
     /// `WorldRenderer.glass_casts`.
     glass: bool,
+    /// `WorldRenderer.shades_all`.
+    shades: bool,
 };
 
 /// What `WorldRenderer` keeps from frame to frame, and what this frame made of it.
@@ -310,6 +312,7 @@ fn fromNow(self: *const WorldRenderer, world: *const World) From {
         .probes = probeDigest(self),
         .bounced = self.pipeline.probes,
         .glass = self.glass_casts,
+        .shades = self.shades_all,
     };
 }
 
@@ -392,7 +395,7 @@ fn isSameWorld(left: From, right: From) bool {
 
 /// Whether what changed between two frames can be told apart entity by entity.
 fn tellsApart(self: *const WorldRenderer, world: *const World, before: From, now: From) bool {
-    if (before.assets != now.assets or before.bounced != now.bounced or before.glass != now.glass) return false;
+    if (before.assets != now.assets or before.bounced != now.bounced or before.glass != now.glass or before.shades != now.shades) return false;
     if (world.changesSince(components.MeshRenderer, before.world) == .all) return false;
     return self.world_matrices.movedSince(before.matrices) != .all;
 }
@@ -400,7 +403,7 @@ fn tellsApart(self: *const WorldRenderer, world: *const World, before: From, now
 /// Touch every entity something of which changed since `from`. False when
 /// there is no telling whose: everything is made again.
 fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores: *const Stores, from: From, now: From) Allocator.Error!bool {
-    if (from.assets != now.assets or from.bounced != now.bounced or from.glass != now.glass) return false;
+    if (from.assets != now.assets or from.bounced != now.bounced or from.glass != now.glass or from.shades != now.shades) return false;
     const table = &self.kept.table;
     if (table.surfaces.places.count() > 0 and !std.meta.eql(from.origin, now.origin)) return false;
     if (from.world != now.world) {

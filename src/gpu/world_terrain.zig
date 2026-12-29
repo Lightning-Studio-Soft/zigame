@@ -158,6 +158,7 @@ pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Ve
         world_surface.putWearOf(self, world, entity, overrides, &material);
         const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows, .receiver = self.receiverOf(entity, true) };
         const model = self.world_matrices.worldOf(entity);
+        if (hasShader(self, overrides)) self.stylizeMaterial(&material, overrides, null, model, null, false);
         self.draw_scene_group = self.probeGroupFor(model);
         if (try self.pushDraw(&slot.value_ptr.buffer, model, self.previousWorld(entity, model), material, flags, terrain.cast_shadows, camera_pos, null, 0, slot.value_ptr.bounds) == .drawn) {
             self.noteHeaviest(entity, meshTriangles(slot.value_ptr.buffer));
@@ -200,8 +201,10 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
     world_surface.putWearOf(self, world, entity, overrides, &material);
     const rows = if (world.getComponent(entity, components.TerrainMaterials)) |set| set.rows() else &.{};
     const own = material;
+    const shaded = hasShader(self, overrides);
+    if (shaded) self.stylizeMaterial(&material, overrides, null, model, null, false);
     const rocks: ?height_window.Rocks = if (openings.len > 0) .of(self.chunk_source.?, entity, rows) else null;
-    if (rows.len > 0) {
+    if (rows.len > 0 and !shaded) {
         // Its own material and every row read in the ground's metres, the
         // map's UVs as they are.
         material.ground = try groundOf(self, world, entity, terrain, rows, if (rocks) |*held_rocks| held_rocks else null, model, own);
@@ -651,4 +654,10 @@ pub fn dropWaters(line: anytype, allocator: std.mem.Allocator) void {
         allocator.free(mesh.vertices);
     }
     line.water_meshes.clearRetainingCapacity();
+}
+
+/// Whether the ground is drawn through its material's own shader.
+fn hasShader(self: *const WorldRenderer, overrides: ?*const components.MaterialComponent) bool {
+    const authored = overrides orelse return false;
+    return self.shades_all and authored.getShader().len > 0;
 }

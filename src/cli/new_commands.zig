@@ -61,6 +61,7 @@ pub const table = [_]New{
     .{ .command = "check", .flag = "--no-pictures", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "checkpoint", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
     .{ .command = "colorblind", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "copies", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "docs effects", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "docs features", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "doctor", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },

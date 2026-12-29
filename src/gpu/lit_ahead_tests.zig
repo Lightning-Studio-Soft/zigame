@@ -577,7 +577,7 @@ test "the shaders of its own that a scene shows are made with the rest before it
     renderer.warmScene(&window.slab.world, &window.prefabs, .{}, true);
     const entry = renderer.custom_pipelines.get("assets/plain.wgsl").?;
     for ([_]bool{ false, true }) |skinned| {
-        const made = &entry.variant(skinned).*.?;
+        const made = &entry.variant(skinned, false).*.?;
         try expect(made.asked == null);
         try expect(made.pipelines.kinds[0] != null and made.pipelines.kinds[1] == null and made.pipelines.rest != null);
     }

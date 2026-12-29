@@ -28,6 +28,7 @@ named_looks 5000
 packed_file 5000
 pe_header 5000
 player_settings 5000
+places 5000
 png 5000
 pose_file 5000
 procgen_edits 5000

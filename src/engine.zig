@@ -413,6 +413,7 @@ test {
     // tests by filters. `tools/graph plan --tier engine` lists any that is missing, and its
     // real-tree test fails on one.
     _ = @import("assets/cache.zig");
+    _ = @import("assets/scatter_levels.zig");
     _ = @import("assets/texture.zig");
     _ = @import("cli/command_session.zig");
     _ = @import("cli/commands.zig");
@@ -450,6 +451,7 @@ test {
     _ = @import("editor/prefab_card_tests.zig");
     _ = @import("editor/prefab_card.zig");
     _ = @import("editor/prefabs_sheet.zig");
+    _ = @import("editor/preview_copies.zig");
     _ = @import("editor/preview_pane.zig");
     _ = @import("editor/scene_tree.zig");
     _ = @import("editor/search_field.zig");
@@ -471,7 +473,9 @@ test {
     _ = @import("gpu/flat_render_tests.zig");
     _ = @import("gpu/frame_past.zig");
     _ = @import("gpu/frame_rate.zig");
+    _ = @import("gpu/kept_models.zig");
     _ = @import("gpu/layer_change.zig");
+    _ = @import("gpu/model_scatter.zig");
     _ = @import("gpu/older_look_render_tests.zig");
     _ = @import("gpu/moved_panes.zig");
     _ = @import("gpu/overlay_surface.zig");

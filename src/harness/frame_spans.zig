@@ -60,8 +60,21 @@ pub const Frame = struct {
     duration_ns: u64 = 0,
     /// Heap allocations the frame's systems made (`bench.CountingAllocator`).
     allocations: u64 = 0,
+    /// A rendered bench's CPU work and GPU timestamps, separate from the
+    /// wall-clock span (which includes the wait for the device).
+    picture: ?Picture = null,
     /// Indexed by `bench.System`.
     systems: [system_count]Span = @splat(.{}),
+
+    pub const Picture = struct {
+        tick_ns: u64,
+        render_ns: u64,
+        encode_ns: u64,
+        gpu_ns: ?u64,
+        triangles: u64,
+        mesh_bytes: u64,
+        texture_bytes: u64,
+    };
 
     pub fn span(self: *const Frame, system: System) Span {
         return self.systems[@backingInt(system)];
