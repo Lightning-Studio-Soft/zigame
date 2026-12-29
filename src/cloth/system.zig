@@ -317,11 +317,8 @@ pub const Cloths = struct {
             instance.sim.updateReferencePose(model_mat, joints);
             try instance.sim.beginFrame(dt);
             if (cloth_comp.collide_world) instance.sim.prepareBodyMask(self.analytical.items);
-            max_substeps = @max(max_substeps, std.math.clamp(if (cloth_comp.substeps == 0) 8 else cloth_comp.substeps, 1, solver.most_substeps));
+            max_substeps = @max(max_substeps, std.math.clamp(if (cloth_comp.substeps == 0) 8 else cloth_comp.substeps, 1, 24));
         }
-
-        if (world.cloth_settles) max_substeps = self.stepsFor(max_substeps, dt);
-        for (self.active_instances.items) |instance| instance.sim.stats.substeps = max_substeps;
 
         // 4. Prepare cross-garment overlapping layer pairs (outer.layer >= inner.layer).
         try self.prepareLayerPairs(dt);
@@ -390,6 +387,7 @@ pub const Cloths = struct {
                     // Three zero-compliance Gauss-Seidel passes settle outer vertices & faces strictly outside inner.
                     solver.pushLayers(&instance.sim, inner_sim, &pair.scratch, .{
                         .substep_dt = substep_dt,
+
                         .is_hard_pass = true,
                         .settles = world.cloth_settles,
                     });
@@ -887,17 +885,6 @@ pub const Cloths = struct {
                 .seen_frame = self.frame_counter,
             });
         }
-    }
-
-    /// **The small steps of this frame**: the ones the cloths ask for, and two or three times as
-    /// many, up to `solver.most_substeps`, while one of them is in a rush. A skirt whose figure
-    /// turns half around in 0.1 s winds up on itself with 8 steps, and hangs as before with 24. All
-    /// cloths step together, so ten figures that turn take no more steps than one does.
-    fn stepsFor(self: *const Cloths, asked: u32, dt: f32) u32 {
-        const step_dt = dt / @as(f32, @floatFromInt(asked));
-        var times: u32 = 1;
-        for (self.active_instances.items) |instance| times = @max(times, instance.sim.stepsTimes(step_dt, dt));
-        return @min(asked * times, solver.most_substeps);
     }
 
     fn prepareLayerPairs(self: *Cloths, dt: f32) !void {

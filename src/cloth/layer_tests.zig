@@ -14,20 +14,26 @@ const Vec3 = math3.Vec3;
 const allocator = std.testing.allocator;
 const tick_dt: f32 = 1.0 / 60.0;
 
-/// A figure with hips, a chest and two legs, in a petticoat and a skirt over it:
-/// 270 and 290 points, the waist pinned.
-const Dressed = struct {
+/// A figure with hips, a chest and two legs, in skirts pinned at the waist: a petticoat
+/// and a skirt over it, of 270 and 290 points, unless told otherwise.
+pub const Dressed = struct {
     world: world_mod.World,
     cloths: cloth.Cloths,
     parts: [6]world_mod.Entity = undefined,
+    worn: usize = 0,
 
-    const Told = struct {
+    pub const Told = struct {
+        /// From the inside out, two at most.
+        skirts: []const components.Cloth = &.{
+            .{ .preset = .skirt, .layer = 0, .top_radius = 0.165, .bottom_radius = 0.36, .height = 0.46, .cols = 30, .rows = 8 },
+            .{ .preset = .skirt, .layer = 1, .top_radius = 0.178, .bottom_radius = 0.40, .height = 0.55, .cols = 29, .rows = 9 },
+        },
         thickness: f32 = 0.008,
         /// `World.cloth_settles`; false is a game that keeps to 1.0.
         stays_on: bool = true,
     };
 
-    fn init(self: *Dressed, told: Told) !void {
+    pub fn init(self: *Dressed, told: Told) !void {
         self.* = .{ .world = .init(allocator), .cloths = .init(allocator, std.testing.io) };
         errdefer self.deinit();
         const world = &self.world;
@@ -43,32 +49,34 @@ const Dressed = struct {
             try world.setComponent(part.*, components.Transform, .{});
             try world.setComponent(part.*, components.ClothCollider, bone);
         }
-        const skirts = [2]components.Cloth{
-            .{ .preset = .skirt, .layer = 0, .thickness = told.thickness, .top_radius = 0.165, .bottom_radius = 0.36, .height = 0.46, .cols = 30, .rows = 8 },
-            .{ .preset = .skirt, .layer = 1, .thickness = told.thickness, .top_radius = 0.178, .bottom_radius = 0.40, .height = 0.55, .cols = 29, .rows = 9 },
-        };
-        for (skirts, self.parts[4..]) |skirt, *part| {
+        self.worn = told.skirts.len;
+        for (told.skirts, self.garments()) |skirt, *part| {
             part.* = try world.createEntity();
             try world.setComponent(part.*, components.Transform, .{});
             try world.setComponent(part.*, components.Cloth, skirt);
+            world.getComponentMut(part.*, components.Cloth).?.thickness = told.thickness;
         }
     }
 
-    fn deinit(self: *Dressed) void {
+    pub fn deinit(self: *Dressed) void {
         self.cloths.deinit();
         self.world.deinit();
     }
 
+    pub fn garments(self: *Dressed) []world_mod.Entity {
+        return self.parts[4..][0..self.worn];
+    }
+
     /// One tick, turned by `yaw`.
     fn step(self: *Dressed, yaw: f32) !void {
-        for (self.parts) |part| {
+        for (self.parts[0 .. 4 + self.worn]) |part| {
             self.world.getComponentMut(part, components.Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), yaw);
         }
         try self.cloths.tick(&self.world, null, tick_dt);
     }
 
     /// Seconds of standing.
-    fn stand(self: *Dressed, seconds: f32, yaw: f32) !f32 {
+    pub fn stand(self: *Dressed, seconds: f32, yaw: f32) !f32 {
         var far: f32 = 0;
         for (0..@intFromFloat(@round(seconds / tick_dt))) |_| {
             try self.step(yaw);
@@ -79,10 +87,14 @@ const Dressed = struct {
 
     /// Once around in `seconds`.
     fn turnOnce(self: *Dressed, seconds: f32) !f32 {
+        return self.turn(1, seconds);
+    }
+
+    pub fn turn(self: *Dressed, around: f32, seconds: f32) !f32 {
         const ticks: usize = @intFromFloat(@round(seconds / tick_dt));
         var far: f32 = 0;
         for (1..ticks + 1) |tick| {
-            try self.step(yawAt(tick, ticks));
+            try self.step(around * yawAt(tick, ticks));
             far = @max(far, self.farthest());
         }
         return far;
@@ -97,22 +109,23 @@ const Dressed = struct {
     /// How far the farthest point is from the middle of the waist.
     fn farthest(self: *Dressed) f32 {
         var far: f32 = 0;
-        for (self.parts[4..]) |part| for (self.cloths.instanceOf(part).?.sim.positions) |point| {
+        for (self.garments()) |part| for (self.cloths.instanceOf(part).?.sim.positions) |point| {
             far = @max(far, math3.len(point));
         };
         return far;
     }
 
-    /// The small steps of the last tick.
-    fn steps(self: *Dressed) u32 {
-        return self.cloths.instanceOf(self.parts[4]).?.sim.stats.substeps;
+    pub fn lowest(self: *Dressed, part: world_mod.Entity) f32 {
+        var low: f32 = 0;
+        for (self.cloths.instanceOf(part).?.sim.positions) |point| low = @min(low, point[1]);
+        return low;
     }
 
     /// How fast the points go, all together, in m/s.
     fn meanSpeed(self: *Dressed) f32 {
         var sum: f32 = 0;
         var points: f32 = 0;
-        for (self.parts[4..]) |part| for (self.cloths.instanceOf(part).?.sim.velocities) |velocity| {
+        for (self.garments()) |part| for (self.cloths.instanceOf(part).?.sim.velocities) |velocity| {
             sum += math3.len(velocity);
             points += 1;
         };
@@ -120,9 +133,9 @@ const Dressed = struct {
     }
 
     /// The longest edge, in times its length at rest.
-    fn longestEdge(self: *Dressed) f32 {
+    pub fn longestEdge(self: *Dressed) f32 {
         var longest: f32 = 0;
-        for (self.parts[4..]) |part| {
+        for (self.garments()) |part| {
             const sim = &self.cloths.instanceOf(part).?.sim;
             for (sim.topology.stretch_edges[0..sim.topology.structural_edge_count]) |edge| {
                 longest = @max(longest, math3.dist(sim.positions[edge.p0], sim.positions[edge.p1]) / edge.rest_len);
@@ -223,110 +236,13 @@ test "cloth settles: in a game of 1.0 skirts that hold keep every bit" {
     try std.testing.expectEqual(@as(u64, 1953455149178562254), dressed.cloths.digest());
 }
 
-test "cloth settles: a fast turn takes two or three times as many small steps, until the skirts are calm again" {
-    for ([_]f32{ 0.35, 0.2 }, [_]u32{ 16, 24 }) |seconds, steps| {
-        var dressed: Dressed = undefined;
-        try dressed.init(.{});
-        defer dressed.deinit();
-        _ = try dressed.stand(0.75, 0);
-        try std.testing.expectEqual(8, dressed.steps());
-        const ticks: usize = @intFromFloat(@round(seconds / tick_dt));
-        var most: u32 = 0;
-        var turning: usize = 0;
-        var more: usize = 0;
-        for (1..ticks + 60) |tick| {
-            try dressed.step(Dressed.yawAt(tick, ticks));
-            const turns_fast = for (dressed.parts[4..]) |part| {
-                if (dressed.cloths.instanceOf(part).?.sim.rush(tick_dt / 8, tick_dt).pins > solver.most_pin_rush) break true;
-            } else false;
-            if (turns_fast) try std.testing.expect(dressed.steps() > 8);
-            turning += @intFromBool(turns_fast);
-            more += @intFromBool(dressed.steps() > 8);
-            most = @max(most, dressed.steps());
-        }
-        errdefer std.debug.print("a turn in {d} s: {d} steps, for {d} ticks, {d} of them turning fast\n", .{ seconds, most, more, turning });
-        try std.testing.expectEqual(steps, most);
-        // Not at the moment the waist slows down: the skirts fly on.
-        try std.testing.expect(more > turning);
-        try std.testing.expectEqual(8, dressed.steps());
-        try std.testing.expect(dressed.longestEdge() < 1.3);
-    }
-}
-
-test "cloth settles: a slow turn takes no more steps, and no turn takes more than there are" {
-    var dressed: Dressed = undefined;
-    try dressed.init(.{});
-    defer dressed.deinit();
-    _ = try dressed.stand(0.75, 0);
-    _ = try dressed.turnOnce(0.8);
-    try std.testing.expectEqual(8, dressed.steps());
-    for (dressed.parts[4..]) |part| dressed.world.getComponentMut(part, components.Cloth).?.substeps = 20;
-    _ = try dressed.turnOnce(0.1);
-    try std.testing.expectEqual(solver.most_substeps, dressed.steps());
-}
-
-test "cloth settles: the steps of a turn are the garment's own, so one put in its state goes on bit for bit" {
-    var first: Dressed = undefined;
-    try first.init(.{});
-    defer first.deinit();
-    _ = try first.stand(0.75, 0);
-    const ticks = 15;
-    const half = ticks / 2;
-    for (1..half + 1) |tick| try first.step(Dressed.yawAt(tick, ticks));
-    // In the middle of the turn, somebody whose game has only just begun is given its state.
-    var second: Dressed = undefined;
-    try second.init(.{});
-    defer second.deinit();
-    try second.step(Dressed.yawAt(half, ticks));
-    for (first.parts[4..], second.parts[4..]) |from, to| {
-        const sim = &first.cloths.instanceOf(from).?.sim;
-        const other = &second.cloths.instanceOf(to).?.sim;
-        @memcpy(other.positions, sim.positions);
-        @memcpy(other.prev_positions, sim.prev_positions);
-        @memcpy(other.velocities, sim.velocities);
-        @memcpy(other.pin_prev, sim.pin_prev);
-        @memcpy(other.pin_curr, sim.pin_curr);
-        other.sim_time = sim.sim_time;
-        other.rushed_for = sim.rushed_for;
-        other.rushed_times = sim.rushed_times;
-    }
-    var more: usize = 0;
-    for (half + 1..half + 80) |tick| {
-        try first.step(Dressed.yawAt(tick, ticks));
-        try second.step(Dressed.yawAt(tick, ticks));
-        try std.testing.expectEqual(first.steps(), second.steps());
-        try std.testing.expectEqual(first.cloths.digest(), second.cloths.digest());
-        more += @intFromBool(first.steps() > 8);
-    }
-    try std.testing.expect(more > 2 and more < 70);
-}
-
-test "cloth settles: a fast turn has the same small steps and the same bits on every machine" {
+test "cloth settles: a fast turn has the same bits on every machine" {
     var dressed: Dressed = undefined;
     try dressed.init(.{});
     defer dressed.deinit();
     _ = try dressed.stand(0.5, 0);
-    var steps: [3]u32 = @splat(0);
-    for (1..45) |tick| {
-        try dressed.step(Dressed.yawAt(tick, 12));
-        steps[dressed.steps() / 8 - 1] += 1;
-    }
-    errdefer std.debug.print("ticks with 8, 16 and 24 steps: {any}, digest {d}\n", .{ steps, dressed.cloths.digest() });
-    // How many ticks took 8, 16 and 24 of them.
-    try std.testing.expectEqual([3]u32{ 26, 2, 16 }, steps);
-    try std.testing.expectEqual(@as(u64, 12127535804379237799), dressed.cloths.digest());
-}
-
-test "cloth settles: a garment that is reset in a rush is calm" {
-    var dressed: Dressed = undefined;
-    try dressed.init(.{});
-    defer dressed.deinit();
-    _ = try dressed.stand(0.5, 0);
-    for (1..8) |tick| try dressed.step(Dressed.yawAt(tick, 15));
-    try std.testing.expect(dressed.steps() > 8);
-    for (dressed.parts[4..]) |part| try std.testing.expect(dressed.cloths.resetEntity(&dressed.world, part));
-    try dressed.step(Dressed.yawAt(7, 15));
-    try std.testing.expectEqual(8, dressed.steps());
+    for (1..45) |tick| try dressed.step(Dressed.yawAt(tick, 12));
+    try std.testing.expectEqual(@as(u64, 2988593580304852575), dressed.cloths.digest());
 }
 
 test "cloth settles: skirts on a figure that stands come to rest" {

@@ -244,7 +244,7 @@ pub const table = [_]Change{
         .name = "cloth_settles",
         .title = "Clothes hang still and stay on",
         .since = "1.1.0",
-        .now = "a Cloth on a figure that stands comes to rest, and skirts over each other hang as before after a fast turn: while the edge a cloth hangs from turns fast, all cloths take two or three times their substeps, up to 24, until it hangs calm again",
+        .now = "a Cloth on a figure that stands comes to rest, and skirts over each other hang as before after a fast turn: a cloth feels one and a half turns a second at most, and what is faster carries it along",
         .before = "a Cloth of more than about 600 points never comes quite to rest, and after a fast turn skirts over each other can stay tangled or upside down",
     },
 };

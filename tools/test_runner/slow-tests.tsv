@@ -18,6 +18,7 @@
 100393570900	project.art_styles_tests
 93889510700	editor.gate16_tests
 88600000000	ops.hillside_tests
+88040360480	cloth.turn_tests
 87400000000	editor.chat_scroll_tests
 86700000000	gpu.temporal_upscaler_render_tests
 85000000000	ops.ground_underfoot_tests
@@ -204,6 +205,7 @@
 11300000000	ops.effect_file_ops_tests
 11187846900	ops.merge_files_tests
 11178696600	editor.prefab_editor_tests
+11155000000	cloth.layer_tests
 11090314100	net.gate21_tests
 11077332100	ops.scene_ops_tests
 10893806400	editor.firstrun_chat_tests

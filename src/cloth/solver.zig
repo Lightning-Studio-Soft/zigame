@@ -20,6 +20,7 @@ const math3 = @import("math3.zig");
 const garment = @import("garment.zig");
 const colliders_mod = @import("colliders.zig");
 const spatial_hash = @import("spatial_hash.zig");
+const Carry = @import("carry.zig").Carry;
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 
 const Allocator = std.mem.Allocator;
@@ -30,9 +31,6 @@ const AnalyticalCollider = colliders_mod.AnalyticalCollider;
 const MeshCollider = colliders_mod.MeshCollider;
 const SpatialHash3D = spatial_hash.SpatialHash3D;
 const Vertex = mesh_mod.Vertex;
-
-/// The most small steps a frame takes.
-pub const most_substeps: u32 = 24;
 
 /// Physical and solver settings for one cloth simulation.
 pub const SimSettings = struct {
@@ -66,7 +64,7 @@ pub const SimSettings = struct {
     chord_guard: bool = true,
     /// Whether the diagonal edges pull in every small step (`World.cloth_settles`). In every
     /// second one, as zigame 1.0 had it, each pull makes good two steps at once: a jerk that a
-    /// skirt on a figure that stands never came to rest from.
+    /// skirt on a figure that stands never came to rest from. And whether a fast turn carries it along (`carry.zig`).
     settles: bool = true,
 
     /// These settings with every number a frame can step with: what is not
@@ -254,6 +252,8 @@ pub const Simulation = struct {
     contact_vel: []Vec3,
     /// True when this particle hit a body collider during the current substep.
     contact_hit: []bool,
+    /// What of this frame's turn it does not feel (`SimSettings.settles`).
+    carry: Carry = .{},
     /// Live render vertices in world space (read directly by `WorldRenderer`).
     render_vertices: []Vertex,
     /// Render vertices from the start of the most recent fixed step (`alpha = 0`)
@@ -275,9 +275,6 @@ pub const Simulation = struct {
     pp_pairs: std.ArrayList(ParticlePair) = .empty,
     pt_pairs: std.ArrayList(ParticleTriPair) = .empty,
     ee_pairs: std.ArrayList(EdgeEdgePair) = .empty,
-    /// Seconds for which it needs more small steps yet, and how many times as many (`stepsTimes`).
-    rushed_for: f32 = 0,
-    rushed_times: u32 = 1,
     /// Live diagnostics from the most recent frame.
     stats: Stats = .{},
 
@@ -431,8 +428,6 @@ pub const Simulation = struct {
         }
         self.pose_initialized = true;
         self.sim_time = 0.0;
-        self.rushed_for = 0;
-        self.rushed_times = 1;
         self.rebuildRenderMesh();
         @memcpy(self.prev_render_vertices, self.render_vertices);
     }
@@ -605,53 +600,6 @@ pub const Simulation = struct {
         self.endFrame(analytical, meshes);
     }
 
-    /// **How far this cloth moves against its pins in a small step of `step_dt` seconds**, as a share
-    /// of a mesh edge: the pins' own turning, and its fastest point. A cloth that a step
-    /// carries across much of an edge winds up on itself before its constraints can answer.
-    /// Nothing for one that is pinned nowhere. Asked for once the frame's pins are set.
-    pub fn rush(self: *const Simulation, step_dt: f32, frame_dt: f32) struct { pins: f32 = 0, points: f32 = 0 } {
-        var carried = math3.zero;
-        var pinned: f32 = 0;
-        for (self.topology.inv_masses, self.pin_prev, self.pin_curr) |inv_mass, from, to| {
-            if (inv_mass != 0) continue;
-            carried = math3.add(carried, math3.sub(to, from));
-            pinned += 1;
-        }
-        if (pinned == 0) return .{};
-        carried = math3.scale(carried, 1 / (pinned * frame_dt));
-        var pins: f32 = 0;
-        var points: f32 = 0;
-        for (self.topology.inv_masses, self.pin_prev, self.pin_curr, self.velocities) |inv_mass, from, to, velocity| {
-            if (inv_mass != 0) {
-                points = @max(points, math3.lenSq(math3.sub(velocity, carried)));
-            } else {
-                pins = @max(pins, math3.lenSq(math3.sub(math3.scale(math3.sub(to, from), 1 / frame_dt), carried)));
-            }
-        }
-        const per_edge = step_dt / @max(self.topology.mean_edge_len, 1e-4);
-        return .{ .pins = @sqrt(pins) * per_edge, .points = @sqrt(points) * per_edge };
-    }
-
-    /// **How many times as many small steps this frame needs for it**: twice or three times,
-    /// after how fast its pins turn, from then until it hangs calm again, a second later at most,
-    /// so a figure that runs on after a turn does not pay for ever. It reads what the garment
-    /// itself holds and nothing else: no clock, no load, no frame rate, so every machine takes the
-    /// same number.
-    pub fn stepsTimes(self: *Simulation, step_dt: f32, frame_dt: f32) u32 {
-        const now = self.rush(step_dt, frame_dt);
-        if (now.pins > most_pin_rush) {
-            const asks: u32 = @intFromFloat(@min(@ceil(now.pins / most_pin_rush), most_times));
-            self.rushed_times = @max(self.rushed_times, asks);
-            self.rushed_for = longest_rush;
-        } else if (now.points < calm_rush) {
-            self.rushed_for = 0;
-        } else {
-            self.rushed_for = @max(0, self.rushed_for - frame_dt);
-        }
-        if (self.rushed_for == 0) self.rushed_times = 1;
-        return self.rushed_times;
-    }
-
     /// Prepare one frame: snapshot previous render mesh for smooth-motion presentation,
     /// reset counters, compute aerodynamic forces, and gather self-collision candidates.
     pub fn beginFrame(self: *Simulation, dt: f32) !void {
@@ -668,6 +616,7 @@ pub const Simulation = struct {
         self.stats.max_self_penetration = 0.0;
 
         self.sim_time += dt;
+        self.carry = if (self.settings.settles) .of(self.topology.inv_masses, self.pin_prev, self.pin_curr, dt) else .{};
         self.computeAerodynamicForces();
         @memset(self.near_body, false);
 
@@ -696,7 +645,7 @@ pub const Simulation = struct {
         for (self.positions, 0..) |pos, idx| {
             var mask: u64 = 0;
             for (analytical[0..capped], 0..) |*col, ci| {
-                if (col.kind == .plane or col.swept_aabb.containsPadded(pos, pad)) {
+                if (col.kind == .plane or col.swept_aabb.containsPadded(pos, pad + self.carry.reach(pos))) {
                     mask |= (@as(u64, 1) << @intCast(ci));
                 }
             }
@@ -882,11 +831,13 @@ pub const Simulation = struct {
     ) void {
         const damp_factor = 1.0 / (1.0 + @max(self.settings.damping, 0.0) * substep_dt);
         const gravity = self.settings.gravity;
+        self.carry.move(self.topology.inv_masses, self.positions, self.velocities, substep_dt, alpha);
+        const pose = self.carry.pose(alpha);
 
         for (0..self.positions.len) |idx| {
             self.prev_positions[idx] = self.positions[idx];
             if (self.topology.inv_masses[idx] == 0.0) {
-                self.positions[idx] = math3.lerp(self.pin_prev[idx], self.pin_curr[idx], alpha);
+                self.positions[idx] = pose.at(self.pin_prev[idx], self.pin_curr[idx]);
                 continue;
             }
             var vel = self.velocities[idx];
@@ -978,7 +929,7 @@ pub const Simulation = struct {
         // Per-particle skinned max-tether constraint (when `COLOR_0` painted tethers exist).
         for (self.topology.tether_radii, 0..) |radius, idx| {
             if (!std.math.isFinite(radius) or self.topology.inv_masses[idx] == 0.0) continue;
-            const ref_pos = math3.lerp(self.pin_prev[idx], self.pin_curr[idx], alpha);
+            const ref_pos = pose.at(self.pin_prev[idx], self.pin_curr[idx]);
             const diff = math3.sub(self.positions[idx], ref_pos);
             const dist_sq = math3.lenSq(diff);
             if (dist_sq > radius * radius) {
@@ -1948,17 +1899,6 @@ pub fn gatherLayerPair(
     }
 }
 
-/// How far a cloth's pins may turn in one small step, as a share of a mesh edge
-/// (`Simulation.rush`). A walk and a run stay under 0.03, and a turn once around in 0.8 s
-/// under 0.1 in a skirt of 500 points; from 0.13 on a skirt winds up on itself.
-pub const most_pin_rush: f32 = 0.10;
-/// How far its fastest point goes in one when it hangs calm again: no farther than in a walk.
-pub const calm_rush: f32 = 0.15;
-/// The most seconds that it needs more steps for after its pins turned fast.
-pub const longest_rush: f32 = 1;
-/// The most times as many steps that it takes then: twice from `most_pin_rush` on, three times from twice that.
-pub const most_times: f32 = 3;
-
 /// How two layers push each other apart (`pushLayers`).
 pub const LayerPush = struct {
     /// One small step, in seconds.
@@ -1978,6 +1918,12 @@ pub const max_push_speed: f32 = 60;
 /// How much of a push the point's velocity did not hear of in zigame 1.0: the rest of it was
 /// speed away from the other layer, for ever where two layers press on each other.
 const push_inelastic: f32 = 0.85;
+
+/// **How much alike two layers must face to push each other**: the cosine of 45 degrees between the
+/// normal of a point and that of the triangle. The outer one is kept on the side that the inner one
+/// faces, and where one of them is folded over that is the wrong side: pushed there, a skirt rolled
+/// itself up at the hip and never came down.
+const alike: f32 = 0.7;
 
 /// How much of a push of `gained` metres along `normal` a velocity does not hear of, for a point
 /// and a triangle whose way in this step is `nearer`: all but what stops them.
@@ -2076,6 +2022,7 @@ fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const Cros
             const signed_d = math3.dot(diff, face_norm);
             if (signed_d >= min_sep) continue;
             if (unsigned_dist > min_sep * 4.5) continue;
+            if (push.settles and math3.dot(outer.sim_normals[pair.outer_particle], face_norm) < alike) continue;
             pen = min_sep - signed_d;
             normal = if (signed_d > 1e-6 and unsigned_dist > 1e-6)
                 math3.scale(diff, 1.0 / unsigned_dist)
@@ -2149,6 +2096,7 @@ fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const Cros
             const signed_out = math3.dot(diff_out, face_norm);
             if (signed_out >= min_sep) continue;
             if (unsigned_dist > min_sep * 4.5) continue;
+            if (push.settles and math3.dot(inner.sim_normals[pair.inner_particle], face_norm) < alike) continue;
             pen = min_sep - signed_out;
             push_dir = if (signed_out > 1e-6 and unsigned_dist > 1e-6)
                 math3.scale(diff_out, 1.0 / unsigned_dist)
@@ -2289,7 +2237,7 @@ fn skinPoint(
 }
 
 fn clampedSubsteps(substeps: u32) u32 {
-    return std.math.clamp(if (substeps == 0) 8 else substeps, 1, most_substeps);
+    return std.math.clamp(if (substeps == 0) 8 else substeps, 1, 24);
 }
 
 fn canonicalFloatBits(value: f32) u32 {
