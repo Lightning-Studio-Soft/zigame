@@ -151,6 +151,9 @@ const PROBE_SHADED_SPACING: f32 = 0.9;
 // closer than this: a wider row leaves no such patch there, and got a pale one.
 const PROBE_SHADED_OUT: f32 = 0.5;
 const PROBE_GAP_SPACING: f32 = 0.6;
+// Under a window's sill the probe below has a say (`PROBE_APART`) only where they stand closer than this. In the wider rows farther out it had one
+// too, and in a closed hall the wall above the racks got more of the night outside.
+const PROBE_APART_SPACING: f32 = 1.5;
 // From which part of the light that the probe over the table has the one under it has to see on the wall over its top: under a desk by a wall
 // that is a sixth and more, in a dark room under a lit one less than a fiftieth.
 const PROBE_GAP_LIT: vec2<f32> = vec2<f32>(0.04, 0.12);
@@ -777,7 +780,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
             // the first had all the say, and under the sill lay a ragged pale patch. Where the one above has two things there and the wall alone
             // neither a texel higher nor lower, and the one below does have it a texel lower, that one sees the place as well.
             var after_all = 0.0;
-            if (PROBE_APART && !nearer && !beyond && !on_way && upper.y < 0.5 && away.y > 0.0 && abs(face.y) < 0.5 && before > 0.0 && sees < 0.98) {
+            if (PROBE_APART && spacing < PROBE_APART_SPACING && !nearer && !beyond && !on_way && upper.y < 0.5 && away.y > 0.0 && abs(face.y) < 0.5 && before > 0.0 && sees < 0.98) {
                 after_all = saturate(2.5 - 5.0 * abs(face.y)) * saturate(8.0 * away.y) * smoothstep(0.0, 0.6, probe_has_there(reach_at, second, away).x * probe_has_there(reach_at, second, away - probe_texel_up(away)).y);
                 if (after_all > 0.0) {
                     let over = select(place.y + 1.0, 0.0, place.y + 1.5 >= env.probe_size.y);

@@ -4810,8 +4810,10 @@ the camera's side of it. It takes the eight probes around the point, each by how
   texel and that wall alone neither a texel higher nor lower, and it has the wall itself a texel lower (`probe_has_there`). It takes none
   of its say from the other: with that the rooms beside this one got blotches. What is left is 1.2 times as light, without an edge. All
   of these questions go over wide ranges, and its say grows evenly with them (`after_all`): beside somebody who walks past the probes
-  measure anew, and with narrow ranges the wall got 10 of 255 darker from one picture to the next. The two shaders that ask the probes
-  are made once more for this (`PROBE_APART`, `Asks.apart`): in those of the other qualities it cost up to 0.1 ms and was never used.
+  measure anew, and with narrow ranges the wall got 10 of 255 darker from one picture to the next. Only the nearest level asks this
+  (`PROBE_APART_SPACING`): in the wider rows farther out the wall above the racks of a closed hall got more of the night outside. The
+  two shaders that ask the probes are made once more for this (`PROBE_APART`, `Asks.apart`): in those of the other qualities it cost up
+  to 0.1 ms and was never used.
 - **Farther off a probe has to be sure.** Where they stand more than a metre apart a texel of their
   distances is as wide as that. One outdoors that looks past the edge of a shed with half of a texel
   takes the back wall in there for one it sees: white clouds along the roof and in the corners, from ten
