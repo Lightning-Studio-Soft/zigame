@@ -1,7 +1,7 @@
 const std = @import("std");
 const fur = @import("fur.zig");
 
-test "Fur defaults to visible unmapped hair and can be shaved or disabled" {
+test "Fur defaults to visible unmapped hair and can be cut to nothing or disabled" {
     var coat: fur.Fur = .{};
     try std.testing.expect(coat.active() and coat.layers == 32);
     try std.testing.expect(coat.shapeMap().len == 0 and coat.colorMap().len == 0 and coat.stateMap().len == 0 and coat.regionMap().len == 0);

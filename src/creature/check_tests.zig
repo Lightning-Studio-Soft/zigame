@@ -126,7 +126,7 @@ test "creature declarations refuse bad radii, unknown keys and unsafe paths" {
         const expected: f64 = if (value == .integer) @floatFromInt(value.integer) else value.float;
         try testing.expectEqual(expected, @field(places.Limits{}, field));
     }
-    try testing.expect(@import("../assets/usage.zig").describes("assets/pet.glb.creature.json", "assets/pet.glb"));
+    try testing.expect(@import("../assets/usage.zig").describes("assets/fox.glb.creature.json", "assets/fox.glb"));
 }
 
 test "creature a single-pixel map on skin without UV cuts has no seam percentile" {

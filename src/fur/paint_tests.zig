@@ -33,7 +33,7 @@ const Ball = struct {
         try world.setComponent(id, c.Transform, .{});
         try world.setComponent(id, c.Fur, .{ .length = 0.08, .gravity = 0, .clump = 0, .curl = 0 });
         var mark: c.Persist = .{};
-        @memcpy(mark.key[0..3], "pet");
+        @memcpy(mark.key[0..3], "fox");
         mark.key_len = 3;
         try world.setComponent(id, c.Persist, mark);
         return .{ .world = world, .library = Library.init(alloc), .id = id };
@@ -43,15 +43,15 @@ const Ball = struct {
         self.library.deinit();
         self.world.deinit();
     }
-    fn pet(self: *Ball) !*surface.Pet {
+    fn animal(self: *Ball) !*surface.Animal {
         return self.cache.get(alloc, &self.world, &self.library, self.id, 0);
     }
     fn point(self: *Ball) !Hit {
-        const live = try self.pet();
+        const live = try self.animal();
         return live.raycast(surface.Ray.init(vec(0, 0, 2), vec(0, 0, -4)), 3) orelse error.NoHit;
     }
     fn apply(self: *Ball, hit: Hit, options: stroke.Options) !stroke.Result {
-        return stroke.apply(&self.world, self.id, try self.pet(), hit, options);
+        return stroke.apply(&self.world, self.id, try self.animal(), hit, options);
     }
     fn digest(self: *Ball) u64 {
         return self.world.fur_edits.by_entity.getPtr(self.id).?.digest();
@@ -63,12 +63,31 @@ test "Fur ray touches tips, misses beyond range, follows translation rotation an
     const hit = try ball.point();
     try std.testing.expectApproxEqAbs(@as(f32, 1.42), hit.distance, 0.001);
     try expect(hit.normal[2] > 0.99 and hit.point[2] > hit.root[2] + 0.075);
-    try expect((try ball.pet()).raycast(hit.ray, 1) == null);
+    try expect((try ball.animal()).raycast(hit.ray, 1) == null);
     try equal(0, ball.world.fur_edits.by_entity.count());
     try ball.world.setComponent(ball.id, c.Transform, .{ .position = vec(3, -2, 1), .rotation = m.quatFromAxisAngle(m.vec3_up, std.math.pi * 0.5), .scale = vec(2, 1, 0.5) });
-    const moved = (try ball.pet()).raycast(surface.Ray.init(vec(3, -2, 3), m.vec3_forward), 4) orelse return error.NoHit;
+    const moved = (try ball.animal()).raycast(surface.Ray.init(vec(3, -2, 3), m.vec3_forward), 4) orelse return error.NoHit;
     try std.testing.expectApproxEqAbs(@as(f32, 0.92), moved.distance, 0.002);
     try expect((try ball.apply(moved, .{ .tool = .wet })).changed > 0);
+}
+
+test "Fur falls flat where it is wet or muddy, and stands up again once it is clean and dry" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const dry = try ball.point();
+    const fluff = dry.point[2] - dry.root[2];
+    for ([_]stroke.Tool{ .wet, .dirt }, [_]f32{ 0.5, 0.8 }) |tool, most| {
+        for (0..3) |_| _ = try ball.apply(dry, .{ .tool = tool, .radius = 0.4 });
+        const flat = try ball.point();
+        try expect(flat.point[2] - flat.root[2] < most * fluff and flat.point[2] > flat.root[2] + 0.01);
+        for (0..3) |_| _ = try ball.apply(flat, .{ .tool = tool, .radius = 0.5, .strength = -1 });
+        try std.testing.expectApproxEqAbs(dry.distance, (try ball.point()).distance, 0.0001);
+    }
+    // Hair is down well before it is soaked through, so that one pass of water shows.
+    _ = try ball.apply(dry, .{ .tool = .wet, .radius = 0.4, .strength = 0.62 });
+    const damp = try ball.point();
+    _ = try ball.apply(damp, .{ .tool = .wet, .radius = 0.5 });
+    try std.testing.expectApproxEqAbs(damp.distance, (try ball.point()).distance, 0.0005);
 }
 
 test "Fur plane and capsule meet the bend, respect the guard and miss beyond the edge" {
@@ -105,7 +124,7 @@ test "Fur repeat clip keeps exact bytes, returns colour and samples, grows only 
 test "Fur brush crosses the UV seam. Dye, wetness and dirt leave the opposite side alone" {
     var ball = try Ball.init();
     defer ball.deinit();
-    const live = try ball.pet();
+    const live = try ball.animal();
     const part = live.parts[0];
     var seam = m.vec3_zero;
     for (part.mesh.vertices, part.roots) |vert, root| if (vert.u < 0.001 and @abs(vert.v - 0.5) < 0.001) {
@@ -170,7 +189,7 @@ test "Fur Persist, world rewind and in-memory copies retain exact tiles. Bad dat
 test "Fur overlapping guarded passes leave one length across a curved surface" {
     var ball = try Ball.init();
     defer ball.deinit();
-    const live = try ball.pet();
+    const live = try ball.animal();
     const first = try ball.point();
     const second = live.raycast(surface.Ray.init(vec(0.08, 0, 2), vec(0, 0, -1)), 3) orelse return error.NoHit;
     const opt = stroke.Options{ .tool = .cut, .radius = 0.12, .guard = 0.014 };
@@ -199,7 +218,7 @@ test "Fur cut leaves no long hair in the blend along the edge of a map piece, an
         .scale = vec(0.02, 0.02, 0.02),
     });
     const float = @import("maps.zig").float;
-    const live = try ball.pet();
+    const live = try ball.animal();
     const part = &live.parts[0];
     const size = float(live.maps.width);
     // A piece in the middle of the map. Its edges run 0.4 of a texel past a
@@ -232,7 +251,7 @@ test "Fur cut leaves no long hair in the blend along the edge of a map piece, an
 test "Fur root regions gate every stroke, including a crossing blade and both edges of a seam" {
     var ball = try Ball.init();
     defer ball.deinit();
-    const live = try ball.pet();
+    const live = try ball.animal();
     try equal(0, (try ball.point()).region);
     try expect(live.maps.regions == null);
     const part = live.parts[0];
@@ -312,16 +331,18 @@ test "Fur Lua reads unblended labels, validates region lists and keeps snapshots
         \\  assert(f.snapshot(self) == "")
         \\  assert(f.wet(self,h,{radius=0.12,region=7}) > 0)
         \\  assert(f.wet(self,h,{radius=0.12,region={7,231}}) > 0)
+        \\  assert(hit().wet > 0.9 and hit().dirt == 0 and h.wet == 0)
         \\  local bytes = f.snapshot(self)
         \\  self:set("Fur",{region_map=""})
         \\  assert(hit().region == 0 and f.snapshot(self) == bytes)
         \\  assert(f.dirt(self,h,{region=0,radius=0.12}) > 0)
         \\  assert(f.restore(self,bytes))
         \\  self:set("Fur",{region_map="assets/parts.png"})
-        \\  assert(hit().region == h.region and f.snapshot(self) == bytes)
+        \\  h = hit() -- wet hair lies flat, so the ray may meet the other half
+        \\  assert(h.region == (h.uv.y < 0.5 and 7 or 231) and f.snapshot(self) == bytes)
         \\end
     );
-    const id = try harness.spawnScript("Pet", "scripts/stroke.lua");
+    const id = try harness.spawnScript("Animal", "scripts/stroke.lua");
     var mesh: c.MeshRenderer = .{};
     mesh.setMesh("sphere");
     try harness.world.setComponent(id, c.MeshRenderer, mesh);
@@ -337,8 +358,8 @@ test "Fur cached UV spans and the bounded fallback write identical tiles" {
     defer cached.deinit();
     var direct = try Ball.init();
     defer direct.deinit();
-    const ready = try cached.pet();
-    const plain = try direct.pet();
+    const ready = try cached.animal();
+    const plain = try direct.animal();
     plain.remaining_rows = 0;
     const initial = ready.remaining_rows;
     for ([_]f32{ -0.1, 0.0, 0.13 }) |offset| {
@@ -369,7 +390,7 @@ test "Fur guard on a steep surface does not mistake the same face for a blocker"
         .rotation = m.quatFromAxisAngle(vec(1, 0, 0), tilt),
         .scale = vec(0.1, 0.1, 0.1),
     });
-    const live = try ball.pet();
+    const live = try ball.animal();
     const hit = Hit{
         .ray = surface.Ray.init(vec(0, 0, 1), vec(0, 0, -1)),
         .normal = vec(0, @cos(tilt), @sin(tilt)),
@@ -406,7 +427,7 @@ test "Fur guard resolves a bare occluder's edge between nearby roots in the same
         .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
         .scale = vec(0.1, 0.1, 0.1),
     });
-    const live = try ball.pet();
+    const live = try ball.animal();
     const hit = try ball.point();
     // The near plane covers x >= 2 mm. The first two texel centres
     // are at 0.98 and 2.93 mm. The depth cell samples at 3.53 mm.
@@ -439,7 +460,7 @@ test "Fur short hair stands up and long hair does not, a blade still leaves it a
         .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
         .scale = vec(0.02, 0.02, 0.02),
     });
-    const live = try ball.pet();
+    const live = try ball.animal();
     const hit = try ball.point();
     const middle = (live.maps.width + 1) * (live.maps.width / 2);
     const shape = live.maps.pixels[0];
@@ -477,7 +498,7 @@ test "Fur scissors: what crosses the blade ends at it, and nothing beside, behin
         .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
         .scale = vec(0.02, 0.02, 0.02),
     });
-    const live = try ball.pet();
+    const live = try ball.animal();
     const hit = try ball.point();
     const float = @import("maps.zig").float;
     for (0..6) |_| _ = try ball.apply(hit, .{ .tool = .brush, .radius = 0.6, .direction = vec(1, 0, 0) });
@@ -533,7 +554,7 @@ test "Fur soft trim tapers to the rim and repeated strokes stop at the guard" {
         .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
         .scale = vec(0.1, 0.1, 0.1),
     });
-    const live = try ball.pet();
+    const live = try ball.animal();
     const hit = try ball.point();
     const middle = (live.maps.width + 1) * (live.maps.width / 2);
     const shape = live.maps.pixels[0];
@@ -558,7 +579,7 @@ test "Fur soft trim tapers to the rim and repeated strokes stop at the guard" {
     for (shape) |pixel| try expect(pixel[3] >= 45);
 }
 
-test "Fur clippers with a fade leave a slope, and a second pass takes nothing more" {
+test "Fur cut with a fade leave a slope, and a second pass takes nothing more" {
     var ball = try Ball.init();
     defer ball.deinit();
     var mesh: c.MeshRenderer = .{};
@@ -568,7 +589,7 @@ test "Fur clippers with a fade leave a slope, and a second pass takes nothing mo
         .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
         .scale = vec(0.1, 0.1, 0.1),
     });
-    const live = try ball.pet();
+    const live = try ball.animal();
     const hit = try ball.point();
     const middle = (live.maps.width + 1) * (live.maps.width / 2);
     const shape = live.maps.pixels[0];

@@ -262,7 +262,7 @@ A flat wall or street gets real depth from a height map or a normal map: bricks 
 
 Is my creature ready? Find holes, loose skin, sharp creases, bald spots and steps in the coat. See the faults in red from four sides and get questions for a fresh reviewer. *New in 1.1.* [Read more](ASSETS.md#check-a-creature)
 
-- **Where:** Ask for `/check_creature` assets/pet.glb or use check_creature with an entity to read its Fur maps. A .creature.json beside the model includes it in check.
+- **Where:** Ask for `/check_creature` assets/fox.glb or use check_creature with an entity to read its Fur maps. A .creature.json beside the model includes it in check.
 - **Say:** “Check my creature before I show it.”
 
 ### Fur on an animal

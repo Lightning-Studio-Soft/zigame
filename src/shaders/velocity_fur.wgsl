@@ -2,7 +2,7 @@
 // Only fragments matching the visible depth write a motion vector.
 @group(3) @binding(0) var<storage, read> previous_fur_joints: array<mat4x4<f32>>;
 fn fur_clip(world: vec3<f32>) -> vec4<f32> { return motion.raster * vec4<f32>(world,1.0); }
-fn fur_level(v: FurIn, cut: f32) -> f32 { return fur_height(v, cut); }
+fn fur_level(v: FurIn, low: f32, reach: f32) -> f32 { return fur_height(v, low, reach); }
 
 struct FurMotion {
     @location(0) position: vec3<f32>,

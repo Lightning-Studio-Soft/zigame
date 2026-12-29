@@ -15,7 +15,7 @@ const testing = std.testing;
 const Mined = struct { ask: []const u8, hits: []const []const u8 };
 
 pub const mined = [_]Mined{
-    .{ .ask = "hair grooming tool", .hits = &.{ "Fur on an animal", "zigame.fur.dye", "Fur" } },
+    .{ .ask = "cut hair on an animal", .hits = &.{ "Fur on an animal", "zigame.fur.dye", "Fur" } },
     .{ .ask = "zigame.fur.cut", .hits = &.{"zigame.fur.cut"} },
     .{ .ask = "make a door open when the player is near", .hits = &.{"Door"} },
     .{ .ask = "play a sound from a script", .hits = &.{"zigame.audio.play"} },

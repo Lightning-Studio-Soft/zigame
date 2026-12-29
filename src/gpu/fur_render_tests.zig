@@ -16,7 +16,7 @@ fn frame(device: *headless.HeadlessDevice, painter: *renderer.WorldRenderer, wor
     return headless.renderToPixels(allocator, painter, device.instance, world, camera.camera(), side, side, 0, null);
 }
 
-test "Fur leaves the frame byte identical after a shave, disable or removal" {
+test "Fur leaves the frame byte identical after a cut to nothing, disable or removal" {
     const device = try headless.sharedDevice();
     var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer painter.deinit();
@@ -133,13 +133,13 @@ test "Fur follows a waving skinned arm with both maps and an all-zero length map
     world.getComponentMut(body, components.Animator).?.time = 0.5;
     try writeMap(tmp.dir, shape, .{ 128, 128, 128, 0 });
     painter.invalidateAsset(shape);
-    const shaved = try frame(device, &painter, &world);
-    defer allocator.free(shaved);
-    try std.testing.expect(!std.mem.eql(u8, wave, shaved));
+    const cropped = try frame(device, &painter, &world);
+    defer allocator.free(cropped);
+    try std.testing.expect(!std.mem.eql(u8, wave, cropped));
     world.removeComponent(body, components.Fur);
     const bare = try frame(device, &painter, &world);
     defer allocator.free(bare);
-    try std.testing.expectEqualSlices(u8, bare, shaved);
+    try std.testing.expectEqualSlices(u8, bare, cropped);
     @memcpy(coat.part[0..4], "Oops");
     try world.setComponent(body, components.Fur, coat);
     const unknown = try frame(device, &painter, &world);
@@ -156,7 +156,7 @@ test "Fur follows a waving skinned arm with both maps and an all-zero length map
 
 test "Fur stands in the shadow of what hangs over it, under a hard sun and a soft one" {
     // A lit surface asks for the sun before its lights do. One that forgets
-    // is lit all over, and the coat of a pet has no dark side.
+    // is lit all over, and the coat of an animal has no dark side.
     const device = try headless.sharedDevice();
     for ([_]f32{ 0, 2 }) |softness| for ([_]bool{ true, false }) |meets| {
         var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
@@ -237,15 +237,15 @@ test "Fur stroke reaches an existing renderer, another renderer and undo" {
     try world.setComponent(id, components.Fur, .{});
     const original = try frame(device, &painter, &world);
     defer allocator.free(original);
-    const pet = try cache.get(allocator, &world, &library, id, 0);
-    const hit = pet.raycast(surface.Ray.init(math.vec3(0, 1, 2.4), math.vec3_forward), 4) orelse return error.NoContact;
-    const result = try stroke.apply(&world, id, pet, hit, .{ .tool = .dye, .color = math.vec3(1, 0, 0), .radius = 0.2 });
+    const animal = try cache.get(allocator, &world, &library, id, 0);
+    const hit = animal.raycast(surface.Ray.init(math.vec3(0, 1, 2.4), math.vec3_forward), 4) orelse return error.NoContact;
+    const result = try stroke.apply(&world, id, animal, hit, .{ .tool = .dye, .color = math.vec3(1, 0, 0), .radius = 0.2 });
     try std.testing.expect(result.changed > 0);
     const dyed = try frame(device, &painter, &world);
     defer allocator.free(dyed);
     try std.testing.expect(!std.mem.eql(u8, original, dyed));
     const texture = painter.fur_cache.coats.get(id).?.maps.?.color.texture;
-    _ = try stroke.apply(&world, id, pet, hit, .{ .tool = .dye, .color = math.vec3(0, 1, 0), .radius = 0.09 });
+    _ = try stroke.apply(&world, id, animal, hit, .{ .tool = .dye, .color = math.vec3(0, 1, 0), .radius = 0.09 });
     const green = try frame(device, &painter, &world);
     defer allocator.free(green);
     try std.testing.expect(!std.mem.eql(u8, green, dyed));
@@ -347,6 +347,180 @@ test "Fur clipped to a few millimetres lies in strokes along its comb" {
     }
 }
 
+test "Fur light is a number where a hair points halfway between lamp and eye, and where the lamp is behind the hair" {
+    // Rounding makes a unit vector a little longer than one. The power of what that leaves under zero
+    // is no number, and one such pixel is a black block once bloom has spread it.
+    const compute = @import("compute.zig");
+    const device = try headless.sharedDevice();
+    const source = @embedFile("../shaders/fur_strand.wgsl") ++
+        \\
+        \\@group(0) @binding(0) var<storage, read_write> lights: array<vec4<f32>>;
+        \\@compute @workgroup_size(1)
+        \\fn read(@builtin(global_invocation_id) id: vec3<u32>) {
+        \\    let far = f32(id.x);
+        \\    let along = vec3<f32>(0.0, 0.0, 1.0 + 1e-6 * far);
+        \\    let v = vec3<f32>(0.0, 0.0, 1.0);
+        \\    let l = select(v, -v, id.y == 1u);
+        \\    var hair: Strand;
+        \\    hair.deep = 1.0;
+        \\    lights[id.y * 16u + id.x] = vec4<f32>(strand_light(hair, vec3<f32>(0.5), vec3<f32>(0.0, 1.0, 0.0), along, v, l, 1.0, 1.0), 1.0);
+        \\}
+    ;
+    var pipeline = compute.ComputePipeline.init(device.device, "fur_light", source, "read", &.{compute.storageBufferEntry(0, false)});
+    defer pipeline.deinit();
+    const Lights = [32][4]f32;
+    const lights = compute.createStorageBuffer(device.device, "fur_lights", @sizeOf(Lights));
+    defer @import("wgpu").wgpuBufferRelease(lights);
+    const back = compute.createReadbackBuffer(device.device, "fur_lights_back", @sizeOf(Lights));
+    defer @import("wgpu").wgpuBufferRelease(back);
+    const group = pipeline.createBindGroup(&.{compute.bufferBindGroupEntry(0, lights, @sizeOf(Lights))});
+    defer @import("wgpu").wgpuBindGroupRelease(group);
+    compute.ComputePass.dispatchAndCopy(device.device, device.queue, &pipeline, group, 16, 2, 1, lights, back, @sizeOf(Lights));
+    const mapped = compute.mapBufferSync(device.instance, back, @sizeOf(Lights)) orelse return error.MapFailed;
+    defer @import("wgpu").wgpuBufferUnmap(back);
+    var seen: Lights = undefined;
+    @memcpy(std.mem.asBytes(&seen), mapped[0..@sizeOf(Lights)]);
+    for (seen) |light| {
+        try std.testing.expectEqual(1, light[3]);
+        for (light[0..3]) |channel| try std.testing.expect(std.math.isFinite(channel) and channel >= 0);
+    }
+}
+
+test "Fur cut short in a long coat hides the skin and shows no bands, dry and soaked" {
+    // Beside a cut one triangle carries both the short and the long hair. Layers spread up to the long tips left a bare line in the
+    // short hair. Soaked, hair shorter than a lock is broad ran together sideways, in bands like the grain of wood, and long locks
+    // parted down to the skin.
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    const sun = try film.world.createEntity();
+    try film.world.setComponent(sun, components.Transform, .{ .rotation = @import("../environment/presets.zig").rotationToward(math.normalize3(math.vec3(0.3, -0.5, -0.8))) });
+    try film.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2.6 });
+    film.world.getComponentMut(film.ball, components.MeshRenderer).?.setMaterial("#ff00ff");
+    try film.world.setComponent(film.ball, components.MaterialComponent, .{ .unlit = true });
+    try film.world.setComponent(film.ball, components.Fur, .{ .length = 0.09, .quality = .high, .clump = 0.7, .gravity = 0.5, .root_tint = math.vec3(0.18, 0.13, 0.09), .tip_tint = math.vec3(0.75, 0.62, 0.48) });
+    var library = @import("../animation/library.zig").Library.init(allocator);
+    defer library.deinit();
+    var cache: @import("../fur/surface.zig").Cache = .{};
+    defer cache.deinit(allocator);
+    const surface = @import("../fur/surface.zig");
+    const stroke = @import("../fur/stroke.zig");
+    const lengths = [_]f32{ 0.006, 0.014, 0.030 };
+    for (lengths, 0..) |length, i| for (0..12) |_| {
+        const animal = try cache.get(allocator, &film.world, &library, film.ball, 0);
+        const x = (@as(f32, @floatFromInt(i)) - 1) * 0.22;
+        const hit = animal.raycast(surface.Ray.init(math.vec3(x, 0, 2), math.vec3(0, 0, -1)), 4) orelse return error.NoContact;
+        _ = try stroke.apply(&film.world, film.ball, animal, hit, .{ .tool = .cut, .radius = 0.085, .guard = length });
+    };
+    var skin: [2]usize = .{ 0, 0 };
+    var grain: [2]f32 = .{ 0, 0 };
+    for (0..2) |wet| {
+        if (wet == 1) for (0..6) |_| for (0..9) |across| for (0..7) |down| {
+            const animal = try cache.get(allocator, &film.world, &library, film.ball, 0);
+            const at = math.vec3((@as(f32, @floatFromInt(across)) - 4) * 0.09, (@as(f32, @floatFromInt(down)) - 3) * 0.09, 2);
+            const hit = animal.raycast(surface.Ray.init(at, math.vec3(0, 0, -1)), 4) orelse continue;
+            _ = try stroke.apply(&film.world, film.ball, animal, hit, .{ .tool = .wet, .radius = 0.12 });
+        };
+        film.reach = 0.32;
+        for (0..39) |_| allocator.free(try film.draw(0));
+        const wide = try film.draw(0);
+        defer allocator.free(wide);
+        for (0..side * side) |i| {
+            const pixel = wide[4 * i ..][0..3];
+            if (@as(i32, @min(pixel[0], pixel[2])) > @as(i32, pixel[1]) + 40) skin[wet] += 1;
+        }
+        film.reach = 0.07;
+        for (0..39) |_| allocator.free(try film.draw(0));
+        const near = try film.draw(0);
+        defer allocator.free(near);
+        var aside: f32 = 0;
+        var along: f32 = 0;
+        for (side / 8..side * 7 / 8) |y| for (side / 8..side * 7 / 8) |x| {
+            const here: f32 = @floatFromInt(near[4 * (y * side + x)]);
+            aside += @abs(here - @as(f32, @floatFromInt(near[4 * (y * side + x + 6)])));
+            along += @abs(here - @as(f32, @floatFromInt(near[4 * ((y + 6) * side + x)])));
+        };
+        grain[wet] = aside / along;
+    }
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur cut short: {d} pixels of skin dry and {d} soaked; {d:.2} and {d:.2} times as uneven aside as along\n", .{ skin[0], skin[1], grain[0], grain[1] });
+    for (skin, grain) |bare, uneven| {
+        try std.testing.expect(bare < 5);
+        try std.testing.expect(uneven < 1.2);
+    }
+}
+
+test "Fur loses its fluff on the side that is wet" {
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    var library = @import("../animation/library.zig").Library.init(allocator);
+    defer library.deinit();
+    const surface = @import("../fur/surface.zig");
+    const stroke = @import("../fur/stroke.zig");
+    var cache: surface.Cache = .{};
+    defer cache.deinit(allocator);
+    for (0..3) |_| {
+        const animal = try cache.get(allocator, &film.world, &library, film.ball, 0);
+        const hit = animal.raycast(surface.Ray.init(math.vec3(2, 0, 0), math.vec3(-1, 0, 0)), 4) orelse return error.NoContact;
+        _ = try stroke.apply(&film.world, film.ball, animal, hit, .{ .tool = .wet, .radius = 0.4 });
+    }
+    for (0..19) |_| allocator.free(try film.draw(0));
+    const pixels = try film.draw(0);
+    defer allocator.free(pixels);
+    var dark: [2]f32 = .{ 0, 0 };
+    for (side / 2 - 10..side / 2 + 10) |y| for (0..side) |x| {
+        if (pixels[4 * (y * side + x)] < 120) dark[x / (side / 2)] += 1.0 / 20.0;
+    };
+    // The bare ball reaches 80 pixels from its middle. Dry the coat adds 9, wet 1.
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur reaches {d:.1} pixels dry, {d:.1} wet\n", .{ dark[0], dark[1] });
+    try std.testing.expect(dark[0] > 85 and dark[1] >= 80);
+    try std.testing.expect(dark[1] - 80 < 0.4 * (dark[0] - 80));
+}
+
+test "Fur that is soaked goes dark, keeps its colour and shines along its locks" {
+    // Water that only darkened the coat looked like dry feathers, and dark fur went black. What lies three pixels aside is another lock or the gap beside it.
+    var film = try CoatFilm.init();
+    defer film.deinit();
+    const sun = try film.world.createEntity();
+    try film.world.setComponent(sun, components.Transform, .{ .rotation = @import("../environment/presets.zig").rotationToward(math.normalize3(math.vec3(0.3, -0.5, -0.8))) });
+    try film.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 4 });
+    film.world.getComponentMut(film.ball, components.Transform).?.scale = math.vec3(0.3, 0.3, 0.3);
+    const blue = math.vec3(0.10, 0.12, 0.20);
+    try film.world.setComponent(film.ball, components.Fur, .{ .length = 0.05, .layers = 48, .quality = .full, .clump = 0.7, .gravity = 0.5, .root_tint = blue, .tip_tint = blue });
+    film.reach = 0.12;
+    var library = @import("../animation/library.zig").Library.init(allocator);
+    defer library.deinit();
+    var cache: @import("../fur/surface.zig").Cache = .{};
+    defer cache.deinit(allocator);
+    var light: [2]f32 = .{ 0, 0 };
+    var aside: [2]f32 = .{ 0, 0 };
+    var along: [2]f32 = .{ 0, 0 };
+    var colour: [2]f32 = .{ 0, 0 };
+    for (0..2) |wet| {
+        if (wet == 1) for (0..12) |_| {
+            const animal = try cache.get(allocator, &film.world, &library, film.ball, 0);
+            const hit = animal.raycast(@import("../fur/surface.zig").Ray.init(math.vec3(0, 0, 2), math.vec3(0, 0, -1)), 4) orelse return error.NoContact;
+            _ = try @import("../fur/stroke.zig").apply(&film.world, film.ball, animal, hit, .{ .tool = .wet, .radius = 0.3 });
+        };
+        for (0..39) |_| allocator.free(try film.draw(0));
+        const pixels = try film.draw(0);
+        defer allocator.free(pixels);
+        for (side / 3..side * 2 / 3) |y| for (side / 3..side * 2 / 3) |x| {
+            const here: f32 = @floatFromInt(pixels[4 * (y * side + x)]);
+            light[wet] += here;
+            aside[wet] += @abs(here - @as(f32, @floatFromInt(pixels[4 * (y * side + x + 3)])));
+            along[wet] += @abs(here - @as(f32, @floatFromInt(pixels[4 * ((y + 3) * side + x)])));
+            colour[wet] += @floatFromInt(pixels[4 * (y * side + x) + 2]);
+        };
+        colour[wet] /= light[wet];
+        aside[wet] /= light[wet];
+        along[wet] /= light[wet];
+        light[wet] /= (side / 3) * (side / 3);
+    }
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur is {d:.1} bright dry and {d:.1} wet, its blue {d:.2} and {d:.2} of its red; aside {d:.3} and {d:.3}, along {d:.3} wet\n", .{ light[0], light[1], colour[0], colour[1], aside[0], aside[1], along[1] });
+    try std.testing.expect(light[1] < 0.7 * light[0] and light[1] > 0.2 * light[0]);
+    try std.testing.expect(colour[1] > colour[0]);
+    try std.testing.expect(aside[1] > 2 * aside[0] and aside[1] > 1.3 * along[1]);
+}
+
 test "Fur temporal edge follows a moving ball across a light wall for 30 frames" {
     // What is still on the wrong side of the outline is less than one pixel
     // in ten frames, also in the fewer layers a game draws.
@@ -404,7 +578,7 @@ fn movingEdge(taa: bool, quality: Quality) !usize {
     return inside + outside;
 }
 
-test "Fur temporal comes to rest on a pet that holds still or only breathes" {
+test "Fur temporal comes to rest on an animal that holds still or only breathes" {
     // Every frame draws the hairs by chance. What is left of the chance is
     // how far a pixel jumps between two frames that show the same place.
     for ([_]struct { what: []const u8, step: f32, most: f32, far: f32 }{
@@ -512,7 +686,7 @@ fn meanOfBall(pixels: []const u8, offset: i32) f32 {
     return @as(f32, @floatFromInt(total)) / (80 * 80);
 }
 
-// A pet that turns shows another side: here its coat goes from pale to dark at
+// An animal that turns shows another side: here its coat goes from pale to dark at
 // once. What the smoothing holds of the old side is a stain on the new one.
 fn movingColour(taa: bool) !void {
     var film = try CoatFilm.init();

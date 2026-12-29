@@ -17,15 +17,15 @@ pub fn install(lua: *Lua) void {
     inline for (comptime std.meta.tags(stroke.Tool)) |tool| bindings.setFn(lua, @tagName(tool), Apply(tool).call);
 }
 
-fn get(lua: *Lua, owner: *ScriptRuntime, entity: u32) *surface.Pet {
+fn get(lua: *Lua, owner: *ScriptRuntime, entity: u32) *surface.Animal {
     const library = owner.animation_library orelse raise(lua, "zigame.fur needs a game session", .{});
     const seconds: f32 = if (owner.time_hook) |hook| @floatCast(hook.elapsed(hook.ctx)) else 0;
     return owner.fur_cache.get(owner.allocator, owner.world, library, entity, seconds) catch |err| raise(lua, "zigame.fur: entity {d}: {s}", .{ entity, @errorName(err) });
 }
 fn prepare(lua: *Lua) i32 {
-    const pet = get(lua, ScriptRuntime.fromState(lua), bindings.entityArg(lua, 1));
-    lua.pushInteger(pet.maps.width);
-    lua.pushInteger(pet.maps.height);
+    const animal = get(lua, ScriptRuntime.fromState(lua), bindings.entityArg(lua, 1));
+    lua.pushInteger(animal.maps.width);
+    lua.pushInteger(animal.maps.height);
     return 2;
 }
 fn field(lua: *Lua, key: [:0]const u8, value: math.Vec) void {
@@ -42,8 +42,8 @@ fn raycast(lua: *Lua) i32 {
     const direction = bindings.finiteVec3Arg(lua, 3, what);
     const limit = bindings.finiteNumberAt(lua, 4, 1000, what);
     if (surface.norm(direction) < 1e-6) raise(lua, "zigame.fur.raycast needs a direction", .{});
-    const pet = get(lua, ScriptRuntime.fromState(lua), entity);
-    const hit = pet.raycast(surface.Ray.init(origin, direction), limit) orelse {
+    const animal = get(lua, ScriptRuntime.fromState(lua), entity);
+    const hit = animal.raycast(surface.Ray.init(origin, direction), limit) orelse {
         lua.pushNil();
         return 1;
     };
@@ -55,7 +55,10 @@ fn raycast(lua: *Lua) i32 {
     field(lua, "origin", origin);
     field(lua, "uv", hit.uv);
     number(lua, "distance", hit.distance);
-    number(lua, "length", pet.maps.sample(hit.uv)[3] * pet.coat.length);
+    number(lua, "length", animal.maps.sample(hit.uv)[3] * animal.coat.length);
+    const state = animal.maps.state(hit.uv);
+    number(lua, "wet", state[0]);
+    number(lua, "dirt", state[1]);
     lua.pushInteger(hit.region);
     lua.setField(-2, "region");
     return 1;
@@ -147,8 +150,8 @@ fn Apply(comptime tool: stroke.Tool) type {
                 raise(lua, "zigame.fur: check radius, guard, fade and normal", .{});
             var path: [256]u8 = undefined;
             const stencil = if (tool == .dye and lua.typeOf(3) == .table) bindings.tableString(lua, 3, "stencil", &path) else null;
-            const pet = get(lua, owner, entity);
-            const result = run(owner, entity, pet, hit, &options, stencil) catch |err| raise(lua, "zigame.fur.{s}: {s}", .{ @tagName(tool), @errorName(err) });
+            const animal = get(lua, owner, entity);
+            const result = run(owner, entity, animal, hit, &options, stencil) catch |err| raise(lua, "zigame.fur.{s}: {s}", .{ @tagName(tool), @errorName(err) });
             if (tool != .cut) {
                 lua.pushInteger(result.changed);
                 return 1;
@@ -165,10 +168,10 @@ fn Apply(comptime tool: stroke.Tool) type {
             lua.setField(-2, "points");
             return 1;
         }
-        fn run(owner: *ScriptRuntime, entity: u32, pet: *surface.Pet, hit_context: surface.Hit, options: *stroke.Options, stencil: ?[]const u8) !stroke.Result {
+        fn run(owner: *ScriptRuntime, entity: u32, animal: *surface.Animal, hit_context: surface.Hit, options: *stroke.Options, stencil: ?[]const u8) !stroke.Result {
             if (stencil) |path| options.stencil = try @import("../fur/maps.zig").read(owner.allocator, owner.animation_library.?.root, path, true);
             defer if (options.stencil) |*image| image.deinit(owner.allocator);
-            return stroke.apply(owner.world, entity, pet, hit_context, options.*);
+            return stroke.apply(owner.world, entity, animal, hit_context, options.*);
         }
     };
 }

@@ -55,7 +55,22 @@ const Rooms = struct {
     }
 };
 
-test "light_fur: a coat in a closed room has the light of that room and not the sky's" {
+/// Water all over the side of a coat that `eye` sees.
+fn soak(world: *@import("../ecs/world.zig").World, entity: Entity, eye: math.Vec) !void {
+    const surface = @import("../fur/surface.zig");
+    var library = @import("../animation/library.zig").Library.init(allocator);
+    defer library.deinit();
+    var cache: surface.Cache = .{};
+    defer cache.deinit(allocator);
+    const middle = world.getComponent(entity, Transform).?.position;
+    for (0..6) |_| {
+        const coat = try cache.get(allocator, world, &library, entity, 0);
+        const hit = coat.raycast(surface.Ray.init(eye, middle - eye), 20) orelse return error.NoContact;
+        _ = try @import("../fur/stroke.zig").apply(world, entity, coat, hit, .{ .tool = .wet, .radius = 3 });
+    }
+}
+
+test "light_fur: a coat in a closed room has the light of that room and not the sky's, dry and soaked" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var good = true;
     for ([_]components.EnvironmentBouncedLight{ .low, .medium, .high }) |quality| {
@@ -70,13 +85,18 @@ test "light_fur: a coat in a closed room has the light of that room and not the 
         const coated = try live.shown();
         defer allocator.free(coated);
         try testing.expect(live.renderer.fur_draws.items.len == 1);
+        // The water on a lock is a mirror. What is around it here is the room, and the bright sky outside is not seen.
+        try soak(&live.world, rooms.ball, live.from.pos);
+        try live.frames(60);
+        const soaked = try live.shown();
+        defer allocator.free(soaked);
         var name: [32]u8 = undefined;
-        try lab.showPictures(try std.fmt.bufPrint(&name, "fur-{t}", .{quality}), width, height, &.{ bare, coated });
-        const skin, const coat = .{ Rooms.middle(bare), Rooms.middle(coated) };
-        const said = "a coat in a closed room, {t}: {d:.4}, its skin {d:.4}\n";
-        lab.say(said, .{ quality, coat, skin });
-        if (coat > skin * 0.4 and coat < skin * 1.3) continue;
-        std.debug.print(said, .{ quality, coat, skin });
+        try lab.showPictures(try std.fmt.bufPrint(&name, "fur-{t}", .{quality}), width, height, &.{ bare, coated, soaked });
+        const skin, const coat, const wet = .{ Rooms.middle(bare), Rooms.middle(coated), Rooms.middle(soaked) };
+        const said = "a coat in a closed room, {t}: {d:.4}, soaked {d:.4}, its skin {d:.4}\n";
+        lab.say(said, .{ quality, coat, wet, skin });
+        if (coat > skin * 0.4 and coat < skin * 1.3 and wet > coat * 0.1 and wet < coat) continue;
+        std.debug.print(said, .{ quality, coat, wet, skin });
         good = false;
     }
     try testing.expect(good);

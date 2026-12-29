@@ -24,6 +24,13 @@ struct FurIn {
     @builtin(instance_index) layer: u32,
 };
 
+// How much of its fluff the hair has lost to water, or half of it to mud; all of it well before it is soaked through. Heavy hair lies on the skin,
+// hangs down and heeds no breeze. It gets no longer by that. `curve` in fur/surface.zig and `heavy` in fur/maps.zig are the same for the tools.
+const HEAVY_FLAT = vec2<f32>(0.55, 0.76);   // of a hair a centimetre long, and of one of four
+const HEAVY_HANG: f32 = 2.2;
+const HEAVY_BEND: f32 = 1.3;
+fn fur_heavy(state: vec2<f32>) -> f32 { return max(smoothstep(0.0, 0.6, state.x), 0.45 * state.y); }
+
 struct Shell {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -55,23 +62,37 @@ fn fur_count(budget: f32, cut: f32) -> f32 {
     return max(6.0, budget * clamp(sqrt(cut / 0.08), 0.36, 1.0));
 }
 
-fn fur_height(v: FurIn, cut: f32) -> f32 {
+// Where a shell stands, as a share of `reach`. Beside a cut both the short and the long hair hang on the
+// same triangles. There the shells stand in the short hair as close as in the rest of the cut, and the others share the length above it. Spread evenly
+// up to the long tips they miss the short hair, and a bare line runs along the triangles.
+fn fur_height(v: FurIn, low: f32, reach: f32) -> f32 {
     if (v.controls.z == 0.0) { return v.controls.w; }
-    let count = fur_count(v.controls.z, cut);
-    return max(1.0 - v.controls.w / count, -0.02);
+    let all = fur_count(v.controls.z, reach);
+    let count = select(min(fur_count(v.controls.z, low), 0.7 * all), all, low >= reach);
+    let step = all - v.controls.w;
+    if (step <= count) { return max(step / count, -0.02) * low / max(reach, 1e-6); }
+    return mix(low / reach, 1.0, (step - count) / (all - count));
 }
 
 fn shell_vertex(v: FurIn, m: mat4x4<f32>) -> Shell {
     let shape = textureSampleLevel(fur_shape, fur_sampler, v.uv, 0.0);
     // The expanded envelope preserves a sharp cut crossing a triangle.
     // Do not expand direction, colour or state past their own texels.
-    var reach = shape.a;
-    if (reach < 1.0) {
-        reach = max(reach, max(max(fur_tap(v.taps.x), fur_tap(v.taps.y)),
-                               max(fur_tap(v.taps.z), fur_tap(v.taps.w))));
-    }
-    let h = fur_level(v, shape.a * v.size.x);
-    let height = h * v.size.x * reach;
+    let around = vec4<f32>(fur_tap(v.taps.x), fur_tap(v.taps.y), fur_tap(v.taps.z), fur_tap(v.taps.w));
+    let reach = max(shape.a, max(max(around.x, around.y), max(around.z, around.w)));
+    // The shortest hair near here, bare skin aside.
+    let bare = 0.0006 / v.size.x;
+    let hairs = select(around, vec4<f32>(reach), around < vec4<f32>(bare));
+    let least = min(select(shape.a, reach, shape.a < bare), min(min(hairs.x, hairs.y), min(hairs.z, hairs.w)));
+    // A length that only changes a little is no cut, and shells a millimetre apart miss nothing.
+    let even = max(smoothstep(0.3, 0.7, least / max(reach, 1e-6)), 1.0 - smoothstep(0.0008, 0.0018, reach * v.size.x / fur_count(v.controls.z, reach * v.size.x)));
+    let low = select(mix(least, reach, even), reach, even >= 1.0);
+    let level = fur_level(v, low * v.size.x, reach * v.size.x);
+    let height = level * v.size.x * reach;
+    // A hair bends by its own length. Above its tip the shell carries on to where the long hair beside it ends.
+    let own = shape.a * v.size.x;
+    let h = select(max(level, own / max(height, 1e-6)), height / max(own, 1e-6), height <= own);
+    let heavy = fur_heavy(textureSampleLevel(fur_state, fur_sampler, v.uv, 0.0).rg);
     let n = v.normal;
     let rgb = 2.0 * shape.rgb - 1.0;
     // Both encodings of a neutral byte (127 and 128) stand straight up.
@@ -86,7 +107,7 @@ fn shell_vertex(v: FurIn, m: mat4x4<f32>) -> Shell {
     // World forces expressed in the joint's rest frame. A breeze moves
     // smoothly in time and is phase locked to the rest position.
     let breeze = v.wind.xyz * (0.78 + 0.22 * sin(2.7*v.wind.w + dot(v.position,vec3<f32>(4,2,3))));
-    let force = breeze - vec3<f32>(0.0, v.comb.z, 0.0);
+    let force = breeze * (1.0 - 0.8 * heavy) - vec3<f32>(0.0, v.comb.z + HEAVY_HANG * heavy, 0.0);
     let bend = transpose(cof)*force*parity;
     let pull = fur_unit(bend - n*dot(bend,n))*length(force-normal*dot(normal,force));
     let wave = strand_wave(v.position, n, h, v.comb.xy);
@@ -94,9 +115,10 @@ fn shell_vertex(v: FurIn, m: mat4x4<f32>) -> Shell {
     // Quadratic deflection. Transform the offset and its derivative with
     // the position's skin matrix, preserving a metre of length after scale.
     let base = normal;
-    let along = fur_unit(basis*turn) * length(turn);
-    let curve = base + along * (0.72*h);
-    let tangent = fur_unit(base + along * (1.44*h));
+    let along = fur_unit(basis*turn) * min(length(turn), mix(8.0, HEAVY_BEND, heavy));
+    let up = base * (1.0 - mix(HEAVY_FLAT.x, HEAVY_FLAT.y, smoothstep(0.010, 0.040, v.size.x * shape.a)) * heavy);
+    let curve = up + along * (0.72*h);
+    let tangent = fur_unit(up + along * (1.44*h));
     let skin = (m * vec4<f32>(v.position,1.0)).xyz;
     let world = skin + curve*height;
     var o: Shell;
@@ -133,9 +155,10 @@ fn fur_sample(s: Shell, frame: f32) -> Strand {
     let state = textureSampleLevel(fur_state,fur_sampler,s.uv,0.0).rgb;
     let pixel = floor(s.clip.xy) + frame * 5.588238;
     let noise = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056,0.00583715))) + s.sample_info.x * 0.618034);
-    let spacing = select(1.0, s.controls.w / fur_count(s.controls.z,local_length), s.controls.z > 0.0);
+    let shells = select(s.controls.w, fur_count(s.controls.z,local_length), s.controls.z > 0.0);
+    let spacing = s.controls.w / shells;
     let strand = strand_at(StrandAt(s.uv, dpdx(s.uv), dpdy(s.uv), dpdx(s.world), dpdy(s.world), normalize(s.tangent),
-                                   s.height, local_length, state, s.size.yzw, s.comb.xy, noise, spacing));
+                                   s.height, local_length, state, s.size.yzw, s.comb.xy, noise, spacing, local_length / shells));
     if (!strand.covered) { discard; }
     return strand;
 }
