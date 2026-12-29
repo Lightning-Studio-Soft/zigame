@@ -30,7 +30,8 @@ struct VertexIn {
 };
 
 struct VertexOut {
-    @builtin(position) clip_position: vec4<f32>,
+    // To the last bit where every pass puts it that draws this body again (`vertex_io.wgsl`).
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec4<f32>,         // .xy = the first UV layout (transformed), .zw = the second

@@ -151,6 +151,37 @@ test "the depth before the light is the scene's, for all that moves or bends" {
     }
 }
 
+test "far out in a world too the depth before the light is the scene's, for what bends and for a crowd" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    // Where a place has no digits left for less than a millimetre, two passes have to round it the same way.
+    const middle = math.vec3(9000, 0, 9000);
+    for ([_]scenes.Mover{ .limb, .crowd, .crowd_walk }) |mover| {
+        var scene = try scenes.Scene.init(mover, .{ .enabled = false });
+        defer scene.deinit();
+        try letLightBounce(&scene.world);
+        scene.world.getComponentMut(scene.thing, Transform).?.position += middle;
+        if (scene.crowds) |*crowds| {
+            const units = &crowds.instanceOf(scene.thing).?.sim.units;
+            for (units.x[0..units.count], units.z[0..units.count]) |*x, *z| {
+                x.* += middle[0];
+                z.* += middle[2];
+            }
+        }
+        var view = scene.camera();
+        view.pos += middle;
+        var renderer = scene.renderer(device);
+        defer renderer.deinit();
+        renderer.bounced.rounds = 1;
+        allocator.free(try scene.draw(&renderer, device, view));
+        const found = try compare(&renderer);
+        support.lab.say("depth before the light, far out, {t}: {}\n", .{ mover, found });
+        errdefer std.debug.print("\n[far out, {t}] {}\n", .{ mover, found });
+        try testing.expect(found.covered > 500);
+        try testing.expect(found.apart * 500 <= found.covered);
+    }
+}
+
 test "a crowd without bounced light has no pipeline for the depth before it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     const device = try headless.sharedDevice();
