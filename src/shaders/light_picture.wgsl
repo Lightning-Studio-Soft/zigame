@@ -1067,11 +1067,17 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     let is_close = near_glow > 0.0 && near_glow >= by_grids;
     let in_open = outdoors * select(wide * max(covered, aside), near_glow, is_close);
     let sheltered = max(by_grids, near_glow);
-    let takes = vec2<f32>(1.0, f32(past > 0.0)) * sheltered;
+    // Seen from indoors rays have all the light that nobody answers for past the last of them, as that of a house front across the street: else
+    // the sky would have it, in a closed hall as well. Less than half a hundredth is what the probes leave over (`probe_light`).
+    let nobody = wide * (1.0 - outdoors) * saturate(200.0 * min(own.light.w, past) - 1.0);
+    let takes = vec2<f32>(sheltered, select(0.0, max(sheltered, nobody), past > 0.0));
     // Indoors the grids are asked with care (`PROBE_WARY`), and what they have is what is there, past the last of them as
     // well. In the open that would be the light of the last house on the way: there the sky has all that lies past them.
     let keeps = mix(1.0, min((1.0 - past) / max(1.0 - own.light.w, 1.0e-3), 1.0), outdoors - in_open);
-    if (max(takes.x, takes.y * past) < 0.01 && keeps > 0.99) {
+    // Its second surface has the light on the way there, seen from the open as well.
+    let keeps_second = mix(1.0, 1.0 - past, outdoors - in_open);
+    let is_right = max(takes.x, takes.y * past) < 0.01 && keeps > 0.99;
+    if (is_right && (own.second == 0.0 || keeps_second > 0.99)) {
         // Those beside it that ask had only one side of what a lamp lights: the light at the edge of its patch ran along with who ran past.
         if (asks && is_near && brighter > 0.0) {
             textureStore(probe_far_lit_now, cell, vec4<f32>(own.light.rgb, -PROBE_FAR_PROBES.x));
@@ -1081,9 +1087,9 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     }
     // How much of the sky it sees, for lightning.
     let sky = mix(own.open, (1.0 - share.x) * (0.5 + 0.5 * own.faces.y), outdoors);
-    let shares = pack4x8unorm(vec4<f32>(takes, sky, keeps));
     let within = select(0u, PROBE_FAR_WITHIN, outdoors < 0.5);
-    if (!waits) {
+    if (!waits && !is_right) {
+        let shares = pack4x8unorm(vec4<f32>(takes, sky, keeps));
         let mirror = min(textureLoad(probe_raw_mirror, texel, 0), vec4<f32>(65000.0));
         let is = vec2<u32>(texel);
         let alike = probe_far_runs(probe_far_view.moved.xyz, probe_far_view.ages.x) * probe_far_lit_by_few(own.light.rgb, place);
@@ -1102,6 +1108,8 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     if (distance(probe_open_place(vec2<f32>(texel * probe_texel_pixels()), kept.z), place) > PROBE_FAR_TOGETHER) {
         return;
     }
+    // What nobody answers for in the first is light on the way in this one.
+    let shares = pack4x8unorm(vec4<f32>(max(takes.x, takes.y * own.light.w * (1.0 - outdoors)), takes.y, sky, keeps_second));
     let under = vec2<u32>(below);
     probe_far_list(vec4<u32>(under.x | (under.y << 14u) | within | (1u << 31u), shares, 0u, 0u), probe_packed(ProbeTexel(textureLoad(probe_raw_mirror, below, 0), normalize(probe_unfold(kept.xy)), kept.z, 1.0, 1.0, 0.0, 0.0)));
 }
@@ -1413,14 +1421,24 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
             counted += counts;
         }
     }
-    let found = light.rgb / max(light.w, 1.0e-20);
+    // Seen from indoors what is too small to have asked has what the others in its cell found. Nobody else answers for it past the last
+    // probe, and the sky would light a pixel of a dark tunnel.
+    let borrows = within && light.w <= 0.0 && mine.w > 0.0;
+    let found = select(light.rgb / max(light.w, 1.0e-20), mine.rgb, borrows);
     own.light = probe_far_kept(own.light, told.keeps);
+    // What nobody has found anything for yet has what the probes know, as if they knew all of it: below, the share that they don't know goes
+    // by what rays found, and here that is nothing: it would be too dark for a picture.
+    if (within && light.w <= 0.0 && !borrows) {
+        own.light = vec4<f32>(own.light.rgb / max(1.0 - own.light.w, 0.01), 0.0);
+    }
     // What the probes have is shown until enough rays are known: a twig has none beside it, and while one runs past it had what
     // one or two of them found, dark in one texel and light in the next. The farther that is from what they found the fewer of
     // them it takes to say so: beside a lit garage the probes have its light on the other side of the wall, and too little of it
     // at its edges. Here `rays` are all that the mean is of, and the middle texel's have counted nine times.
     let rays = light.w / 9.0;
-    let guess = probe_far_bright(own.light.rgb) + 1.0e-20;
+    // Seen from indoors nobody answers for a part of it past the last probe (`own.light.w`), and then the probes have only the rest: held against
+    // all that the rays found, that rest seemed right, and the end wall of a hall was twice as light.
+    let guess = probe_far_bright(own.light.rgb) / select(1.0, max(1.0 - own.light.w, 0.01), within) + 1.0e-20;
     // Where nothing was found for it: something too small to have asked. In a shed the others around it have the better light,
     // and on a wall in the open what it has.
     let of_its_own = select(f32(light.w > 0.0), smoothstep(0.1, 0.5, counted), (first.x & PROBE_FAR_ASIDE) != 0u);
@@ -1449,7 +1467,9 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // And from one to the other by how many times as light, not by how much: of what is a thousand times too light a tenth is
     // still a hundred times.
     let sure = select((1.0 - pow(times, share)) / (1.0 - times), share, abs(1.0 - times) < 1.0e-2);
-    let takes = vec2<f32>(sure, told.takes.y * of_its_own);
+    // Of what the probes don't know, a place seen from indoors has all from its rays, also in a gap between thin things where hardly anything
+    // around it shows the same surface. In what was left over the sky stayed: a bright pixel of a dark hall, for two pictures after a turn.
+    let takes = vec2<f32>(sure, told.takes.y * select(of_its_own, 1.0, within));
     let is_new = mix(takes.x, takes.y, own.light.w);
     own.light = probe_far_with(own.light, found, takes);
     if (thin) {

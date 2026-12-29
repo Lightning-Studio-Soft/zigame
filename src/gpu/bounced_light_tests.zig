@@ -2415,3 +2415,205 @@ test "bounced_light: the side of a niche far away has its own light, and not tha
     }
     try testing.expect(good);
 }
+
+/// A house front 40 metres wide and 9 high, `metres` before who looks, in the sun and under a blue sky. With `inside` who looks stands at the
+/// closed end of a tunnel half as long.
+fn farFront(world: *World, quality: components.EnvironmentBouncedLight, metres: f32, inside: bool) !void {
+    const paint = painted(.{ 0.62, 0.58, 0.5 }, 0, 0.95);
+    try build(world, .{ -60, -0.3, -metres - 20 }, .{ 60, 0, 20 }, painted(.{ 0.45, 0.44, 0.42 }, 0, 0.95));
+    try build(world, .{ -20, 0, -metres - 2 }, .{ 20, 9, -metres }, paint);
+    if (inside) {
+        const out = -metres / 2;
+        for ([_][2]f32{ .{ -4.6, -4 }, .{ 4, 4.6 } }) |wall| try build(world, .{ wall[0], 0, out }, .{ wall[1], 5, 6 }, paint);
+        try build(world, .{ -4.6, 5, out }, .{ 4.6, 5.6, 6 }, paint);
+        try build(world, .{ -4, 0, 5.4 }, .{ 4, 5, 6 }, paint);
+    }
+    try shine(world, .directional, aimed(.{ 0, 20, 0 }, -40, 25), .{ 1, 0.95, 0.85 }, 4);
+    _ = try brightSky(world, quality);
+}
+
+test "bounced_light: far_front: past the last probes a house front is as light from inside a tunnel as from outdoors" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const across = 480;
+    const down = 270;
+    var good = true;
+    // At 50 metres the last probes at `low` fade out on it, and at 60 there are none. A software adapter would draw `medium` for minutes.
+    const ways: []const struct { components.EnvironmentBouncedLight, f32 } = if ((try headless.sharedDevice()).software) &.{ .{ .low, 50 }, .{ .low, 60 } } else &.{ .{ .low, 47 }, .{ .low, 50 }, .{ .low, 60 }, .{ .medium, 100 }, .{ .medium, 120 } };
+    for (ways) |way| {
+        const quality, const metres = way;
+        var view: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.7, 0), math.vec3(0, 1.7 + metres / 100, -metres));
+        view.fov_y = math.toRadians(20);
+        view.far = 300;
+        const seen = math.mul(view.viewMatrix(), view.projectionMatrix(@as(f32, across) / @as(f32, down)));
+        var pictures: [2][]const u8 = @splat(&.{});
+        defer for (pictures) |picture| allocator.free(picture);
+        for ([_]bool{ false, true }, &pictures) |inside, *picture| {
+            var world = World.init(allocator);
+            defer world.deinit();
+            try farFront(&world, quality, metres, inside);
+            picture.* = try pixelsAt(&renderer, &world, view, across, down, null);
+        }
+        var name: [32]u8 = undefined;
+        try lab.showPictures(try std.fmt.bufPrint(&name, "far front {t} {d:.0}", .{ quality, metres }), across, down, &.{ pictures[0], pictures[1] });
+        for ([_]f32{ -6.5, 0, 6.5 }) |x| for ([_]f32{ 0.6, 1.4, 2.5, 4, 5.5, 7 }) |y| {
+            const at = placeOf(seen, across, down, .{ x, y, -metres }).?;
+            const right = greenOf(pictures[0], across, at[0] - 1, at[1] - 1, 3, 3);
+            const has = greenOf(pictures[1], across, at[0] - 1, at[1] - 1, 3, 3);
+            const said = "{t}: {d:.0} m off the front has {d:.0} at {d:.1} m to the side and {d:.1} m up, and {d:.0} from outdoors\n";
+            lab.say(said, .{ quality, metres, has, x, y, right });
+            if (@abs(has - right) <= 6) continue;
+            std.debug.print(said, .{ quality, metres, has, x, y, right });
+            good = false;
+        };
+    }
+    try testing.expect(good);
+}
+
+test "bounced_light: far_front: nothing is lit in a closed tunnel longer than the rays reach" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const across = 480;
+    const down = 270;
+    const long = 400;
+    var world = World.init(allocator);
+    defer world.deinit();
+    const paint = painted(.{ 0.75, 0.72, 0.68 }, 0, 0.95);
+    try build(&world, .{ -2.6, -0.3, -long }, .{ 2.6, 0, 3 }, paint);
+    try build(&world, .{ -2.6, 3, -long }, .{ 2.6, 3.3, 3 }, paint);
+    for ([_][2]f32{ .{ -2.6, -2 }, .{ 2, 2.6 } }) |wall| try build(&world, .{ wall[0], 0, -long }, .{ wall[1], 3, 3 }, paint);
+    for ([_]f32{ -long, 3 }) |end| try build(&world, .{ -2.6, -0.3, end - 0.3 }, .{ 2.6, 3.3, end + 0.3 }, paint);
+    // The rays end between 250 and 300 metres. Edges on both sides of that: a pixel there has a second surface.
+    for ([_]f32{ 200, 240, 265, 285, 330, 380 }, 0..) |away, i| {
+        const x: f32 = if (i % 2 == 0) -2 else 1.2;
+        try build(&world, .{ x, 0, -away - 0.8 }, .{ x + 0.8, 1.6, -away }, paint);
+    }
+    _ = try brightSky(&world, .low);
+    // A scene without a sun has the one that every scene begins with, and past its shadows that shines through a roof.
+    try shine(&world, .directional, aimed(.{ 0, 20, 0 }, -40, 0), .{ 1, 1, 1 }, 0);
+    var view: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.7, 0), math.vec3(0, 1.55, -long));
+    view.fov_y = math.toRadians(1.6);
+    view.far = 600;
+    const picture = try pixelsAt(&renderer, &world, view, across, down, null);
+    defer allocator.free(picture);
+    try lab.showPictures("far front closed", across, down, &.{picture});
+    var most: f64 = 0;
+    var lit: u32 = 0;
+    for (0..down) |y| for (0..across) |x| {
+        const has = greenOf(picture, across, x, y, 1, 1);
+        most = @max(most, has);
+        if (has > 40) lit += 1;
+    };
+    lab.say("the closed tunnel has {d:.0} at most and {d} light pixels\n", .{ most, lit });
+    if (lit == 0) return;
+    std.debug.print("the closed tunnel has {d} light pixels, {d:.0} at most\n", .{ lit, most });
+    return error.TestUnexpectedResult;
+}
+
+test "bounced_light: far_front: past the last probes the end wall of a closed hall is as light as from near" {
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const across = 480;
+    const down = 270;
+    var good = true;
+    // The end wall stands a few metres past the last probes. A software adapter would draw `medium` for minutes.
+    const halls: []const struct { components.EnvironmentBouncedLight, f32 } = if ((try headless.sharedDevice()).software) &.{.{ .low, 53 }} else &.{ .{ .low, 53 }, .{ .medium, 105 } };
+    for (halls) |hall| {
+        const quality, const long = hall;
+        var world = World.init(allocator);
+        defer world.deinit();
+        const paint = painted(.{ 0.7, 0.62, 0.45 }, 0, 0.95);
+        try build(&world, .{ -4.3, -0.3, -long - 0.3 }, .{ 4.3, 0, 5 }, paint);
+        try build(&world, .{ -4.3, 5, -long - 0.3 }, .{ 4.3, 5.3, 5 }, paint);
+        for ([_][2]f32{ .{ -4.3, -4 }, .{ 4, 4.3 } }) |wall| try build(&world, .{ wall[0], 0, -long - 0.3 }, .{ wall[1], 5, 5 }, paint);
+        for ([_][2]f32{ .{ -long - 0.3, -long }, .{ 5, 5.3 } }) |end| try build(&world, .{ -4, 0, end[0] }, .{ 4, 5, end[1] }, paint);
+        var panel = paint;
+        panel.emissive = .{ 1, 0.95, 0.85, 1 };
+        panel.emissive_strength = 5;
+        var z: f32 = 12 - long;
+        while (z < 3) : (z += 15) try build(&world, .{ -1, 4.95, z - 1 }, .{ 1, 4.99, z + 1 }, panel);
+        _ = try brightSky(&world, quality);
+        // Else it would have the sun that every scene begins with, and past its shadows that shines through a roof.
+        try shine(&world, .directional, aimed(.{ 0, 20, 0 }, -40, 0), .{ 1, 1, 1 }, 0);
+        var means: [2]f64 = @splat(0);
+        for ([_]f32{ 14 - long, 0 }, &means) |stands, *mean| {
+            var view: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.7, stands), math.vec3(0, 2.5, -long));
+            view.fov_y = 2 * std.math.atan(3.5 / (long + stands));
+            view.far = 200;
+            const seen = math.mul(view.viewMatrix(), view.projectionMatrix(@as(f32, across) / @as(f32, down)));
+            const picture = try pixelsAt(&renderer, &world, view, across, down, null);
+            defer allocator.free(picture);
+            var name: [40]u8 = undefined;
+            try lab.showPictures(try std.fmt.bufPrint(&name, "far front hall {t} {d:.0}", .{ quality, long + stands }), across, down, &.{picture});
+            var places: f64 = 0;
+            for ([_]f32{ -3, -1.5, 0, 1.5, 3 }) |x| for ([_]f32{ 1, 2.5, 4 }) |y| {
+                const at = placeOf(seen, across, down, .{ x, y, -long }).?;
+                mean.* += greenOf(picture, across, at[0] - 2, at[1] - 2, 5, 5);
+                places += 1;
+            };
+            mean.* /= places;
+        }
+        const said = "{t}: the hall's end wall has {d:.1} from {d:.0} m, and {d:.1} from near\n";
+        lab.say(said, .{ quality, means[1], long, means[0] });
+        if (means[1] < means[0] * 1.25 and means[1] > means[0] * 0.8) continue;
+        std.debug.print(said, .{ quality, means[1], long, means[0] });
+        good = false;
+    }
+    try testing.expect(good);
+}
+
+test "bounced_light: far_front: whoever turns round or walks in a dark closed hall sees no sky beside thin things" {
+    // Longer than the last probes at `low` reach, and with a bright sky around it.
+    const long = 100;
+    const live = try Live.init();
+    defer live.deinit();
+    const paint = painted(.{ 0.8, 0.8, 0.8 }, 0, 0.95);
+    for ([_][2][3]f32{
+        .{ .{ -4.5, -0.3, -long - 0.5 }, .{ 4.5, 0, 6 } }, .{ .{ -4.5, 5, -long - 0.5 }, .{ 4.5, 5.5, 6 } },
+        .{ .{ -4.5, 0, -long - 0.5 }, .{ -4, 5, 6 } },     .{ .{ 4, 0, -long - 0.5 }, .{ 4.5, 5, 6 } },
+        .{ .{ -4, 0, -long - 0.5 }, .{ 4, 5, -long } },    .{ .{ -4, 0, 5.5 }, .{ 4, 5, 6 } },
+        // Past the last probes a rail and two crates.
+        .{ .{ -3, 1, -80.1 }, .{ 3, 1.08, -80 } },         .{ .{ -3.4, 0, -76 }, .{ -2, 1.4, -74.6 } },
+        .{ .{ 2, 0, -92 }, .{ 3.2, 1.2, -90.8 } },
+    }) |box| try build(&live.world, box[0], box[1], paint);
+    // And poles thinner than a texel.
+    for ([_]f32{ -66, -72, -78, -84, -90, -96 }, 0..) |z, i| {
+        const x: f32 = @as(f32, @floatFromInt(i)) - 2.5;
+        try build(&live.world, .{ x, 0, z - 0.06 }, .{ x + 0.12, 5, z }, paint);
+    }
+    // Past its shadows the sun shines through a roof, and a scene without one has the engine's own.
+    try shine(&live.world, .directional, aimed(.{ 0, 20, 0 }, -40, 25), .{ 1, 0.95, 0.85 }, 0);
+    _ = try brightSky(&live.world, .low);
+    var back: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.7, 0), math.vec3(0, 1.7, 5));
+    back.far = 400;
+    var ahead: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.7, 0), math.vec3(0, 1.7, -long));
+    ahead.fov_y = math.toRadians(20);
+    ahead.far = 400;
+    live.from = back;
+    try live.frames(200);
+    var good = true;
+    for ([_][]const u8{ "the first turn", "the second turn", "the walk" }, 0..) |name, time| {
+        live.from = ahead;
+        for (0..12) |frame| {
+            // Ten centimetres a picture to one side: what stood behind a pole comes into view.
+            if (time == 2) live.from.pos[0] = 0.1 * @as(f32, @floatFromInt(frame));
+            try live.frames(1);
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            var lit: usize = 0;
+            var most: f64 = 0;
+            for (0..live.target.height) |y| for (0..live.target.width) |x| {
+                const has = greenOf(picture, live.target.width, x, y, 1, 1);
+                most = @max(most, has);
+                lit += @intFromBool(has > 12);
+            };
+            lab.say("{s}, picture {d}: {d} light pixels, {d:.0} at most\n", .{ name, frame, lit, most });
+            if (lit == 0) continue;
+            std.debug.print("{s}, picture {d}: {d} light pixels, {d:.0} at most\n", .{ name, frame, lit, most });
+            good = false;
+        }
+        live.from = back;
+        try live.frames(30);
+    }
+    try testing.expect(good);
+}

@@ -4371,6 +4371,7 @@ light that component's sky throws: a scene has one of the two.
   sky's light. Three hundred metres away nothing else has any other either: an open garage is a few pixels wide there.
   Indoors, as long as there is a roof over the way to the camera, the last probes go on as they are: the far end of a
   hall longer than they reach is as light as the rest of it.
+  A street looked at from deep inside a tunnel or a station hall has the light it has from outdoors.
   A camera far above everything gets its probes where it looks, and one near the ground gets more of them
   below it than above, unless it looks up.
 - **The far end of a corridor has the light in there.** From afar the probes stand four metres apart and more, and
@@ -5070,6 +5071,19 @@ once. Everywhere else:
    to it lights the probes there. Past the last probe that is all that looks at anything but the sky: the ground a wall
    faces may lie in its shade, and the sky's light doesn't know. Open ground stays as it is, and past the last probe it
    has the sky's light.
+   Seen from indoors rays have all the light that nobody answers for past the last probe: the front of a house across the
+   street, looked at out of a tunnel. ⚠ On the way from there to the camera only what the last grid should have found is
+   asked for, and not what it leaves where it ends. That way lies in the dark of the tunnel, and at `low` a front 60 metres
+   off was a fifth too dark but for its lowest two metres.
+   The rays end between 250 and 300 metres. From there on the light on the way has the last word again, and always for a
+   pixel's second surface, which has few rays. What is too small to ask for any borrows from its neighbours. ⚠ With nobody
+   to answer for it, the end of a closed tunnel 400 metres long had the light of the sky.
+   So it is where hardly anything around a place shows the same surface, or nobody has found anything yet: a gap between thin
+   poles that has only now come into view has what its few rays found, or what the probes know. ⚠ Without that whoever turned
+   round in a dark hall saw a few pixels of sky beside a rail for two pictures.
+   ⚠ Where nobody answers for a part of the light, the probes have only the rest of it. Whether they are wrong is asked of
+   that rest as if it were all: held as it was against all that the rays find, twice too much light in half of it seemed
+   right, and at `medium` the end wall of a hall 105 metres long had 78 of 255, where a traced picture has 52.
    Nearer than the wide grids it is only what has something over most of it (`PROBE_FAR_COVERED`). With all that is
    sheltered there it cost up to five milliseconds more. ⚠ How much of a place's light is from rays has to change bit by
    bit from one place to the next. Asked by whether a probe sees the place, the probes' light lay beside the rays' in
