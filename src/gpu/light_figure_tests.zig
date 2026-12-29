@@ -59,15 +59,16 @@ const Place = struct {
     name: []const u8,
     at: [2]f32,
     window: ?bool,
+    /// ⚠ At seven the fox is still among the finer probes at `high`, and has no rays of its own.
     away: f32 = 1,
     /// How many times each pixel is traced: a room has little light and many bright dots, a meadow has neither.
     samples: u32 = 128,
-    /// How much lighter than traced a square may be. ⚠ In the open more: between somebody's legs it is up to 35 of 255
+    /// How much lighter than traced a square may be. ⚠ In the open more: between somebody's legs it is up to 33 of 255
     /// there.
     lighter: f64 = 20,
 };
 const places = [_]Place{
-    .{ .name = "on a meadow, far away", .at = .{ 12, 0 }, .window = null, .away = 7, .samples = 24, .lighter = 45 },
+    .{ .name = "on a meadow, far away", .at = .{ 12, 0 }, .window = null, .away = 10, .samples = 24, .lighter = 45 },
     .{ .name = "beside a window and a board that glows", .at = .{ -1.0, -2.3 }, .window = true },
     .{ .name = "beside that board in a dark room with the sun outside", .at = .{ 0.15, -2.6 }, .window = false },
 };
