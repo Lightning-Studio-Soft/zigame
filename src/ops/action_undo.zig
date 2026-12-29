@@ -3,7 +3,7 @@
 //!
 //! While an action's handler runs, whatever it does passes one of six doors,
 //! and each writes down what it needs to go back: the World
-//! (`ecs/world_journal.zig`), how a body moves (`PhysicsWorld.watch`), its
+//! (`ecs/world_journal.zig`, with the fur that was changed), how a body moves (`PhysicsWorld.watch`), its
 //! script (`scripting/action_calls.zig`), the mixer (the handles it gave out),
 //! the effects (their numbers) and the event bus (how long its queues were). A
 //! force for the next step waits here until the handler has said yes, and what
@@ -118,8 +118,7 @@ pub const Undo = struct {
 
     /// From here to `shut`, what happens in `session` is written down.
     pub fn open(self: *Undo, session: *Session) void {
-        std.debug.assert(session.world.journal == null);
-        session.world.journal = &self.journal;
+        self.journal.attach(&session.world);
         self.world = &session.world;
         if (session.physics) |simulation| {
             simulation.watch = .{ .ctx = self, .call = noteBody, .hold = holdPush };
@@ -151,7 +150,7 @@ pub const Undo = struct {
 
     pub fn shut(self: *Undo, session: *Session) void {
         session.bus.action_from = 0;
-        session.world.journal = null;
+        self.journal.detach(&session.world);
         self.world = null;
         if (session.physics) |simulation| simulation.watch = null;
         self.past_sound = if (session.audio) |sound| sound.next_handle else self.first_sound;

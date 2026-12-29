@@ -708,6 +708,12 @@ test "fuzz: crowd_state, corpus mode" {
 test "fuzz: crowd_state, coverage-guided" {
     try coverageGuided("crowd_state");
 }
+test "fuzz: saved_coat, corpus mode" {
+    try corpusMode("saved_coat");
+}
+test "fuzz: saved_coat, coverage-guided" {
+    try coverageGuided("saved_coat");
+}
 test "fuzz: engine_release, corpus mode" {
     try corpusMode("engine_release");
 }

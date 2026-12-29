@@ -333,9 +333,10 @@ pub const StateSnapshot = struct {
 /// **A match that can go back starts**: at its first tick, on every machine.
 /// The simulation is a new one there, its bodies at rest where their
 /// `Transform`s say, whatever this machine did before; the agents look for
-/// their ways anew; and cloth is for the eye from here on.
+/// their ways anew; cloth is for the eye from here on, and no script changes fur.
 pub fn begin(session: *Session) error{OutOfMemory}!void {
     session.cloths.for_show = true;
+    session.world.fur_edits.fixed = true;
     session.nav.startRewinding();
     const simulation = session.physics orelse return;
     simulation.startRewinding() catch |err| {
@@ -346,11 +347,12 @@ pub fn begin(session: *Session) error{OutOfMemory}!void {
     if (session.kit) |*kit| try kit.ropes.standIn(simulation.memory().?);
 }
 
-/// The match is over, and its saves are gone: a rule may read cloth again, and
+/// The match is over, and its saves are gone: a rule may read cloth again and change fur, and
 /// from the next level or Stop on the simulation is an ordinary one, and so is
 /// the navigation.
 pub fn end(session: *Session) void {
     session.cloths.for_show = false;
+    session.world.fur_edits.fixed = false;
     session.nav.stopRewinding();
     const simulation = session.physics orelse return;
     if (!simulation.canGoBack()) return;

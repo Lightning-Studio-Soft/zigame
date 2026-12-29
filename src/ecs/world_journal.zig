@@ -43,6 +43,7 @@ const Allocator = std.mem.Allocator;
 const World = world_mod.World;
 const Entity = sparse_set.Entity;
 const EntityRef = @import("entity_ref.zig").EntityRef;
+const EditJournal = @import("../fur/edit_journal.zig").Journal;
 const ErasedStore = erased_store.ErasedStore;
 const ComponentMeta = component_meta.ComponentMeta;
 const FieldDescriptor = component_meta.FieldDescriptor;
@@ -120,6 +121,8 @@ pub const WorldJournal = struct {
     /// each with its birth.
     made: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
     seen: std.AutoHashMapUnmanaged(Key, void) = .empty,
+    /// The changed fur of a mesh, which is in no component.
+    fur: EditJournal,
     /// Something could not be written down (out of memory, the world cleared):
     /// nothing is taken back from here on.
     broken: bool = false,
@@ -127,7 +130,20 @@ pub const WorldJournal = struct {
     const Key = struct { entity: Entity, type_id: u64 };
 
     pub fn init(allocator: Allocator) WorldJournal {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .fur = .{ .allocator = allocator } };
+    }
+
+    /// From here to `detach`, what is written to `world` is written down.
+    pub fn attach(self: *WorldJournal, world: *World) void {
+        std.debug.assert(world.journal == null);
+        world.journal = self;
+        self.fur.attach(world);
+    }
+
+    pub fn detach(self: *WorldJournal, world: *World) void {
+        world.journal = null;
+        self.fur.detach(world);
+        if (self.fur.broken) self.broken = true;
     }
 
     pub fn deinit(self: *WorldJournal) void {
@@ -142,12 +158,13 @@ pub const WorldJournal = struct {
         self.moves.deinit(self.allocator);
         self.made.deinit(self.allocator);
         self.seen.deinit(self.allocator);
+        self.fur.deinit();
         self.* = undefined;
     }
 
     /// Whether nothing was written while it was attached.
     pub fn isEmpty(self: *const WorldJournal) bool {
-        return self.steps.items.len == 0;
+        return self.steps.items.len == 0 and self.fur.coats.items.len == 0;
     }
 
     // ─── What the World says before it writes ───────────────────────────
@@ -253,6 +270,7 @@ pub const WorldJournal = struct {
     /// The whole world was replaced: there is nothing to go back to.
     pub fn noteCleared(self: *WorldJournal) void {
         self.broken = true;
+        self.fur.broken = true;
         self.held.clearRetainingCapacity();
     }
 
@@ -291,6 +309,7 @@ pub const WorldJournal = struct {
                 },
             }
         }
+        self.fur.takeBackNow(world);
         return true;
     }
 
@@ -367,6 +386,8 @@ pub const WorldJournal = struct {
             kept += 1;
         }
         self.touched.items.len = kept;
+        self.fur.close(world);
+        if (self.fur.broken) self.broken = true;
     }
 
     /// What the code destroyed, on `entity`'s id.
@@ -545,19 +566,21 @@ pub const WorldJournal = struct {
 
     /// Bring back what the code destroyed: each entity whole under its own id.
     /// The caller has made sure no other entity took the id.
-    pub fn reviveRemoved(self: *const WorldJournal, world: *World) void {
+    pub fn reviveRemoved(self: *WorldJournal, world: *World) void {
         var index = self.gone.items.len;
         while (index > 0) {
             index -= 1;
-            _ = self.revive(world, &self.gone.items[index]);
+            if (self.revive(world, &self.gone.items[index])) self.fur.revive(world, self.gone.items[index].who);
         }
     }
 
     /// Bring back one entity the code destroyed, whole, under its own id.
     /// False when somebody else has the id.
-    pub fn reviveOne(self: *const WorldJournal, world: *World, was: *const Gone) bool {
+    pub fn reviveOne(self: *WorldJournal, world: *World, was: *const Gone) bool {
         if (was.never or world.isAlive(was.who.entity)) return false;
-        return self.revive(world, was);
+        if (!self.revive(world, was)) return false;
+        self.fur.revive(world, was.who);
+        return true;
     }
 
     /// **Take the changes back, other things having happened since** (after
@@ -590,6 +613,7 @@ pub const WorldJournal = struct {
             const there = if (one.before.parent) |parent| parent.isAlive(world) else true;
             putPlace(world, entity, .{ .parent = if (there) one.before.parent else null, .index = one.before.index });
         }
+        self.fur.takeBackLater(world);
     }
 
     /// **The same for the components of one entity alone**, once: the rest of
@@ -602,6 +626,7 @@ pub const WorldJournal = struct {
             self.takeBackChange(world, registry, index, skip, true);
             entry.overtaken = true;
         }
+        self.fur.takeBackOf(world, who);
     }
 
     fn takeBackChange(self: *const WorldJournal, world: *World, registry: *const ComponentRegistry, index: usize, skip: ?Skip, anew: bool) void {
@@ -637,6 +662,7 @@ pub const WorldJournal = struct {
         self.forgetEarlierOf(world, earlier, registry) catch {
             self.broken = true;
         };
+        self.fur.forgetEarlier(&earlier.fur);
     }
 
     fn forgetEarlierOf(self: *WorldJournal, world: *const World, earlier: *WorldJournal, registry: *const ComponentRegistry) error{OutOfMemory}!void {

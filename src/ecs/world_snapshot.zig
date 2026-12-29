@@ -17,6 +17,9 @@
 //! since the capture counts as born at the restore (`World.bornAfter`), or the one
 //! that comes back would go on from where the other stood, with its sound. Not all
 //! of them: every rollback would start every sound over.
+//!
+//! **Fur that scripts changed** (`World.fur_edits`) is beside the bytes too: a coat's can be 12 MB, so a capture keeps the
+//! same squares, which are copied when somebody paints them.
 const std = @import("std");
 const world_mod = @import("world.zig");
 const sparse_set = @import("sparse_set.zig");
@@ -28,6 +31,7 @@ const ErasedStore = @import("erased_store.zig").ErasedStore;
 const Name = world_mod.Name;
 const Parent = world_mod.Parent;
 const Children = world_mod.Children;
+const Patch = @import("../fur/edits.zig").Patch;
 
 /// The first four bytes of a capture.
 pub const magic: u32 = 0x5357_475A; // "ZGWS"
@@ -48,6 +52,49 @@ pub const WorldSnapshot = struct {
     /// something in the world it was taken of alone, and two captures of one state
     /// are the same bytes. A snapshot without it brings everything back as new.
     births: []const u64 = &.{},
+    fur: Fur = .{},
+
+    /// The changed fur of each entity that has any. `allocator` is the world's.
+    const Fur = struct {
+        worn: []Worn = &.{},
+        allocator: Allocator = undefined,
+
+        const Worn = struct { entity: Entity, patch: Patch };
+
+        fn of(allocator: Allocator, world: *const World) error{OutOfMemory}!Fur {
+            const worn = try allocator.alloc(Worn, world.fur_edits.by_entity.count());
+            var done: usize = 0;
+            errdefer {
+                for (worn[0..done]) |*one| one.patch.deinit(world.allocator);
+                allocator.free(worn);
+            }
+            var all = world.fur_edits.by_entity.iterator();
+            while (all.next()) |one| : (done += 1) worn[done] = .{ .entity = one.key_ptr.*, .patch = try one.value_ptr.share(world.allocator) };
+            return .{ .worn = worn, .allocator = world.allocator };
+        }
+
+        fn deinit(self: *Fur, allocator: Allocator) void {
+            for (self.worn) |*one| one.patch.deinit(self.allocator);
+            allocator.free(self.worn);
+        }
+
+        /// `was` is what the world had until now.
+        fn restore(self: *const Fur, world: *World, was: *std.AutoHashMapUnmanaged(Entity, Patch)) error{OutOfMemory}!void {
+            const store = &world.fur_edits;
+            for (self.worn) |*one| {
+                if (was.getPtr(one.entity)) |now| if (now.isLike(&one.patch)) {
+                    // Whoever drew it has it still.
+                    try store.putBack(world.allocator, one.entity, now.*);
+                    _ = was.remove(one.entity);
+                    continue;
+                };
+                const same = std.meta.eql(self.allocator, world.allocator);
+                var patch = if (same) try one.patch.share(world.allocator) else try one.patch.copy(world.allocator);
+                errdefer patch.deinit(world.allocator);
+                _ = try store.put(world.allocator, one.entity, patch);
+            }
+        }
+    };
 
     /// Capture `world`.
     pub fn capture(allocator: Allocator, world: *const World) error{OutOfMemory}!WorldSnapshot {
@@ -84,30 +131,19 @@ pub const WorldSnapshot = struct {
             for (entities) |entity| try writer.int(u32, entity);
             try writer.bytes(store.dense_data.items[0 .. entities.len * store.elem_size]);
         }
-        // Optional tail keeps snapshots of unpainted worlds byte-identical.
-        if (world.fur_edits.by_entity.count() > 0) {
-            const codec = @import("../fur/codec.zig");
-            var it = world.entityIterator();
-            while (it.next()) |entity| {
-                const key = codec.layout(world, entity) orelse continue;
-                const patch = world.fur_edits.get(entity, key) orelse continue;
-                const bytes = try codec.snapshot(allocator, patch);
-                defer allocator.free(bytes);
-                try writer.int(u32, entity);
-                try writer.int(u32, @intCast(bytes.len));
-                try writer.bytes(bytes);
-            }
-        }
         const births = try allocator.alloc(u64, world.entityCount());
         errdefer allocator.free(births);
         var alive = world.entityIterator();
         for (births) |*born| born.* = world.entity_table.birth(alive.next().?);
-        return .{ .bytes = try out.toOwnedSlice(allocator), .births = births };
+        var fur = try Fur.of(allocator, world);
+        errdefer fur.deinit(allocator);
+        return .{ .bytes = try out.toOwnedSlice(allocator), .births = births, .fur = fur };
     }
 
     pub fn deinit(self: *WorldSnapshot, allocator: Allocator) void {
         allocator.free(self.bytes);
         allocator.free(self.births);
+        self.fur.deinit(allocator);
         self.* = undefined;
     }
 
@@ -158,6 +194,13 @@ pub const WorldSnapshot = struct {
         var reader = Reader{ .bytes = self.bytes };
         if (try reader.int(u32) != magic) return error.Malformed;
         if (try reader.int(u16) != version) return error.Malformed;
+        var fur = world.fur_edits.by_entity;
+        world.fur_edits.by_entity = .empty;
+        defer {
+            var left = fur.valueIterator();
+            while (left.next()) |patch| patch.deinit(world.allocator);
+            fur.deinit(world.allocator);
+        }
         world.clear();
         // The entity allocator.
         world.entities.next = try reader.int(u32);
@@ -185,15 +228,8 @@ pub const WorldSnapshot = struct {
             const store = try reader.store(world);
             try store.target.setAll(store.members, store.data);
         }
-        const codec = @import("../fur/codec.zig");
-        while (reader.pos < self.bytes.len) {
-            const entity = try reader.int(u32);
-            const key = codec.layout(world, entity) orelse return error.Malformed;
-            const bytes = try reader.take(try reader.int(u32));
-            var patch = try codec.parse(world.allocator, bytes, key);
-            errdefer patch.deinit(world.allocator);
-            _ = try world.fur_edits.put(world.allocator, entity, patch);
-        }
+        if (reader.pos != self.bytes.len) return error.Malformed;
+        try self.fur.restore(world, &fur);
     }
 
     /// Have whoever is back on an id that was handed out since the capture count

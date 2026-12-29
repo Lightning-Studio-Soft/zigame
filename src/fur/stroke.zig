@@ -202,7 +202,7 @@ const Stroke = struct {
                 errdefer fresh.deinit(alloc);
                 break :blk try store.put(alloc, self.entity, fresh);
             };
-            patch.revision +%= 1;
+            store.stamp(patch);
             animal.generation = patch.generation;
             animal.revision = patch.revision;
             self.patch = patch;

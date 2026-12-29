@@ -1217,12 +1217,15 @@ this frame's, and the loaded ones arrive on the next.
 
 A save keeps `self.state` as plain data. A state that holds itself (`self.state.me =
 self.state`, or any table that leads back to one around it) or is larger than a save may be
-(8 MiB, after at most ~4 million entries looked at: a table kept under several keys is written
-once per key) is not written: `write` answers `false` and why, as a second value — `local ok,
-why = zigame.save.write("quick")`. Before, eight keys back to the root asked for 8^16 rows and
-hung the game. The `save_game` op (the editor, the CLI, the agent's tool)
-refuses the same state as a bad field, with the reason in the log. A slot that holds a save of a
-newer zigame is not written over either: `write` answers `false` and why.
+(8 MiB, after at most ~4 million entries looked at: a table kept under several keys is
+written once per key) is not written: `write` answers `false` and why, as a second value —
+`local ok, why = zigame.save.write("quick")`. So is a game whose save could not be loaded
+again: more than 64 MiB, or more than 8 MiB without its changed fur. So is one the disk has
+no room for, and on Windows one whose slot another program keeps open: `write` waits about four
+seconds for it first. The save before stays in the slot each time. Before, eight keys back to the
+root asked for 8^16 rows and hung the game. The `save_game` op (the editor, the CLI, the
+agent's tool) refuses the same state as a bad field, with the reason in the log. A slot that
+holds a save of a newer zigame is not written over either: `write` answers `false` and why.
 
 Nothing here is needed for the common case: `save_game` and `load_game` are
 reaction actions, and a `SaveTrigger` is a save point you walk into. Reach for
@@ -1523,7 +1526,7 @@ if h and zigame.input.down("Mouse1") then
 | `zigame.fur.dirt(entity, hit [, options])` | Add dirt, up to mud that hides the coat's colour. Negative strength takes it off again. |
 | `zigame.fur.grow(entity, hit [, options])` | Grow towards the original length at each root. |
 | `zigame.fur.snapshot(entity)` | Copy the edits into a binary Lua string for undo. The empty string is the original coat. Keep it in a local variable outside the update function. |
-| `zigame.fur.restore(entity, snapshot)` | Restore a copy on a matching mesh and map set. Returns true. |
+| `zigame.fur.restore(entity, snapshot)` | Restore a copy on a matching mesh and map set. Returns true, and false in a rollback match: no script changes fur there, and a stroke changes 0 texels (docs/NETWORKING.md → "Rollback"). |
 
 Each stroke takes a fresh hit and an options table. `radius` defaults to 0.04.
 Except for the blade, strokes have soft edges, take `strength` (0 to 1,

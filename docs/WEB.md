@@ -833,7 +833,11 @@ only — what a check that must start from the same state every time asks for.
 
 Why localStorage and not IndexedDB: WASI calls are synchronous and so is localStorage, so a
 save is kept before `fd_close` returns, with nothing to await inside a frame; a game's saves
-are kilobytes against the ~5 MB an origin gets. One origin may host many games (itch.io
+are kilobytes against the ~5 MB an origin gets. (Not with fur that scripts change: one mesh
+changed all over, with maps of 1024 by 1024, takes 4 MB there. A second has no room, and that
+save lasts until the tab closes.) A save is written in place, not beside the old one as
+elsewhere: the storage changes a key whole or not at all, and two copies would need twice the
+room. One origin may host many games (itch.io
 serves every HTML5 upload from one host): the engine's `/saves/<slug>` keeps their FILES apart by
 the project's name, and **a page only changes the keys it read or wrote itself** — until
 2026-09-26 `save` deleted every `zigame-saves:` key its own game did not hold, another game's

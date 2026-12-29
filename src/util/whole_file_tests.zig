@@ -220,6 +220,82 @@ test "settings that somebody made read-only stay as they are" {
     try scratch.expectText("mine");
 }
 
+/// The test's own `Io`, but for the list, which another program has open and lets nobody replace: how often somebody
+/// waited for it.
+const Held = struct {
+    vtable: std.Io.VTable,
+
+    const Others = enum { read_and_write, read, nothing };
+    var others: Others = undefined;
+    var waits: usize = 0;
+
+    fn init(may: Others) Held {
+        others = may;
+        waits = 0;
+        var vtable = io.vtable.*;
+        vtable.dirStatFile = stat;
+        vtable.dirOpenFile = open;
+        vtable.dirCreateFile = create;
+        vtable.dirRename = rename;
+        return .{ .vtable = vtable };
+    }
+
+    fn is(path: []const u8) bool {
+        return std.mem.endsWith(u8, path, "list.txt");
+    }
+
+    fn stat(userdata: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.StatFileOptions) std.Io.Dir.StatFileError!std.Io.File.Stat {
+        if (!is(path) or others != .nothing) return io.vtable.dirStatFile(userdata, dir, path, options);
+        waits += 1;
+        return error.FileBusy;
+    }
+
+    fn open(userdata: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.OpenFileOptions) std.Io.File.OpenError!std.Io.File {
+        if (!is(path) or others == .read_and_write or (others == .read and options.mode == .read_only)) return io.vtable.dirOpenFile(userdata, dir, path, options);
+        waits += 1;
+        return error.FileBusy;
+    }
+
+    fn create(userdata: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.CreateFileOptions) std.Io.File.OpenError!std.Io.File {
+        if (!is(path) or others == .read_and_write) return io.vtable.dirCreateFile(userdata, dir, path, options);
+        waits += 1;
+        return error.FileBusy;
+    }
+
+    fn rename(userdata: ?*anyopaque, dir: std.Io.Dir, path: []const u8, new_dir: std.Io.Dir, new_path: []const u8) std.Io.Dir.RenameError!void {
+        if (is(new_path)) return if (builtin.os.tag == .windows) error.Unexpected else error.AccessDenied;
+        return io.vtable.dirRename(userdata, dir, path, new_dir, new_path);
+    }
+};
+
+test "a file that another program keeps from being written is waited for once, and stays" {
+    var scratch = try Scratch.init();
+    defer scratch.deinit();
+    try scratch.write("before");
+    for ([_]Held.Others{ .read, .nothing }) |others| {
+        const held = Held.init(others);
+        const own: std.Io = .{ .userdata = io.userdata, .vtable = &held.vtable };
+        try testing.expectError(error.FileBusy, whole_file.replace(own, scratch.path, "after", .{ .in_place = true }));
+        // On Windows a wait is four seconds long.
+        try testing.expectEqual(1, Held.waits);
+        try scratch.expectText("before");
+        try testing.expectEqual(0, try scratch.left());
+    }
+}
+
+test "a file that another program lets others write and not replace is written where it is" {
+    var scratch = try Scratch.init();
+    defer scratch.deinit();
+    try scratch.write("before");
+    const held = Held.init(.read_and_write);
+    const own: std.Io = .{ .userdata = io.userdata, .vtable = &held.vtable };
+    try testing.expectError(if (builtin.os.tag == .windows) error.FileBusy else error.AccessDenied, whole_file.replace(own, scratch.path, "after", .{}));
+    try scratch.expectText("before");
+    try whole_file.replace(own, scratch.path, "after", .{ .in_place = true });
+    try scratch.expectText("after");
+    try testing.expectEqual(0, try scratch.left());
+}
+
 test "a folder where the file should be is an error, and not a file that is not there" {
     var scratch = try Scratch.init();
     defer scratch.deinit();

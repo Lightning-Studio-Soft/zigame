@@ -116,6 +116,49 @@ test "a handler that says no leaves what was written before it to be heard as it
     }
 }
 
+test "fur an action cut is back when it is refused, at once or later" {
+    const cutter =
+        \\function on_start(self)
+        \\  for name, answer in pairs({ cut = true, cut_no = false }) do
+        \\    zigame.net.on_action(name, function()
+        \\      local mat = zigame.world.find("Mat")
+        \\      local x, y, z = mat:position()
+        \\      local hit = assert(zigame.fur.raycast(mat, {x, y, z + 3}, {0, 0, -1}))
+        \\      assert(zigame.fur.cut(mat, hit, {radius = 0.2, guard = 0.01}).changed > 0)
+        \\      return answer, "no"
+        \\    end)
+        \\  end
+        \\end
+    ;
+    var made = try test_project.createWith(.{
+        .players = 1,
+        .dropper = false,
+        .extra = &.{.{ .name = "Mat", .json = "{\"Transform\":{\"position\":[0,5,0]},\"MeshRenderer\":{\"mesh\":\"sphere\"},\"Fur\":{}}" }},
+        .files = &.{.{ "scripts/player.lua", cutter }},
+    });
+    defer made.deinit();
+    const session = try Session.open(allocator, std.testing.io, made.root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(5);
+    const before = worldDigest(&session.world, &session.registry);
+    for ([_][]const u8{ "cut_no", "cut" }) |name| {
+        var undo = action_undo.Undo.init(allocator);
+        defer undo.deinit(session);
+        const action = actions.Action{ .name = actions.Name.of(name), .slot = 1, .number = 1, .tick = 5 };
+        const verdict = action_ops.attempt(session, &action, .{ .predicted = true }, &undo).?;
+        try expectEqual(std.mem.eql(u8, name, "cut"), verdict == .done);
+        if (verdict == .done) {
+            try expect(worldDigest(&session.world, &session.registry) != before);
+            undo.keep(session);
+            try expect(!undo.isEmpty());
+            undo.takeBackLater(session, null);
+        }
+        try expectEqual(before, worldDigest(&session.world, &session.registry));
+    }
+}
+
 // ─── What no component holds ────────────────────────────────────────────────
 
 /// Turns what a script can turn beside the world, and pushes a crate every way

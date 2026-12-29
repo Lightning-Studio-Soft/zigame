@@ -113,6 +113,7 @@ pub const all = [_]*const fuzz.Target{
     &compressed.packed_model,
     &garment.target,
     &@import("targets/crowd_state.zig").target,
+    &@import("targets/saved_coat.zig").target,
     &engine_release.target,
     &engine_list.target,
     &height_map.target,

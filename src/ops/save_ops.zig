@@ -3,6 +3,7 @@
 //! scripts' `zigame.save.*`, which go through exactly the same paths.
 //! `Session` wires the ops into its vtable.
 const std = @import("std");
+const builtin = @import("builtin");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const reactions_mod = @import("../components/reactions.zig");
@@ -23,6 +24,7 @@ const project_mod = @import("../project/project.zig");
 const newer_file = @import("../project/newer_file.zig");
 const files_mod = @import("../project/upgrade_files.zig");
 const scratch_dir = @import("../util/scratch_dir.zig");
+const whole_file = @import("../util/whole_file.zig");
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -84,21 +86,28 @@ pub fn scriptSaveDelete(ctx: *anyopaque, slot: []const u8) bool {
     return true;
 }
 
-/// `zigame.save`'s slot count: how many `list_saves` answers (0 on a failure).
+/// `zigame.save`'s slot count: how many `list_saves` answers (0 on a failure). A script asks for the names alone, so no
+/// save is read for it: one with much changed fur has tens of megabytes.
 pub fn scriptSaveCount(ctx: *anyopaque) usize {
     const self = from(ctx);
-    const list = self.ops().listSaves(self.allocator) catch return 0;
-    defer freeSaveList(self.allocator, list);
-    return list.len;
+    const stamps = scriptStamps(self) catch return 0;
+    defer SaveStamp.free(self.allocator, stamps);
+    return stamps.len;
+}
+
+fn scriptStamps(self: *Session) ![]SaveStamp {
+    const root = try saveRoot(self, self.allocator);
+    defer self.allocator.free(root);
+    return stampsOf(self, self.allocator, root);
 }
 
 /// `zigame.save`'s slot name at `index`, copied into `buffer` (empty past the end).
 pub fn scriptSaveSlotAt(ctx: *anyopaque, index: usize, buffer: []u8) []const u8 {
     const self = from(ctx);
-    const list = self.ops().listSaves(self.allocator) catch return buffer[0..0];
-    defer freeSaveList(self.allocator, list);
-    if (index >= list.len) return buffer[0..0];
-    const name = list[index].slot;
+    const stamps = scriptStamps(self) catch return buffer[0..0];
+    defer SaveStamp.free(self.allocator, stamps);
+    if (index >= stamps.len) return buffer[0..0];
+    const name = std.fs.path.stem(stamps[index].name);
     const length = @min(name.len, buffer.len);
     @memcpy(buffer[0..length], name[0..length]);
     return buffer[0..length];
@@ -199,22 +208,70 @@ pub fn opSaveGame(ctx: *anyopaque, request: api.SaveGameRequest) api.Error!void 
     const path = try savePath(self, self.allocator, request.slot);
     defer self.allocator.free(path);
     if (self.gameflow.only_looks) return;
+    // One that another program lets nobody read may be a newer zigame's. The library has waited for it, and that is enough.
+    if (std.Io.Dir.cwd().statFile(self.io, path, .{})) |_| {} else |err| if (err == error.FileBusy) return notWritten(self, err);
     if (newer_file.leaves(self.allocator, self.io, "save", .save, path, request.slot)) {
         if (self.scripts) |scripts| scripts.state_refusal = .newer_save;
         return error.NewerFile;
     }
     const text = try saveText(self);
     defer self.allocator.free(text);
+    if (save_mod.over(text)) |how| {
+        if (self.scripts) |scripts| scripts.state_refusal = .{ .save_over = how };
+        return fail("save: the slot is left as it is", how.describe(), error.InvalidField);
+    }
 
     const cwd = std.Io.Dir.cwd();
     if (std.fs.path.dirname(path)) |dir| {
         cwd.createDirPath(self.io, dir) catch |err| return fail("save: create directory", @errorName(err), error.IoFailed);
     }
-    cwd.writeFile(self.io, .{ .sub_path = path, .data = text }) catch |err|
-        return fail("save: write", @errorName(err), error.IoFailed);
+    clearLeftovers(self.io, std.fs.path.dirname(path) orelse ".");
+    putSave(self.io, path, text) catch |err| return notWritten(self, err);
     self.saves_revision +%= 1;
     self.event_log.recordFmt(.checkpoint, null, "", "{{\"save\":{f}}}", .{std.json.fmt(request.slot, .{})});
     log.info("saved: {s} ({d} bytes)", .{ request.slot, text.len });
+}
+
+fn notWritten(self: *Session, err: anyerror) api.Error {
+    if (self.scripts) |scripts| scripts.state_refusal = switch (err) {
+        error.NoSpaceLeft, error.DiskQuota, error.FileTooBig => .disk_full,
+        error.FileBusy => .held,
+        else => .not_written,
+    };
+    return fail("save: not written, the slot is left as it is", @errorName(err), error.IoFailed);
+}
+
+/// A save takes the place of the one before when all of it is on the disk: a full disk, or a computer that stops, leaves
+/// that one. The browser's storage changes a file whole or not at all (docs/WEB.md -> "Saves"), and has no room for two.
+fn putSave(io: std.Io, path: []const u8, text: []const u8) !void {
+    if (builtin.os.tag == .wasi) return std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
+    try whole_file.replace(io, path, text, .{ .in_place = true, .flushed = true });
+}
+
+/// How old a save is that nobody finishes any more: another zigame may be writing one right now.
+const leftover_age_s = 60;
+
+/// Take away what a zigame that ended in the middle of a save left beside the saves. It has the name the standard library
+/// gives such a file, which is no slot's.
+fn clearLeftovers(io: std.Io, folder: []const u8) void {
+    if (builtin.os.tag == .wasi) return;
+    var dir = std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    const now = std.Io.Timestamp.now(io, .real);
+    var iterator = dir.iterate();
+    while (iterator.next(io) catch null) |entry| {
+        if (entry.kind != .file or !isUnfinished(entry.name)) continue;
+        const stat = dir.statFile(io, entry.name, .{ .follow_symlinks = false }) catch continue;
+        if (stat.mtime.durationTo(now).toSeconds() < leftover_age_s) continue;
+        dir.deleteFile(io, entry.name) catch |err| log.warn("save: {s} is left over from a save that was cut off, and stays ({s})", .{ entry.name, @errorName(err) });
+    }
+}
+
+/// Sixteen digits of a number, as `Dir.createFileAtomic` names a file that is still being written.
+fn isUnfinished(name: []const u8) bool {
+    if (name.len != 16) return false;
+    for (name) |char| if (!std.ascii.isDigit(char) and !(char >= 'a' and char <= 'f')) return false;
+    return true;
 }
 
 /// The game as it is now, as the text of a save. The session's allocator's.
@@ -468,28 +525,8 @@ pub fn opListSaves(ctx: *anyopaque, allocator: Allocator) api.Error![]api.SaveSu
     const root = try saveRoot(self, self.allocator);
     defer self.allocator.free(root);
 
-    var names: std.ArrayList([]u8) = .empty;
-    defer Session.freeNames(allocator, &names);
-    if (std.Io.Dir.cwd().openDir(self.io, root, .{ .iterate = true })) |opened| {
-        var dir = opened;
-        defer dir.close(self.io);
-        var iterator = dir.iterate();
-        while (iterator.next(self.io) catch null) |entry| {
-            if (entry.kind != .file) continue;
-            if (save_mod.slotFromFileName(entry.name) == null) continue;
-            const copy = try allocator.dupe(u8, entry.name);
-            errdefer allocator.free(copy);
-            try names.append(allocator, copy);
-        }
-    } else |_| {}
-    const stamps = try allocator.alloc(SaveStamp, names.items.len);
-    defer allocator.free(stamps);
-    for (names.items, stamps) |file_name, *stamp| {
-        const absolute = std.fs.path.join(self.allocator, &.{ root, file_name }) catch return error.OutOfMemory;
-        defer self.allocator.free(absolute);
-        stamp.* = .{ .name = file_name, .modified = self.fileNanos(absolute) };
-    }
-    std.mem.sort(SaveStamp, stamps, {}, SaveStamp.newerFirst);
+    const stamps = try stampsOf(self, allocator, root);
+    defer SaveStamp.free(allocator, stamps);
 
     for (stamps) |stamp| {
         const file_name = stamp.name;
@@ -530,10 +567,40 @@ pub fn opListSaves(ctx: *anyopaque, allocator: Allocator) api.Error![]api.SaveSu
     return list.toOwnedSlice(allocator);
 }
 
+/// The files of the saves in `root`, the newest first, without a look into any. `SaveStamp.free` lets go of them.
+fn stampsOf(self: *Session, allocator: Allocator, root: []const u8) error{OutOfMemory}![]SaveStamp {
+    var stamps: std.ArrayList(SaveStamp) = .empty;
+    errdefer {
+        for (stamps.items) |stamp| allocator.free(stamp.name);
+        stamps.deinit(allocator);
+    }
+    if (std.Io.Dir.cwd().openDir(self.io, root, .{ .iterate = true })) |opened| {
+        var dir = opened;
+        defer dir.close(self.io);
+        var iterator = dir.iterate();
+        while (iterator.next(self.io) catch null) |entry| {
+            if (entry.kind != .file) continue;
+            if (save_mod.slotFromFileName(entry.name) == null) continue;
+            const absolute = try std.fs.path.join(self.allocator, &.{ root, entry.name });
+            defer self.allocator.free(absolute);
+            const name = try allocator.dupe(u8, entry.name);
+            errdefer allocator.free(name);
+            try stamps.append(allocator, .{ .name = name, .modified = self.fileNanos(absolute) });
+        }
+    } else |_| {}
+    std.mem.sort(SaveStamp, stamps.items, {}, SaveStamp.newerFirst);
+    return stamps.toOwnedSlice(allocator);
+}
+
 /// A save file and when it was last written, for `list_saves`' order.
 const SaveStamp = struct {
     name: []u8,
     modified: i96,
+
+    fn free(allocator: Allocator, stamps: []SaveStamp) void {
+        for (stamps) |stamp| allocator.free(stamp.name);
+        allocator.free(stamps);
+    }
 
     fn newerFirst(_: void, left: SaveStamp, right: SaveStamp) bool {
         if (left.modified != right.modified) return left.modified > right.modified;
@@ -585,4 +652,5 @@ pub fn performRequestedSave(self: *Session, request: reactions_mod.SaveRequest) 
 
 test {
     _ = @import("save_on_load_tests.zig");
+    _ = @import("save_kept_tests.zig");
 }

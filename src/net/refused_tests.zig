@@ -659,6 +659,39 @@ const Keys = struct {
     }
 };
 
+test "fur the client's own machine cut is whole again once the host has refused, but for a cut that it allowed" {
+    const cutter = playerScript(
+        \\  local function cut(action, side)
+        \\    local x, y, z = action.target:position()
+        \\    local hit = assert(zigame.fur.raycast(action.target, {x, y, z + 3 * side}, {0, 0, -side}))
+        \\    assert(zigame.fur.cut(action.target, hit, {radius = 0.2, guard = 0.01}).changed > 0)
+        \\  end
+        \\  handle("front", function(action) cut(action, 1) end)
+        \\  handle("back", function(action) cut(action, -1) end)
+    );
+    const mat = Extra{ .name = "Mat", .json = "{\"Transform\":{\"position\":[0,5,0]},\"MeshRenderer\":{\"mesh\":\"sphere\"},\"Fur\":{}}" };
+    var stage = try Stage.begin(&.{mat}, &.{.{ "scripts/player.lua", cutter }});
+    defer stage.deinit();
+    const furOf = struct {
+        fn furOf(session: *Session) u64 {
+            const patch = session.world.fur_edits.by_entity.getPtr(session.findEntityByName("Mat").?) orelse return 0;
+            return patch.digest();
+        }
+    }.furOf;
+    try stage.act("front_no Mat");
+    try expect(furOf(stage.client) != 0);
+    try stage.settle();
+    try expectEqual(1, stage.refused());
+    try expectEqual(0, furOf(stage.client));
+
+    try stage.act("front_no Mat");
+    try stage.act("back Mat");
+    try stage.settle();
+    try expectEqual(2, stage.refused());
+    try expect(furOf(stage.match.host) != 0);
+    try expectEqual(furOf(stage.match.host), furOf(stage.client));
+}
+
 test "a coin the host refused once is taken at once the next time" {
     // The host lifts it out of reach as they come, which their screen shows
     // half a second later, and puts it back.

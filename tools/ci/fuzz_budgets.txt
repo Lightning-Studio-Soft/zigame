@@ -61,6 +61,7 @@ prefab_scene 2000
 procgen_graph 2000
 quest 2000
 save 2000
+saved_coat 2000
 scene 2000
 ui_data 2000
 ui_text 2000

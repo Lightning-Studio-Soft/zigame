@@ -151,7 +151,8 @@ fn Apply(comptime tool: stroke.Tool) type {
             var path: [256]u8 = undefined;
             const stencil = if (tool == .dye and lua.typeOf(3) == .table) bindings.tableString(lua, 3, "stencil", &path) else null;
             const animal = get(lua, owner, entity);
-            const result = run(owner, entity, animal, hit, &options, stencil) catch |err| raise(lua, "zigame.fur.{s}: {s}", .{ @tagName(tool), @errorName(err) });
+            const taken = owner.world.fur_edits.takes("zigame.fur." ++ @tagName(tool));
+            const result: stroke.Result = if (!taken) .{} else run(owner, entity, animal, hit, &options, stencil) catch |err| raise(lua, "zigame.fur.{s}: {s}", .{ @tagName(tool), @errorName(err) });
             if (tool != .cut) {
                 lua.pushInteger(result.changed);
                 return 1;
@@ -194,6 +195,10 @@ fn restore(lua: *Lua) i32 {
     const entity = bindings.entityArg(lua, 1);
     const key = codec.layout(world, entity) orelse raise(lua, "zigame.fur.restore needs a coat", .{});
     const data = lua.toString(2) catch raise(lua, "zigame.fur.restore needs a snapshot", .{});
+    if (!world.fur_edits.takes("zigame.fur.restore")) {
+        lua.pushBoolean(false);
+        return 1;
+    }
     if (data.len == 0) world.fur_edits.remove(world.allocator, entity) else {
         var patch = codec.parse(world.allocator, data, key) catch |err| raise(lua, "zigame.fur.restore: {s}", .{@errorName(err)});
         _ = world.fur_edits.put(world.allocator, entity, patch) catch {
