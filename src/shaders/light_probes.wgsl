@@ -147,6 +147,13 @@ const PROBE_SHADED: vec2<f32> = vec2<f32>(1.2, 2.0);
 const PROBE_LAMP_STEPS: vec2<f32> = vec2<f32>(6.0, 9.0);
 // And only where they stand closer than this, in metres: farther apart they know a desk's shade by one of them at most, and it would be gone.
 const PROBE_SHADED_SPACING: f32 = 0.9;
+// How many metres before a wall the way to the lamp has to be free, behind a table that doesn't touch it. And only where the probes stand
+// closer than this: a wider row leaves no such patch there, and got a pale one.
+const PROBE_SHADED_OUT: f32 = 0.5;
+const PROBE_GAP_SPACING: f32 = 0.6;
+// From which part of the light that the probe over the table has the one under it has to see on the wall over its top: under a desk by a wall
+// that is a sixth and more, in a dark room under a lit one less than a fiftieth.
+const PROBE_GAP_LIT: vec2<f32> = vec2<f32>(0.04, 0.12);
 // Past the last probe it is as it is at the last ones where those have a roof over them: this share of
 // open sky straight up, or less. Where they have twice as much the sky's light is all there is.
 const PROBE_ROOFED: f32 = 0.2;
@@ -931,7 +938,28 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
                         let through = saturate(height / max(lamp.y, 1.0e-3));
                         // Where the way from the place to the lamp comes through that height the one above has to see past it. None does
                         // through a floor or a roof: a dark room under a lit one stays dark to the last bit.
-                        let from_over = lamp * (through - 1.0) + its_way - vec3<f32>(0.0, 0.08, 0.0);
+                        // Before a wall it can't where a window's sill hangs over the gap behind the table. What comes down that gap comes in under the
+                        // sill, so it only has to see the way a little before it comes to the wall. There is a gap where the one below sees the wall
+                        // over the table's top, and that the higher up the farther below the top it stands: right over it a ceiling would seem to have one too.
+                        // Over that top itself nothing of the table is in the way, and nobody asks.
+                        let out_by = PROBE_SHADED_OUT / (spacing * max(length(lamp), 1.0e-3));
+                        var gap = select(0.0, saturate(2.5 - 5.0 * abs(face.y)) * saturate(3.0 - 3.0 * through / out_by), spacing < PROBE_GAP_SPACING);
+                        if (gap > 0.0) {
+                            // Not where the one above stands in another room: over a board close under a ceiling it has that room's floor below it, higher than
+                            // the board, and a lamp there lit the dark room. Straight down is the middle of the last texel of its map.
+                            let below = textureSampleLevel(env_brdf_lut, env_sampler, over_reach + (PROBE_REACH_TEXELS - 0.5) * texel, 0.0);
+                            gap *= 1.0 - smoothstep(0.1, 0.16, lamp.y - its_way.y - 1.0 / max(select(below.x, below.z, second), 1.0e-3) - height);
+                        }
+                        if (gap > 0.0) {
+                            let right_over = vec3<f32>(0.0, max(height, 0.0) + max(0.1, 0.35 * (max(height, 0.0) - stands.y)), 0.0) - stands;
+                            let looks = textureSampleLevel(env_brdf_lut, env_sampler, reach_at + probe_inside(probe_fold(right_over), PROBE_REACH_TEXELS) * texel, 0.0);
+                            gap *= select(1.0, 1.0 - smoothstep(1.05, 1.25, select(looks.x, looks.z, second) * length(right_over)), height > 0.0);
+                            // And there it sees light. Over a board close under a ceiling, or a cupboard, it sees none in a dark room, however thin that ceiling is:
+                            // then the one above stands in another room, and a lamp there would light this one.
+                            let sees_lit = probe_lit((probe_inside(probe_fold(right_over), PROBE_LIGHT_TEXELS) + vec2<f32>(0.0, light_top + probe_shine_below())) * texel + corner_at);
+                            gap *= smoothstep(PROBE_GAP_LIT.x, PROBE_GAP_LIT.y, dot(sees_lit.rgb, vec3<f32>(1.0)) / max(dot(lit.rgb, vec3<f32>(1.0)), 1.0e-20));
+                        }
+                        let from_over = lamp * (max(through, min(out_by, 1.0) * gap) - 1.0) + its_way - vec3<f32>(0.0, 0.08, 0.0);
                         let seen = textureSampleLevel(env_brdf_lut, env_sampler, over_reach + probe_inside(probe_fold(from_over), PROBE_REACH_TEXELS) * texel, 0.0);
                         let met = select(seen.xy, seen.zw, second);
                         from_lamp *= smoothstep(0.93, 1.0, 1.0 / max((met.x + 0.5 * sqrt(max(met.y, 0.0))) * length(from_over), 1.0e-3));
@@ -947,7 +975,10 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
                             let holds_it = select(held.xy, held.zw, second);
                             let times = holds_it.x * length(from_under);
                             let above = smoothstep(0.0, 0.1, height);
-                            let hides = above * smoothstep(0.6, 1.0, times) * (1.0 - smoothstep(0.4, 0.7, sqrt(max(holds_it.y, 0.0)) / max(holds_it.x, 1.0e-6)));
+                            // In such a gap what ends its look there is the wall behind, as long as it is no nearer than that.
+                            let to_wall = times * dot(stands, face) / max(-dot(from_under, face), 1.0e-3);
+                            let ends_there = mix(smoothstep(0.6, 1.0, times), smoothstep(1.1, 1.5, to_wall), gap);
+                            let hides = above * ends_there * (1.0 - smoothstep(0.4, 0.7, sqrt(max(holds_it.y, 0.0)) / max(holds_it.x, 1.0e-6)));
                             // By how far off the lamp is from the place, and how much that faces it.
                             let farther = min(dot(its_way, its_way) / max(dot(lamp, lamp), 1.0e-6), 1.0) * min(max(dot(normal, lamp), 0.0) * inverseSqrt(max(dot(lamp, lamp), 1.0e-12)) / max(dot(normal, its_way) * inverseSqrt(max(dot(its_way, its_way), 1.0e-12)), 0.1), 1.0);
                             light += max(lit - light, vec4<f32>(0.0)) * (from_lamp * (1.0 - hides) * farther);

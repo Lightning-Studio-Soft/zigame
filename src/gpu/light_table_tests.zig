@@ -139,30 +139,105 @@ test "light_table: beside a chest its shade lies on the floor" {
     try testing.expect(shade <= 0.92 * open);
 }
 
+/// How light the lightest square of a dark room under a lit one is, of 255, in two views: with a table in it, and `thick` metres of floor between the two. `boards`: three
+/// boards hang close under its ceiling as well, with 5, 12 and 19 centimetres of air over them and 30 to the wall, and a tall bookcase stands there.
+fn darkRoom(quality: components.EnvironmentBouncedLight, thick: f32, boards: bool) ![2]f64 {
+    const live = try Live.init();
+    defer live.deinit();
+    for ([_][2][3]f32{
+        .{ .{ -3.2, -0.2, -3.2 }, .{ 3.2, 0, 3.2 } }, .{ .{ -3.2, 2.5, -3.2 }, .{ 3.2, 2.5 + thick, 3.2 } }, .{ .{ -3.2, 5.1, -3.2 }, .{ 3.2, 5.3, 3.2 } },
+        .{ .{ -3.2, 0, -3.2 }, .{ -3, 5.1, 3.2 } },   .{ .{ 3, 0, -3.2 }, .{ 3.2, 5.1, 3.2 } },              .{ .{ -3, 0, -3.2 }, .{ 3, 5.1, -3 } },
+        .{ .{ -3, 0, 3 }, .{ 3, 5.1, 3.2 } },
+    }) |box| _ = try live.build(box[0], box[1], plaster);
+    _ = try live.build(.{ -0.1, 5, -1 }, .{ 0.5, 5.02, -0.4 }, glows);
+    if (boards) for ([_][2][3]f32{
+        .{ .{ -2.9, 2.42, -2.7 }, .{ -1.9, 2.45, -2.1 } }, .{ .{ -1.6, 2.35, -2.7 }, .{ -0.6, 2.38, -2.1 } },
+        .{ .{ -0.3, 2.28, -2.7 }, .{ 0.7, 2.31, -2.1 } },  .{ .{ 1.1, 0, -2.7 }, .{ 2.1, 2.4, -2.35 } },
+    }) |box| {
+        _ = try live.build(box[0], box[1], wood);
+    };
+    try table(live);
+    try look(live, quality);
+    var lightest: [2]f64 = undefined;
+    for ([_][2][3]f32{ .{ .{ -2.6, 1.65, 2.6 }, .{ 0.8, 0.6, -1.4 } }, .{ .{ 0, 0.5, 2.6 }, .{ 0, 2.4, -1.5 } } }, &lightest) |view, *most| {
+        const picture = try seenFrom(live, view[0], view[1]);
+        defer allocator.free(picture);
+        most.* = std.mem.max(f64, &squaresOf(picture));
+        lab.say("a dark room under a lit one, {t}, {d} cm between, boards {}: {d:.2} in the lightest square\n", .{ quality, thick * 100, boards, most.* });
+    }
+    return lightest;
+}
+
 test "light_table: a dark room under a lit one stays dark, with a table in it and without a gap in the floor between" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // The probe a step above one of the lower room's stands in the upper one. What light a table keeps from a probe knows that one, and what
     // a floor keeps from it as well: up to 50 of 255 came through.
     for ([_]components.EnvironmentBouncedLight{ .low, .medium, .high }) |quality| for ([_]f32{ 0.02, 0.1 }) |thick| {
-        const live = try Live.init();
-        defer live.deinit();
-        for ([_][2][3]f32{
-            .{ .{ -3.2, -0.2, -3.2 }, .{ 3.2, 0, 3.2 } }, .{ .{ -3.2, 2.5, -3.2 }, .{ 3.2, 2.5 + thick, 3.2 } }, .{ .{ -3.2, 5.1, -3.2 }, .{ 3.2, 5.3, 3.2 } },
-            .{ .{ -3.2, 0, -3.2 }, .{ -3, 5.1, 3.2 } },   .{ .{ 3, 0, -3.2 }, .{ 3.2, 5.1, 3.2 } },              .{ .{ -3, 0, -3.2 }, .{ 3, 5.1, -3 } },
-            .{ .{ -3, 0, 3 }, .{ 3, 5.1, 3.2 } },
-        }) |box| _ = try live.build(box[0], box[1], plaster);
-        _ = try live.build(.{ -0.1, 5, -1 }, .{ 0.5, 5.02, -0.4 }, glows);
-        try table(live);
-        try look(live, quality);
-        for ([_][2][3]f32{ .{ .{ -2.6, 1.65, 2.6 }, .{ 0.8, 0.6, -1.4 } }, .{ .{ 0, 0.5, 2.6 }, .{ 0, 2.4, -1.5 } } }) |view| {
-            const picture = try seenFrom(live, view[0], view[1]);
-            defer allocator.free(picture);
-            const most = std.mem.max(f64, &squaresOf(picture));
-            lab.say("a dark room under a lit one, {t}, {d} cm between: {d:.2} in the lightest square\n", .{ quality, thick * 100, most });
-            errdefer std.debug.print("{t}: the dark room under a lit one has {d:.2} of 255 in its lightest square, with {d} cm between the two\n", .{ quality, most, thick * 100 });
-            try testing.expect(most < 3);
-        }
+        const lightest = try darkRoom(quality, thick, false);
+        errdefer std.debug.print("{t}: the dark room under a lit one has {d:.2} and {d:.2} of 255 in its lightest squares, with {d} cm between the two\n", .{ quality, lightest[0], lightest[1], thick * 100 });
+        for (lightest) |most| try testing.expect(most < 3);
     };
+}
+
+test "light_table: dark_boards: under a lit room it stays dark by a board close under the ceiling and by a tall bookcase" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Off the wall they leave a gap there as a desk does under a window. With a rule for that one that took them for the same the wall behind them
+    // had up to 194 of 255 at `high`, whatever was between the two rooms.
+    for ([_]struct { quality: components.EnvironmentBouncedLight, thick: f32, limit: f64 }{
+        // To probes a metre apart a floor of 2 centimetres isn't tight: right by a board the wall has up to 12, with that rule and without.
+        .{ .quality = .low, .thick = 0.02, .limit = 15 },
+        .{ .quality = .low, .thick = 0.1, .limit = 3 },
+        .{ .quality = .medium, .thick = 0.02, .limit = 3 },
+        .{ .quality = .medium, .thick = 0.1, .limit = 3 },
+        // Beside the lowest board there is a faint spot of 4, with that rule and without, and as light through a floor of 10 centimetres.
+        .{ .quality = .high, .thick = 0.02, .limit = 5 },
+        .{ .quality = .high, .thick = 0.1, .limit = 5 },
+    }) |case| {
+        const lightest = try darkRoom(case.quality, case.thick, true);
+        errdefer std.debug.print("{t}: beside the boards the dark room has {d:.2} and {d:.2} of 255 in its lightest squares, with {d} cm of floor\n", .{ case.quality, lightest[0], lightest[1], case.thick * 100 });
+        for (lightest) |most| try testing.expect(most < case.limit);
+    }
+}
+
+/// What somebody sees of a panel that hangs 10 centimetres under the ceiling of a dark room, 30 off two of its walls, with the room above it lit and 2 centimetres of floor
+/// between the two. `own`: how strong a lamp of its own the room has. `lit`: whether the upper one is.
+fn hungPanel(own: f32, lit: bool) ![]u8 {
+    const live = try Live.init();
+    defer live.deinit();
+    for ([_][2][3]f32{
+        .{ .{ -2.7, -0.2, -2.7 }, .{ 2.7, 0, 2.7 } },  .{ .{ -2.7, 2.4, -2.7 }, .{ 2.7, 2.42, 2.7 } }, .{ .{ -2.7, 4.92, -2.7 }, .{ 2.7, 5.12, 2.7 } },
+        .{ .{ -2.7, 0, -2.7 }, .{ -2.5, 4.92, 2.7 } }, .{ .{ 2.5, 0, -2.7 }, .{ 2.7, 4.92, 2.7 } },    .{ .{ -2.5, 0, -2.7 }, .{ 2.5, 4.92, -2.5 } },
+        .{ .{ -2.5, 0, 2.5 }, .{ 2.5, 4.92, 2.7 } },   .{ .{ -2.2, 2.27, 0.4 }, .{ -0.4, 2.3, 2.2 } },
+    }) |box| _ = try live.build(box[0], box[1], plaster);
+    for ([_]f32{ -1.65, 1.15 }) |x| for ([_]f32{ -1.65, 1.15 }) |z| {
+        _ = try live.build(.{ x, 4.82, z }, .{ x + 0.5, 4.84, z + 0.5 }, if (lit) glows else plaster);
+    };
+    var weak = glows;
+    weak.emissive_strength = own;
+    if (own > 0) _ = try live.build(.{ 0.05, 2.09, 0.35 }, .{ 0.55, 2.11, 0.85 }, weak);
+    try look(live, .high);
+    live.from = .lookingAt(math.vec3(1.6, 1, -0.8), math.vec3(-1.8, 2.2, 1.8));
+    live.from.fov_y = math.toRadians(75);
+    try live.frames(400);
+    return live.shown();
+}
+
+test "light_table: dark_panel: a panel close under the ceiling of a dark or dim room has no light of the room above" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Between the panel and the thin ceiling the probe under it seems to see the wall as it does over a desk at a window, and the one above stands in the lit room. Its lamp
+    // lit the wall there: a speck in the dark room, and with a weak lamp in that a whole patch of 99 in these squares. On some graphics cards 3.7 come through 2 centimetres
+    // of floor, with that rule and without.
+    for ([_]f32{ 0, 4 }) |own| {
+        const with = try hungPanel(own, true);
+        defer allocator.free(with);
+        const without = try hungPanel(own, false);
+        defer allocator.free(without);
+        var most: f64 = 0;
+        for (squaresOf(with), squaresOf(without)) |more, less| most = @max(most, more - less);
+        lab.say("a panel under the ceiling, a lamp of {d} in the room: the lit room above adds {d:.2} at most\n", .{ own, most });
+        errdefer std.debug.print("a panel under the ceiling of a room with a lamp of {d}: the lit room above adds {d:.2} of 255 in a square of 8 pixels\n", .{ own, most });
+        try testing.expect(most < 5);
+    }
 }
 
 test "light_table: while the lamp over a table swings nothing beside it jumps" {

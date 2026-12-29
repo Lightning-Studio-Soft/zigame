@@ -4656,6 +4656,18 @@ the camera's side of it. It takes the eight probes around the point, each by how
   (`PROBE_SHADED_SPACING`): at `low` a desk's whole shade is known to one of them at most, and in an office with four lamps it would be
   gone. All of it is more than twenty lookups a probe, so the cheap questions come first, and one that has next to no say isn't asked
   (`gpu/light_table_tests.zig`).
+- **Behind a desk that stands off the wall there is no dark patch.** The lamp shines down the gap on that wall, but where a window's
+  sill or a board hangs over the gap the probe above doesn't see the wall there, and the one under the desk had all the say: at `high`
+  the strip between sill and desk had down to half of the light of the wall beside it. Now the one above only has to see the lamp's way
+  to the wall half a metre before that (`PROBE_SHADED_OUT`), wherever the one below sees the wall over the desk's top. It looks for that
+  the higher up the farther below the top it stands. A board close under a ceiling, a tall bookcase or a hung panel leaves such a gap as
+  well, and a lamp in the room above would light the dark one there. So two things more are asked. The one above looks straight down, and
+  has no say here if a floor lies there, higher than the board: thick things on the desk count as one too, and there the patch stays. And
+  the one below has to see light on the wall over the desk's top, a part of what the one above has (`PROBE_GAP_LIT`): how high a panel is
+  that hangs a hand's breadth under a thin ceiling it can't tell, but the wall over it is dark. The first alone left a speck there, and the
+  second alone lit rooms with a weak lamp of their own. Against the wall a desk leaves no gap, and nothing changes. The shade of the sill
+  itself is finer than the probes know: the strip is as light as the wall beside it. That is for `high` alone (`PROBE_GAP_SPACING`): with
+  the probes of `medium` the strip has no such patch, and this made it too light.
 - **Where that finds none either it lies in a gap**, and gets the light of the probes it is least
   hidden from: half of it a tenth of a step behind what is in the way, a fifth however far in it is.
   The darkest of them are believed first, since the bright ones are the likeliest to stand behind

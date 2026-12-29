@@ -498,6 +498,42 @@ test "light_shelf: walks_past: while somebody walks past a desk at a window the 
     try testing.expect(good);
 }
 
+test "light_shelf: desk_gap: between a window's sill and a desk that stands off the wall there is no dark patch" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // In this placing the probes in the wall step out of it on the other side, and the nearest ones in the room stand under the desk. The ones over
+    // that know the lamp, but the sill hides the wall from them: at `high` the strip had down to half of the light of the wall beside it.
+    const live = try bedroom(0.37);
+    defer live.deinit();
+    const wood: components.MaterialComponent = .{ .base_color = .{ 0.55, 0.42, 0.3, 1 }, .roughness = 0.95 };
+    _ = try live.build(.{ 2.37, 0.9, -0.38 }, .{ 2.67, 0.94, 1.52 }, .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 });
+    _ = try live.build(.{ 1.57, 0.72, -0.13 }, .{ 2.27, 0.76, 1.27 }, wood);
+    live.world.getComponentMut(live.world.entitiesWith(components.Environment)[0], components.Environment).?.bounced_light = .high;
+    live.from = .lookingAt(math.vec3(1.87, 0.95, 1.57), math.vec3(2.57, 0.6, 1.27));
+    live.from.fov_y = math.toRadians(60);
+    try live.frames(400);
+    const picture = try live.shown();
+    defer allocator.free(picture);
+    const beside = wallLight(live, picture, 0.37, 0.8, 1.7);
+    var good = true;
+    for ([_]f32{ 0.86, 0.82, 0.78, 0.74, 0.7 }) |up| for (0..10) |cell| {
+        const along = 0.1 + 0.1 * @as(f32, @floatFromInt(cell));
+        const has = wallLight(live, picture, 0.37, up, along);
+        lab.say("{d:.2} m up, {d:.1} along: {d:.0}, the wall beside it {d:.0}\n", .{ up, along, has, beside });
+        if (has > 0.85 * beside) continue;
+        std.debug.print("the wall under the sill, {d:.2} m up and {d:.1} along, has {d:.0} of 255, and the open wall beside it {d:.0}\n", .{ up, along, has, beside });
+        good = false;
+    };
+    // And what the desk keeps from the lamp stays in its shade.
+    for ([_]f32{ 0.36, 0.3 }) |up| for ([_]f32{ 1, 1.1 }) |along| {
+        const has = wallLight(live, picture, 0.37, up, along);
+        lab.say("under the desk {d:.2} m up, {d:.1} along: {d:.0}\n", .{ up, along, has });
+        if (has < 0.75 * beside) continue;
+        std.debug.print("the wall in the shade of the desk, {d:.2} m up and {d:.1} along, has {d:.0} of 255, and the open wall beside it {d:.0}\n", .{ up, along, has, beside });
+        good = false;
+    };
+    try testing.expect(good);
+}
+
 test "light_shelf: by day no compartment of a shelf stands out from those beside it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     try testing.expect(try compartmentsAreEven(true));
