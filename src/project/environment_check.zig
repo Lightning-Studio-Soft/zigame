@@ -13,6 +13,7 @@ const world_mod = @import("../ecs/world.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const hdr = @import("../image/hdr.zig");
 const air = @import("../environment/air.zig");
+const lamp_count = @import("../gpu/lamp_count.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const project_mod = @import("project.zig");
 const Severity = @import("../ops/api.zig").Severity;
@@ -83,6 +84,41 @@ pub fn check(
         try collector.add(.warn, rel, null, "{s}: Environment.atmosphere_model full changes nothing while sky is {s}; set sky to atmosphere", .{ labelOf(world, owner, &label_buffer), @tagName(drawn.sky) });
     }
     try checkVolumes(collector, world, rel, volumes, drawn);
+    if (drawn.bounced_light != .off) try checkLamps(collector, world, rel);
+}
+
+/// More lamps and spot lights whose light meets in one place than have a shadow at once, where
+/// light bounces (docs/RENDERING.md → "More lights with shadows"). Lamps along a road are none
+/// of them: those near the viewer have theirs.
+fn checkLamps(collector: anytype, world: *const World, rel: []const u8) error{OutOfMemory}!void {
+    const most = @min(lamp_count.Asked.of(world, 0).lamps, lamp_count.most);
+    if (most == 0 or lamp_count.Held.of(world).all() <= most) return;
+    const lights = world.entitiesWith(components.LightComponent);
+    var crowd: usize = 0;
+    var at: Entity = 0;
+    var places: usize = 0;
+    for (lights) |entity| {
+        const light = lamp_count.casting(world, entity) orelse continue;
+        if (places == max_places) break;
+        places += 1;
+        const here: [4]f32 = world_matrices.positionOf(world, entity);
+        var near: usize = 0;
+        for (lights) |other| {
+            const its = lamp_count.casting(world, other) orelse continue;
+            const there: [4]f32 = world_matrices.positionOf(world, other);
+            var squared: f32 = 0;
+            for (here[0..3], there[0..3]) |a, b| squared += (a - b) * (a - b);
+            const reach = light.range + its.range;
+            near += @intFromBool(squared < reach * reach);
+        }
+        if (near > crowd) {
+            crowd = near;
+            at = entity;
+        }
+    }
+    if (crowd <= most) return;
+    var buffer: [96]u8 = undefined;
+    try collector.add(.warn, rel, null, "{s}: the light of {d} lamps and spot lights that cast shadows meets around here, but only {d} have a shadow at once: the others shine through walls, and which ones do changes as the camera moves; set Environment.shadow_lights to {d}{s}, or turn cast_shadows off on those that need none", .{ labelOf(world, at, &buffer), crowd, most, @min(crowd, lamp_count.most), if (crowd > lamp_count.most) " (the most there is)" else "" });
 }
 
 /// A `FogVolume` that has no size, and more of them in one place than a frame
@@ -119,7 +155,7 @@ fn checkVolumes(collector: anytype, world: *const World, rel: []const u8, volume
     try collector.add(.warn, rel, null, "{s}: {d} FogVolumes lie within air_distance ({d} m) of this one; a frame draws the {d} nearest the camera, so some can come and go in view", .{ labelOf(world, at, &label_buffer), most, reach, air.max_volumes });
 }
 
-/// Volumes a crowded place is looked for around.
+/// Volumes, or lamps, a crowded place is looked for around.
 const max_places = 512;
 
 /// The HDRI must stay in the project, exist, and decode.

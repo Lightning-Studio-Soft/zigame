@@ -630,7 +630,7 @@ test "frame report: many lamps' shadows in one pass are told as such, and contac
         .environment = .{ .entity = 4, .name = "Weather" },
     });
     try testing.expectEqualStrings("Drawing the lamps' shadows takes 11.0 ms of the GPU a frame.", found.findings[0].what);
-    try testing.expectEqualStrings("Lower `shadow_lights` on the Environment, or let lamps and what moves in their light stand still.", found.findings[0].next);
+    try testing.expectEqualStrings("Set a lower `shadow_lights` on the Environment (0 can be 16 of them), or let lamps and what moves in their light stand still.", found.findings[0].next);
     try testing.expectEqualStrings("The contact shadows take 9.0 ms of the GPU a frame (`contact_shadows` on Weather's Environment).", found.findings[1].what);
     try testing.expectEqualStrings("Lower `contact_shadows`, or set it to 0 on the Environment of Weather.", found.findings[1].next);
     try testing.expectEqual(@as(?u32, 4), found.findings[1].entity);

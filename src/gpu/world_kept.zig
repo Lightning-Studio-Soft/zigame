@@ -59,6 +59,7 @@ const gpu_types = @import("gpu_types.zig");
 const kept_draws = @import("kept_draws.zig");
 const kept_gather = @import("kept_gather.zig");
 const kept_hide = @import("kept_hide.zig");
+const lamp_count = @import("lamp_count.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const velocity_pass = @import("velocity_pass.zig");
@@ -318,9 +319,8 @@ fn fromNow(self: *const WorldRenderer, world: *const World) From {
 
 /// More lamps with shadows than eight of each are drawn from the table alone,
 /// and a picture taken once has to show them.
-fn asksForAtlas(world: *const World) bool {
-    const environment = components.environment_mod.active(world) orelse return false;
-    return environment.shadow_lights > 0;
+fn asksForAtlas(self: *const WorldRenderer, world: *const World) bool {
+    return lamp_count.Asked.of(world, self.effect_draw.casting).lamps > 0;
 }
 
 /// Whether the table is this frame's now.
@@ -338,7 +338,7 @@ fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec
         if (self.capturing) next.probes = before else if (before != now.probes) try placeInProbes(self, world);
         if (kept.from.?.views != now.views) try table.renewPictures(allocator, arena, &self.assets);
     } else {
-        if (kept.patient and !asksForAtlas(world) and !(if (kept.passed) |passed| tellsApart(self, world, passed, now) else false)) {
+        if (kept.patient and !asksForAtlas(self, world) and !(if (kept.passed) |passed| tellsApart(self, world, passed, now) else false)) {
             // Another world in between: the rows wait for theirs to come back.
             if (kept.from) |from| if (isSameWorld(from, now)) {
                 clearTable(self);

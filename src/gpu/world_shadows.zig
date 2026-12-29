@@ -21,6 +21,7 @@ const culling = @import("culling.zig");
 const forward = @import("forward_pipeline.zig");
 const kept_draws = @import("kept_draws.zig");
 const kept_gather = @import("kept_gather.zig");
+const lamp_count = @import("lamp_count.zig");
 const shadow = @import("shadow_system.zig");
 const shadow_atlas = @import("shadow_atlas.zig");
 const shadow_contact = @import("shadow_contact.zig");
@@ -34,6 +35,7 @@ const Mat = math.Mat;
 const Rect = shadow_keep.Rect;
 const Region = shadow_keep.Region;
 const GpuLight = @import("../scene/light/light.zig").GpuLight;
+const World = @import("../ecs/world.zig").World;
 const WorldRenderer = world_renderer.WorldRenderer;
 
 const most_suns = constants.MAX_SUN_CASCADES;
@@ -137,6 +139,8 @@ pub const Maps = struct {
     atlas_told: bool = false,
     /// The world its maps are of.
     atlas_world: u64 = 0,
+    /// The world of a line's last picture that got the atlas by itself (`lamp_count.zig`).
+    crowded: std.EnumArray(Line, u64) = .initFill(0),
     /// This frame's lamps, while the atlas is on.
     lamps: []const shadow_atlas.Lamp = &.{},
     /// Thousands of triangles this frame's maps are drawn with, by mesh
@@ -255,11 +259,25 @@ fn hasLamps(self: *const WorldRenderer, lights: []const GpuLight) bool {
     return self.light_entities.len == lights.len and maps.atlas_world == self.kept.from.?.world >> 40;
 }
 
+/// How many lamps and spots of `world` have their maps in the atlas; 0 is eight of each in
+/// maps of their own.
+fn lampsWanted(self: *WorldRenderer, world: *const World) u32 {
+    const maps = &self.shadow_maps;
+    const asked = lamp_count.Asked.of(world, self.effect_draw.casting);
+    if (!asked.by_scene) return asked.lamps;
+    // A level that streams in may bring the ninth lamp and take it away again, and so may a
+    // fire. Every shadow would change to and fro with it: once is enough.
+    const its = world.write_revision >> 40;
+    const crowded = maps.crowded.getPtr(maps.line);
+    if (asked.lamps > 0) crowded.* = its;
+    return if (crowded.* == its) lamp_count.by_itself else 0;
+}
+
 /// Let `frame` be looked up in the kept maps wherever they hold what it wants.
 /// True when it was, and what follows from `frame` has to follow from it anew.
-/// `wanted_lamps` (`Environment.shadow_lights`) above 0 gives so many lamps
-/// and spots their maps in the atlas, instead of eight of each.
-pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.ShadowFrameData, lights: []const GpuLight, camera: math.Vec, wanted_lamps: u32) !bool {
+/// Where `world` has more lamps and spots with a shadow than eight of each (`lamp_count.zig`),
+/// theirs are in the atlas.
+pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.ShadowFrameData, lights: []const GpuLight, camera: math.Vec, world: *const World) !bool {
     const maps = &self.shadow_maps;
     maps.triangles_by_mesh = null;
     // Choose before any probe or material binds the array. A live mirror
@@ -289,6 +307,8 @@ pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.S
         maps.atlas_told = false;
         maps.atlas_active = false;
     }
+    if (alone or begins) maps.crowded.set(line, 0);
+    const wanted_lamps = lampsWanted(self, world);
     if (self.capturing and self.capturing_again and wanted_lamps > 0 and hasLamps(self, lights)) {
         // A mirror that is drawn every frame looks into the lamps' maps as they stand,
         // or all of them would be drawn anew for it and once more for the picture. The
@@ -331,9 +351,9 @@ pub fn chooseShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *shadow.S
         const scale = 0.5 * self.view_up * @as(f32, @floatFromInt(self.frame_size.detailHeight()));
         const flat = self.view_depth[0] == 0 and self.view_depth[1] == 0 and self.view_depth[2] == 0;
         // Another world has other lamps under the same numbers.
-        const world = self.kept.from.?.world >> 40;
-        if (maps.atlas_world != world) if (maps.atlas) |atlas| atlas.forget();
-        maps.atlas_world = world;
+        const its = self.kept.from.?.world >> 40;
+        if (maps.atlas_world != its) if (maps.atlas) |atlas| atlas.forget();
+        maps.atlas_world = its;
         const lamps = try shadow_atlas.lampsOf(arena, lights, self.light_entities, camera, self.cull_view, scale, flat, maps.atlas);
         maps.lamps = lamps[0..@min(lamps.len, wanted_lamps, shadow_atlas.most_lights)];
         if (maps.atlas == null) {
@@ -963,4 +983,5 @@ test {
     _ = @import("shadow_changes_render_tests.zig");
     _ = @import("shadow_lamps_render_tests.zig");
     _ = @import("joined_parts_render_tests.zig");
+    _ = @import("ninth_lamp_render_tests.zig");
 }

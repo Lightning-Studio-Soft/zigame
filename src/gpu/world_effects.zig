@@ -10,6 +10,7 @@ const wgpu = @import("wgpu");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
 const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/world.zig").Entity;
 const Camera = @import("../scene/camera/camera.zig").Camera;
 const PointLight = @import("../scene/light/point.zig").PointLight;
 const GpuLight = @import("../scene/light/light.zig").GpuLight;
@@ -182,8 +183,9 @@ pub const WorldEffects = struct {
     bent: [4]f32 = nothing_bent,
     veils: [effects_screen.most_veils]parts.Veil = undefined,
     veil_count: usize = 0,
-    /// How many lights they threw on this picture.
+    /// How many lights they threw on this picture, and how many of those cast shadows.
     lights: usize = 0,
+    casting: usize = 0,
     /// What they are drawn over, once the first of them are: until the next
     /// picture they can be drawn again as they are (`countPixels`).
     laid_on: ?effects_draw.Behind = null,
@@ -271,6 +273,7 @@ pub const WorldEffects = struct {
         self.bent = nothing_bent;
         self.veil_count = 0;
         self.lights = 0;
+        self.casting = 0;
         self.seen.clearRetainingCapacity();
         // What a probe keeps is the place, not what happened there once.
         if (renderer.capturing) return;
@@ -401,7 +404,19 @@ pub const WorldEffects = struct {
             const light = try arena.create(PointLight);
             light.* = lightOf(one);
             try renderer.builder.addLight(light.light());
+            self.casting += @intFromBool(one.shadows);
         }
+        // They come after the scene's own lights, and each has a name as those have.
+        renderer.light_entities = try std.mem.concat(arena, Entity, &.{ renderer.light_entities, chosen.names[0..chosen.count] });
+    }
+
+    /// Who a light that casts shadows is from one picture to the next, among the scene's
+    /// entities: its map stays its own when an effect comes, goes or is nearer than another.
+    /// `order` is that of its turns, the newest first: they all stand in one place, so a fire
+    /// that loops has its map drawn once, not in every round. No entity has such a high number.
+    fn nameOf(instance: *const Instance, index: usize, order: u32) Entity {
+        const which = [3]u64{ instance.seen_as, index, order };
+        return @as(Entity, 1) << 31 | @as(u31, @truncate(std.hash.Wyhash.hash(0, std.mem.asBytes(&which))));
     }
 
     /// The lights of all that plays around `eye`, for the light that bounces
@@ -431,15 +446,17 @@ pub const WorldEffects = struct {
         const definition = instance.definition();
         for (definition.lights, 0..) |*part, index| {
             var turns = moment.turns(part.at, part.lasts);
-            while (turns.next()) |turn| {
-                if (parts.light(moment, index, turn, flash)) |one| chosen.add(one);
+            var order: u32 = 0;
+            while (turns.next()) |turn| : (order += 1) {
+                if (parts.light(moment, index, turn, flash)) |one| chosen.add(one, nameOf(instance, index, order));
             }
         }
         for (definition.emitters, 0..) |*from, index| {
             if (from.light.strength <= 0) continue;
             self.bringUp(system, instance);
             var carried: [parts.most_particle_lights]parts.LitPlace = undefined;
-            for (carried[0..parts.particleLights(moment, index, &carried, flash)]) |one| chosen.add(one);
+            // None of them casts a shadow, so nobody asks who it is.
+            for (carried[0..parts.particleLights(moment, index, &carried, flash)]) |one| chosen.add(one, std.math.maxInt(Entity));
         }
     }
 
@@ -460,6 +477,7 @@ pub const WorldEffects = struct {
     /// The strongest lights where the camera is, as many as there is room for.
     const Chosen = struct {
         places: [most_lights]parts.LitPlace = undefined,
+        names: [most_lights]Entity = undefined,
         count: usize = 0,
         most: usize,
         eye: [3]f32,
@@ -467,10 +485,11 @@ pub const WorldEffects = struct {
         look: ?*const Look = null,
 
         /// Keep `one`, in place of a weaker one when there are too many.
-        fn add(self: *Chosen, one: parts.LitPlace) void {
+        fn add(self: *Chosen, one: parts.LitPlace, name: Entity) void {
             if (self.look) |look| if (!look.sees(one.position, one.range)) return;
             if (self.count < self.most) {
                 self.places[self.count] = one;
+                self.names[self.count] = name;
                 self.count += 1;
                 return;
             }
@@ -478,7 +497,9 @@ pub const WorldEffects = struct {
             for (self.places[0..self.most], 0..) |*kept, index| {
                 if (self.weight(kept) < self.weight(&self.places[weakest])) weakest = index;
             }
-            if (self.weight(&one) > self.weight(&self.places[weakest])) self.places[weakest] = one;
+            if (self.weight(&one) <= self.weight(&self.places[weakest])) return;
+            self.places[weakest] = one;
+            self.names[weakest] = name;
         }
 
         fn weight(self: *const Chosen, one: *const parts.LitPlace) f32 {

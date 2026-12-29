@@ -332,7 +332,7 @@ Street lamps and windows light up by themselves when the sun goes down, not all 
 
 Up to 64 lamps and spots throw a shadow at once, the ones that matter most in the picture first. A fine shadow where a cup or a foot touches the ground keeps things from looking as if they float. *New in 1.1.* [Read more](RENDERING.md#more-lights-with-shadows)
 
-- **Where:** Ask for it. By hand: Shadow Lights and Contact Shadows in the scene's Environment. A scene starts with eight lamps and eight spots that throw one.
+- **Where:** Ask for it. By hand: Shadow Lights and Contact Shadows in the scene's Environment. A scene starts with eight lamps and eight spots that throw one, and with Bounced Light on one that has more gets up to sixteen.
 - **Say:** “Give every torch in the crypt its own shadow.”
 
 ### Light that bounces off walls and floors

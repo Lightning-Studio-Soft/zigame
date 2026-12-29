@@ -15,6 +15,7 @@ const std = @import("std");
 const math = @import("../math/vec.zig");
 const constants = @import("constants.zig");
 const culling = @import("culling.zig");
+const lamp_count = @import("lamp_count.zig");
 const shadow = @import("shadow_system.zig");
 const shadow_keep = @import("shadow_keep.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
@@ -24,7 +25,7 @@ const Mat = math.Mat;
 const Vec = math.Vec;
 
 /// The most lights with a shadow at once.
-pub const most_lights = 64;
+pub const most_lights = lamp_count.most;
 /// Lights the shader can look up: a light past these has no shadow.
 pub const most_known = 1024;
 pub const pages = 16;

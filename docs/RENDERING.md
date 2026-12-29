@@ -5647,12 +5647,22 @@ or from one 1.0.0 drew. The shadows are the same ones.
 
 ### More lights with shadows
 
-Eight point lights and eight spots have a shadow at once. `Environment.shadow_lights` above 0 asks for
-that many of both together, up to 64, the ones that matter most in the picture first
+Eight point lights and eight spots have a shadow at once, in maps of their own. `Environment.shadow_lights`
+above 0 asks for that many of both together, up to 64, the ones that matter most in the picture first
 (`shadow_system.shadowImportance`; a light whose reach is out of view comes after all in view). One that has
-its maps counts a tenth more, so that a shadow doesn't jump between two lamps while the camera bobs. At its
-default, 0, everything is as it was. The shader can look up a scene's first 1,024 lights, those without a
-shadow among them; a lamp after those has none.
+its maps counts a tenth more, so that a shadow doesn't jump between two lamps while the camera bobs. The
+shader can look up a scene's first 1,024 lights, those without a shadow among them; a lamp after those has none.
+
+**Where light bounces, up to sixteen by themselves** (`gpu/lamp_count.zig`). A ninth lamp shines through the
+walls, and which of the nine that is changes while the camera moves: with `bounced_light` on, half of a room
+jumped. So there a scene that holds more than eight point lights, or more than eight spots, gets up to sixteen
+of both together with `shadow_lights` at 0. What counts is what the scene holds with `cast_shadows` on, in view
+or not and lit or not, so nothing changes while one walks or switches a lamp; and an effect's light that casts
+shadows, while it is seen. Once a world had more, that stays until the world is left, or a level that streams in
+and a fire that burns down would change every shadow to and fro; a picture taken by itself goes by what is there
+then. With eight or fewer of each, and without bounced light, everything is as it was, and a number that is set
+always wins. `zigame check` warns where light bounces and that of more lamps meets in one place than have a
+shadow, with the number to set.
 
 - **One atlas** (`gpu/shadow_atlas.zig`): the spots' array with sixteen layers of 1024², 64 MiB, made the
   first time a scene asks. A layer is cut into squares of 1024 down to 64 texels. A spot has one, a
