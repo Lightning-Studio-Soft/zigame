@@ -207,6 +207,8 @@ pub const ShadowLight = struct {
         /// A point light's cube map, as far as it reaches.
         ball: Sphere,
     },
+    /// The way the sun shines, for the sun: the same to the last bit whichever way the camera looks.
+    sun: ?[3]f32 = null,
 
     /// Whether the shadow of a caster inside `box` can be seen this frame.
     fn reaches(self: *const ShadowLight, box: Box) bool {

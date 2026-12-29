@@ -744,6 +744,7 @@ pub fn otherDrawnWhat(arena: Allocator, drawn: *const report.Drawn) Text {
             .water => try print(arena, "The water of {s} takes", .{drawn.who.name}),
             .cloth => if (drawn.who.copies > 1) try print(arena, "The {f} Cloths of {s} take", .{ count(drawn.who.copies), drawn.who.name }) else try print(arena, "The cloth of {s} takes", .{drawn.who.name}),
             .crowd => if (drawn.who.copies > 1) try print(arena, "The {f} crowds take", .{count(drawn.who.copies)}) else try print(arena, "The crowd {s} takes", .{drawn.who.name}),
+            .copies => try print(arena, "The copies of {s} take", .{drawn.who.name}),
             .scattered, .thrown => try print(arena, "{c}{s} takes", .{ std.ascii.toUpper(drawn.who.name[0]), drawn.who.name[1..] }),
         },
         about(drawn.how),
@@ -765,6 +766,7 @@ pub fn otherDrawnNext(arena: Allocator, drawn: *const report.Drawn, of_run: bool
             "Set `impostor_distance` on the Crowds, so that those far away are cards, or lower `capacity`."
         else
             print(arena, "Set `impostor_distance` on the Crowd of {s}, so that those far away are cards, or lower `capacity`.", .{name}),
+        .copies => print(arena, "Lower `draw_distance` on the ModelScatter of {s}, or give its model fewer triangles.", .{name}),
         .thrown => "Throw fewer pieces: lower `rate` or `burst` of the emitters whose `draw` is mesh, or give them a `mesh` with fewer triangles.",
         .model, .scattered => "Have less of it grow: lower `density` or `draw_distance` in the TerrainScatter, or `density` in the `scatter` rules of the planet's graph.",
     };
@@ -790,6 +792,7 @@ pub fn drawnNote(arena: Allocator, drawn: *const report.Drawn) Text {
             .water => "water",
             .cloth => "cloth",
             .crowd => "a crowd's units",
+            .copies => "copies",
             .thrown => "flying pieces",
             .model, .scattered => "",
         };

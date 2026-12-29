@@ -167,7 +167,13 @@ pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow
         // The sun shines the way the depth of its maps grows.
         const depth = &cascades[0].view_proj;
         const margin = texel * @as(f32, if (frame.sun_penumbra > 0) soft_texels else hard_texels);
-        room.lights[count] = .{ .seen = culling.castersInto(&sight, .{ -depth[0][2], -depth[1][2], -depth[2][2], 0 }, margin), .holds = .{ .boxes = volumes } };
+        // The matrix is fitted to the view, and its last digits turn with it. The direction is the sun's alone.
+        const way = cascades[0].direction;
+        room.lights[count] = .{
+            .seen = culling.castersInto(&sight, .{ -depth[0][2], -depth[1][2], -depth[2][2], 0 }, margin),
+            .holds = .{ .boxes = volumes },
+            .sun = .{ way[0], way[1], way[2] },
+        };
         count += 1;
     }
     for (frame.spot_shadows[0..@min(frame.spot_shadow_count, constants.MAX_SPOT_SHADOWS)], 0..) |*spot, slot| {

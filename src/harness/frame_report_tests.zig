@@ -659,6 +659,15 @@ test "frame report: a see-through material is told to be drawn over itself less,
     );
 }
 
+test "frame report: the copies of a ModelScatter are told by its name, with what to change" {
+    try expectFirst(
+        .mesh,
+        "The copies of Rocks take about 19.0 ms of the GPU a frame: 1,323,109 triangles.",
+        "Lower `draw_distance` on the ModelScatter of Rocks, or give its model fewer triangles.",
+        &.{ .budget_ms = 16.6, .gpu_ms = 24, .drawn = &.{.{ .who = .{ .entity = 3, .name = "Rocks" }, .sort = .copies, .triangles = 1_323_109, .ms = 19, .how = .share }} },
+    );
+}
+
 test "frame report: copies that are drawn one by one are named, with the reason and what to do" {
     const pines = report.Apart{ .who = .{ .entity = 7, .name = "Pines", .copies = 41_200 }, .why = "their material is see-through", .next = "Give them a material that is solid." };
     const crates = report.Drawn{ .who = .{ .entity = 3, .name = "Crate", .copies = 8000 }, .mesh = "cube", .ms = 0.1 };

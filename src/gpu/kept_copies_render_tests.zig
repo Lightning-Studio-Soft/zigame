@@ -231,6 +231,58 @@ test "ModelScatter: a decal on the copies leaves them on the fast path, and lies
     }
 }
 
+test "ModelScatter: the shadows of the copies stand while the camera turns, and are the right ones" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    yard.renderer.setAssetUse(.measured);
+    const crates = try stack(&yard, 70);
+    // The eye stands in the middle of them: with every turn others are seen, and others throw into the picture.
+    yard.world.getComponentMut(crates, Transform).?.position = math.vec3(0, 0, 14);
+    var live = try Live.init(&yard);
+    defer live.target.deinit();
+    const models = &yard.renderer.height_scatter.models;
+    const way = struct {
+        fn way(turn: usize) [4]f32 {
+            const angle = @as(f32, @floatFromInt(turn)) * 0.3;
+            return .{ @sin(angle), -0.3, -@cos(angle), 0 };
+        }
+    }.way;
+    yard.stand(.{ 0, 1.6, 0 }, way(0)[0..3].*);
+    allocator.free(try live.picture());
+    try live.expectFast();
+    // The first turn tells the shadow maps of the casters of every direction. A map draws what comes in at its
+    // edge with any turn, so what is counted is what they are told, not what they draw.
+    yard.camera.forward = way(1);
+    for (0..2) |_| try yard.frame(&live.target);
+    const told = &yard.renderer.kept.table.throwers.changes;
+    const heard = told.count;
+    try expect(heard > 0);
+    const chosen = models.selected;
+    for (2..21) |turn| {
+        yard.camera.forward = way(turn);
+        for (0..2) |_| try yard.frame(&live.target);
+        errdefer std.debug.print("turn {d}: the shadow maps were told of {d} changes\n", .{ turn, told.count - heard });
+        try expectEqual(heard, told.count);
+    }
+    try expect(models.selected > chosen);
+
+    // The shadows are those of copies that are drawn one by one, from here too.
+    const kept = try live.picture();
+    defer allocator.free(kept);
+    try live.expectFast();
+    try expectEqual(heard, told.count);
+    const slow = try live.oneByOne();
+    defer allocator.free(slow);
+    try reference_picture.expectSame(slow, kept);
+
+    // From far away none of them casts, and the maps are told.
+    allocator.free(try live.picture());
+    const before = told.count;
+    yard.camera.pos[0] += 200;
+    for (0..2) |_| try yard.frame(&live.target);
+    try expect(told.count > before);
+}
+
 test "ModelScatter: copies that are drawn one by one are told, with the reason" {
     var yard = try Yard.init();
     defer yard.deinit();
@@ -241,13 +293,26 @@ test "ModelScatter: copies that are drawn one by one are told, with the reason" 
     allocator.free(try live.picture());
     try live.expectFast();
     try expectEqual(0, yard.renderer.height_scatter.models.apart.said.count());
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    // Kept, they are a row of their ModelScatter's.
+    const kept = try frame_costs.collect(&yard.renderer, arena_state.allocator(), &yard.world, .{ .camera = yard.camera.camera(), .width = yard.size[0], .height = yard.size[1] });
+    try expectEqual(0, kept.apart.len);
+    var rows: usize = 0;
+    for (kept.drawn) |*drawn| {
+        try expect(drawn.sort != .scattered);
+        if (drawn.sort != .copies) continue;
+        rows += 1;
+        try expectEqual(crates, drawn.who.entity.?);
+        try std.testing.expectEqualStrings("Crates", drawn.who.name);
+        try expect(drawn.triangles > 500);
+    }
+    try expectEqual(1, rows);
 
     yard.world.getComponentMut(crates, components.MaterialComponent).?.alpha = 0.5;
     allocator.free(try live.picture());
     const apart = &yard.renderer.height_scatter.models.apart;
     try expect(apart.said.contains(.see_through));
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
     const picture = try frame_costs.collect(&yard.renderer, arena_state.allocator(), &yard.world, .{ .camera = yard.camera.camera(), .width = yard.size[0], .height = yard.size[1] });
     try expectEqual(1, picture.apart.len);
     try std.testing.expectEqualStrings("Crates", picture.apart[0].who.name);
