@@ -130,7 +130,8 @@ pub fn checkScreen(file: []const u8) ?Finding {
     const source = wgsl.withoutByteOrderMark(file);
     if (source.len > max_bytes) return .{ .line = 1, .message = "the shader is larger than 256 KiB" };
     // The compiler ends a line at these, and an editor shows nothing: what stands behind one in a comment runs.
-    for ([_][]const u8{ "\u{85}", "\u{2028}", "\u{2029}" }) |line_break| if (std.mem.indexOf(u8, source, line_break)) |at|
+    // Spelled in bytes: in a string they'd be words of zigame's own that no font has a letter for.
+    for ([_][]const u8{ &.{ 0xc2, 0x85 }, &.{ 0xe2, 0x80, 0xa8 }, &.{ 0xe2, 0x80, 0xa9 } }) |line_break| if (std.mem.indexOf(u8, source, line_break)) |at|
         return .{ .line = wgsl.lineAt(source, at), .message = "a line break that no editor shows (U+0085, U+2028 or U+2029): take it out" };
     const signature = "write fn screen(in: Screen) -> vec3<f32>";
     var tokens: wgsl.Tokens = .{ .text = source };
