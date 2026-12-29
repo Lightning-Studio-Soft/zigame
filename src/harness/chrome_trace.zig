@@ -140,9 +140,14 @@ pub fn write(writer: *std.Io.Writer, spans: *const FrameSpans, options: Options)
         const layout = place(frame, &placed);
         drawn_until = start + layout.frame_ns;
         try writer.print(
-            ",\n{{\"name\":\"frame\",\"cat\":\"frame\",\"ph\":\"X\",\"ts\":{f},\"dur\":{f},\"pid\":{d},\"tid\":{d},\"args\":{{\"frame\":{d},\"allocations\":{d}}}}}",
+            ",\n{{\"name\":\"frame\",\"cat\":\"frame\",\"ph\":\"X\",\"ts\":{f},\"dur\":{f},\"pid\":{d},\"tid\":{d},\"args\":{{\"frame\":{d},\"allocations\":{d}",
             .{ micros(start), micros(layout.frame_ns), pid, tid, frame.number, frame.allocations },
         );
+        if (frame.picture) |picture| {
+            try writer.print(",\"tick_ns\":{d},\"render_ns\":{d},\"encode_ns\":{d},\"triangles\":{d},\"mesh_bytes\":{d},\"texture_bytes\":{d}", .{ picture.tick_ns, picture.render_ns, picture.encode_ns, picture.triangles, picture.mesh_bytes, picture.texture_bytes });
+            if (picture.gpu_ns) |ns| try writer.print(",\"gpu_ns\":{d}", .{ns});
+        }
+        try writer.writeAll("}}");
         for (placed[0..layout.count]) |item| {
             try writer.print(
                 ",\n{{\"name\":\"{s}\",\"cat\":\"system\",\"ph\":\"X\",\"ts\":{f},\"dur\":{f},\"pid\":{d},\"tid\":{d},\"args\":{{\"frame\":{d}}}}}",

@@ -112,7 +112,7 @@ pub fn partsOf(self: *WorldRenderer, entity: Entity, index: usize, mesh: *const 
     return partsFor(mesh, try self.detail.choices.show(self.allocator, .{ .entity = @intCast(entity), .primitive = @intCast(index) }, errors[0..mesh.level_count], allowed), fade);
 }
 
-fn partsFor(mesh: *const forward.MeshBuffer, shown: detail_choice.Shown, fade: f32) Parts {
+pub fn partsFor(mesh: *const forward.MeshBuffer, shown: detail_choice.Shown, fade: f32) Parts {
     const leaving = if (fade > 0) null else shown.leaving;
     var parts = Parts{ .meshes = .{ atLevel(mesh, shown.level), mesh.* }, .fades = .{ fade, 0 } };
     if (leaving) |level| {
@@ -124,9 +124,10 @@ fn partsFor(mesh: *const forward.MeshBuffer, shown: detail_choice.Shown, fade: f
     return parts;
 }
 
-fn atLevel(mesh: *const forward.MeshBuffer, level: u8) forward.MeshBuffer {
+pub fn atLevel(mesh: *const forward.MeshBuffer, level: u8) forward.MeshBuffer {
     var out = mesh.*;
     out.level_count = 0;
+    out.extra_count = 0;
     if (level == 0) return out;
     out.index_buffer = mesh.levels[level - 1].index_buffer;
     out.index_count = mesh.levels[level - 1].index_count;

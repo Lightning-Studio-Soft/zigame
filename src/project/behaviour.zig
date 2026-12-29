@@ -226,6 +226,20 @@ pub const table = [_]Change{
         .now = "in 3D a box Collider thinner than 10 cm is a body like any other, and so are thin tiles",
         .before = "in 3D a box Collider whose size is under 0.05 in any direction, so thinner than 10 cm, has no body and everything goes through it; a Tilemap with cells or a solid_depth thinner than that has none at all",
     },
+    .{
+        .name = "shaders_on_every_surface",
+        .title = "Your own shaders on terrain and on both sides",
+        .since = "1.1.0",
+        .now = "a material's own shader is drawn on a Terrain too, in place of its TerrainMaterials, and on both sides of a surface whose material is double_sided",
+        .before = "a Terrain is drawn as if its material had no shader of its own, and a surface with such a shader shows its front alone, double_sided or not",
+    },
+    .{
+        .name = "rules_grow_models",
+        .title = "Terrain that grows 3D models",
+        .since = "1.1.0",
+        .now = "a TerrainScatter rule whose mesh is a 3D model grows copies of it, and with solid they stop bodies and rays",
+        .before = "a TerrainScatter rule whose mesh is a 3D model grows nothing: none is drawn, and none is in anything's way",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -255,6 +269,8 @@ pub const Set = struct {
     shadows_meet_casters: bool = true,
     glass_lets_light_in: bool = true,
     thin_boxes_are_solid: bool = true,
+    shaders_on_every_surface: bool = true,
+    rules_grow_models: bool = true,
 };
 
 comptime {

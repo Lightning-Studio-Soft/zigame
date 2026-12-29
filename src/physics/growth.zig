@@ -12,6 +12,7 @@
 const std = @import("std");
 const scatter = @import("../terrain/scatter.zig");
 const terrain_scatter = @import("../components/terrain_scatter.zig");
+const asset_path = @import("../assets/asset_path.zig");
 
 const ScatterRule = terrain_scatter.ScatterRule;
 
@@ -35,8 +36,25 @@ pub const Form = enum(u32) {
     sheet,
     /// A trunk.
     post,
+    /// From `form_count` on: a model of the project's (`Model.form`).
+    _,
 };
 pub const form_count = @typeInfo(Form).@"enum".field_names.len;
+
+/// A model of the project's as a body meets it: a few of its triangles, there once for all its copies.
+pub const Model = struct {
+    /// No other model has it, and neither has this one once its file is another.
+    form: Form,
+    /// Metres along the longest side of its box. Its corners and its box are
+    /// multiples of that, so a model of a millimetre that is drawn a metre large
+    /// is as good a shape as one of a metre.
+    unit: f32,
+    corners: []const [3]f32,
+    triangles: []const u32,
+    bounds: Bounds,
+    /// Metres from its own origin to the furthest corner of its box.
+    radius: f32,
+};
 
 /// Metres of radius from which a `sphere` is made of its triangles.
 pub const boulder_from: f32 = 1.5;
@@ -84,7 +102,7 @@ pub const Bounds = struct {
 };
 
 /// The meshes a rule may name, as the renderer knows them.
-const Mesh = enum { cube, sphere, plane, cylinder, cone, torus };
+const Mesh = enum { cube, sphere, plane, cylinder, cone, torus, model };
 
 /// What a solid rule grows: what every place of it has in common.
 pub const Kind = struct {
@@ -94,17 +112,33 @@ pub const Kind = struct {
     trunk_width: f32,
     /// How tall that is.
     height: f32,
+    /// What it is a copy of, for a `model`.
+    model: ?*const Model = null,
 
     /// Null for a rule nothing of which stops a body: it says so, or nothing of it
     /// is ever drawn.
     pub fn of(rule: *const ScatterRule) ?Kind {
+        return ofRule(rule, null);
+    }
+
+    /// `of`, with the model the rule names, once it was read.
+    pub fn ofRule(rule: *const ScatterRule, model: ?*const Model) ?Kind {
         if (rule.solid == .none or scatter.pitchOf(rule) == null) return null;
         if (!(rule.draw_distance > 0) or !std.math.isFinite(rule.draw_distance)) return null;
-        const mesh = std.meta.stringToEnum(Mesh, rule.getMesh()) orelse return null;
+        // A trunk is a post whatever its crown looks like.
+        const named = std.meta.stringToEnum(Mesh, rule.getMesh());
+        if (named == .model) return null;
+        const mesh = if (isModel(rule.getMesh())) Mesh.model else named orelse return null;
+        if (mesh == .model and rule.solid == .whole and model == null) return null;
         const height = @abs(rule.scale[1]);
         const trunk = rule.solid == .trunk;
         if (trunk and !(height > thinnest and rule.trunk_width > thinnest and std.math.isFinite(rule.trunk_width))) return null;
-        return .{ .mesh = mesh, .trunk = trunk, .trunk_width = rule.trunk_width, .height = height };
+        return .{ .mesh = mesh, .trunk = trunk, .trunk_width = rule.trunk_width, .height = height, .model = model };
+    }
+
+    /// Copies of a model, each as it was put.
+    pub fn ofCopies(model: *const Model) Kind {
+        return .{ .mesh = .model, .trunk = false, .trunk_width = 0, .height = 1, .model = model };
     }
 
     /// Metres of the terrain's own space the furthest part of one may be from the
@@ -115,6 +149,7 @@ pub const Kind = struct {
         // One that leans has its top to the side of its foot.
         const leaning: f32 = if (rule.tilt > 0) tall else 0;
         if (self.trunk) return (leaning + self.trunk_width) * larger;
+        if (self.mesh == .model) return self.model.?.radius * @max(tall, @abs(finiteOr(rule.scale[0], 1)), @abs(finiteOr(rule.scale[2], 1))) * larger;
         const across = @abs(finiteOr(rule.scale[0], 1)) + @abs(finiteOr(rule.scale[2], 1));
         const wide: f32 = switch (self.mesh) {
             .plane => sheet_side,
@@ -122,6 +157,12 @@ pub const Kind = struct {
             else => 1,
         };
         return (leaning + across * wide) * larger;
+    }
+
+    /// How far up or down one may reach from the point it stands on, before the rule sinks it.
+    pub fn tallOf(self: Kind, rule: *const ScatterRule) f32 {
+        const tall = @abs(finiteOr(rule.scale[1], 1)) * 2;
+        return if (self.mesh == .model and !self.trunk) @max(tall, self.reachOf(rule)) else tall;
     }
 
     /// The thing at a place, in the space of a body that stands where the terrain's
@@ -132,7 +173,9 @@ pub const Kind = struct {
         const along_y = stretched(placed.axis_y, stretch);
         const along_z = stretched(placed.axis_z, stretch);
         const sizes = [3]f32{ lengthOf(along_x), lengthOf(along_y), lengthOf(along_z) };
-        for (sizes) |size| if (!(size <= longest)) return null;
+        // What is modelled small may be drawn larger by as much.
+        const own = if (self.mesh == .model and !self.trunk) self.model.?.unit else 1;
+        for (sizes) |size| if (!(size * @min(own, 1) <= longest)) return null;
         // Its own turn, with its height kept where it points: a terrain that is
         // stretched unevenly may lean the other two against each other.
         const up = unit(along_y, sizes[1]) orelse return null;
@@ -175,17 +218,41 @@ pub const Kind = struct {
                 form = .ring;
                 scale = sizes;
             },
+            .model => {
+                form = self.model.?.form;
+                lift = 0;
+                for (&scale, sizes) |*by, size| by.* = size * own;
+                // A copy that is turned inside out stays so.
+                if (front[0] * along_z[0] + front[1] * along_z[1] + front[2] * along_z[2] < 0) scale[2] = -scale[2];
+            },
         }
-        for (scale) |size| if (!(size >= thinnest)) return null;
+        for (scale) |size| if (!(@abs(size) >= thinnest)) return null;
 
         var position: [3]f32 = undefined;
         for (&position, placed.position, stretch, along_y, anchor) |*lane, at, by, tall, from| lane.* = (at * by - from) + tall * lift;
-        const half = halfExtents(form, axes, scale);
-        for (position, half) |at, reach| if (!std.math.isFinite(at) or !std.math.isFinite(reach)) return null;
-        bounds.add(position, half);
+        var middle = position;
+        var half: [3]f32 = undefined;
+        if (form == .post or self.mesh != .model) {
+            half = halfExtents(form, axes, scale);
+        } else {
+            const box = &self.model.?.bounds;
+            var size: [3]f32 = undefined;
+            for (axes, scale, box.min, box.max, &size) |axis, by, low, high, *whole| {
+                whole.* = (high - low) * by;
+                for (&middle, axis) |*lane, share| lane.* += share * by * (low + high) * 0.5;
+            }
+            half = halfExtents(.box, axes, size);
+        }
+        for (position, middle, half) |at, about, reach| if (!std.math.isFinite(at) or !std.math.isFinite(about) or !std.math.isFinite(reach)) return null;
+        bounds.add(middle, half);
         return .{ .position = position, .rotation = quaternionOf(axes), .scale = scale, .form = form, .width = 2 * @max(half[0], half[2]) };
     }
 };
+
+/// Whether a rule's mesh is a file of the project's.
+pub fn isModel(mesh: []const u8) bool {
+    return asset_path.kindOf(asset_path.parseRef(mesh).path) == .gltf;
+}
 
 /// Half of what a form takes up along x, y and z.
 fn halfExtents(form: Form, axes: [3][3]f32, scale: [3]f32) [3]f32 {
@@ -199,6 +266,8 @@ fn halfExtents(form: Form, axes: [3][3]f32, scale: [3]f32) [3]f32 {
             .ball, .pebble, .boulder => @sqrt(wide * wide + tall * tall + deep * deep),
             .drum, .cone, .post => @sqrt(wide * wide + deep * deep) + @abs(tall),
             .ring => 1.3 * @sqrt(wide * wide + deep * deep) + 0.3 * @abs(tall),
+            // A model has a box of its own.
+            _ => unreachable,
         };
     }
     return half;
@@ -290,7 +359,7 @@ pub fn solidOf(allocator: std.mem.Allocator, form: Form) error{OutOfMemory}!?Sol
     var triangles: std.ArrayList(u32) = .empty;
     errdefer triangles.deinit(allocator);
     switch (form) {
-        .box, .ball, .sheet, .post => return null,
+        .box, .ball, .sheet, .post, _ => return null,
         .drum => for (0..segments) |step| {
             const at = turned(step * (parts / segments));
             try corners.append(allocator, scaledPoint(.{ at[0], 1, at[1] }, 0.5));

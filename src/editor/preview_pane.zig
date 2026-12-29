@@ -684,6 +684,7 @@ pub const direct_edit_prefix = history.prefix.direct_edit;
 const preview_input = @import("preview_input.zig");
 const preview_gizmo = @import("preview_gizmo.zig");
 const preview_drop = @import("preview_drop.zig");
+const preview_copies = @import("preview_copies.zig");
 const preview_sheets = @import("preview_sheets.zig");
 const preview_commands = @import("preview_commands.zig");
 const preview_play = @import("preview_play.zig");
@@ -701,6 +702,7 @@ pub const source_files = [_][]const u8{
     "preview_input.zig",
     "preview_gizmo.zig",
     "preview_drop.zig",
+    "preview_copies.zig",
     "preview_sheets.zig",
     "preview_commands.zig",
     "preview_play.zig",
@@ -1708,6 +1710,7 @@ pub const PreviewPane = struct {
         // in progress and must not be under anything.
         self.drawDropPill(free.bounds, scene);
         self.drawLockHint(free.bounds, scene);
+        preview_copies.drawHint(self, free.bounds, scene);
     }
 
     // ─── Lanes ──────────────────────────────

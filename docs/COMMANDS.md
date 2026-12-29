@@ -766,6 +766,11 @@ zig-out/bin/zigame planet <dir> stats [--json]              # every Planet / Ter
                                                # cost, edits, collision bodies, the digest (docs/PROCGEN.md)
 zig-out/bin/zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R]   # drop the generated chunks (in a region, or all) and build them again
 zig-out/bin/zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R]   # one edit, appended to the edit log file and the scene saved; exit 1 when it could not be
+zig-out/bin/zigame copies <dir> ls <id> [--at x,y,z] [--radius R] [--limit N] [--json]   # the copies of a ModelScatter: how many its .places file has, and where they
+                                               # stand, in metres and degrees of the level; with --at the nearest first (docs/RENDERING.md)
+zig-out/bin/zigame copies <dir> place <id> --at x,y,z [--standing] [--turn D] [--scale S]   # one more, turned D degrees about up and S times its size; --standing: the point
+                                               # is on the ground and the model stands on it. Makes the file when there is none, one checkpoint
+zig-out/bin/zigame copies <dir> remove <id> --at x,y,z [--radius R]   # the one the point is on, or the nearest within 2 m; with --radius every one within it
 zig-out/bin/zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit p] [--update-golden] [--no-new-golden] [--no-pictures] [--no-native]   # the project's tests/*.lua play tests,
                                                # a long suite's files side by side; --scene: the scene each file starts from; --no-pictures: a test that asks about a picture is skipped, never passed; --no-new-golden: so is one whose golden is not there yet; --no-native: no native code
 zig-out/bin/zigame play-look <dir> "<moment>"... [--size WxH] [--sheet] [--out p] [--json]      # play a list of moments from the start and picture each (docs/TESTING.md ->

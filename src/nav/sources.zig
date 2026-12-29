@@ -43,6 +43,8 @@ const Shape = shapes_mod.Shape;
 const Placement = shapes_mod.Placement;
 const MeshIndex = shapes_mod.MeshIndex;
 const HeightGround = height_ground.HeightGround;
+const copies_ground = @import("copies_ground.zig");
+const CopiesGround = copies_ground.CopiesGround;
 const VoxelGround = voxel_ground.VoxelGround;
 const ChunkWorld = voxel_ground.ChunkWorld;
 pub const Bounds = shapes_mod.Bounds;
@@ -102,6 +104,8 @@ pub const Reader = struct {
     /// What grows solid on that map, or null while nothing does. It is borrowed
     /// until the level changes, and asked for again before every build.
     growth: ?*const fn (context: *anyopaque, entity: Entity) ?height_ground.Growth = null,
+    /// The copies of a `ModelScatter` that are solid; null for one without.
+    copies: ?*const fn (context: *anyopaque, entity: Entity) ?copies_ground.Copies = null,
     /// The voxels of a `Planet` or a `TerrainVolume`, or null while there are
     /// none or nobody can stand on them.
     voxels: ?*const fn (context: *anyopaque, entity: Entity) ?*const ChunkWorld = null,
@@ -115,7 +119,7 @@ pub const Reader = struct {
     engaged: Engaged = .{},
 };
 
-pub const Kind = enum(u8) { collider, terrain, area, planet, volume, tiles };
+pub const Kind = enum(u8) { collider, terrain, area, planet, volume, tiles, copies };
 
 /// How a thing gets about.
 const Motion = enum(u8) {
@@ -216,6 +220,7 @@ pub const Source = struct {
     what: What = .nothing,
     model: ?*Model = null,
     ground: ?*HeightGround = null,
+    copies: ?*CopiesGround = null,
     /// The number of the height map under `ground`: an address may be used again.
     map_id: u64 = 0,
     voxels: ?*VoxelGround = null,
@@ -290,6 +295,8 @@ pub const Sources = struct {
     diggable: std.ArrayList(u32) = .empty,
     /// Those on a height map, which belongs to somebody else.
     mapped: std.ArrayList(u32) = .empty,
+    /// Those whose model and places do.
+    copied: std.ArrayList(u32) = .empty,
     dug: std.ArrayList(Bounds) = .empty,
     models: std.StringArrayHashMapUnmanaged(Used) = .empty,
     areas: Areas = .{},
@@ -316,6 +323,7 @@ pub const Sources = struct {
         self.wide.deinit(self.allocator);
         self.diggable.deinit(self.allocator);
         self.mapped.deinit(self.allocator);
+        self.copied.deinit(self.allocator);
         self.dug.deinit(self.allocator);
         self.models.deinit(self.allocator);
         self.changes.deinit(self.allocator);
@@ -335,6 +343,7 @@ pub const Sources = struct {
         self.wide.clearRetainingCapacity();
         self.diggable.clearRetainingCapacity();
         self.mapped.clearRetainingCapacity();
+        self.copied.clearRetainingCapacity();
         self.changes.clearRetainingCapacity();
         self.areas = .{};
         self.cursors = @splat(0);
@@ -432,6 +441,7 @@ pub const Sources = struct {
     /// go of it, since the last look.
     pub fn refresh(self: *Sources, world: *const World, reader: *const Reader) Allocator.Error!void {
         try self.followMaps(world, reader);
+        try self.followCopies(world, reader);
         try self.followDigs(world, reader);
     }
 
@@ -510,6 +520,19 @@ pub const Sources = struct {
             }
             // The same rules, wherever they stand in the world's memory now.
             ground.growth = grown;
+        }
+    }
+
+    /// The same for copies: their model or their places may have been read again.
+    fn followCopies(self: *Sources, world: *const World, reader: *const Reader) Allocator.Error!void {
+        var at = self.copied.items.len;
+        while (at > 0) {
+            at -= 1;
+            const index = self.copied.items[at];
+            const key = self.list.items[index].key;
+            const ground = self.list.items[index].copies.?;
+            const now = if (carries(world, key)) copiesOf(reader, key.entity) else null;
+            if (now == null or now.?.signature != ground.copies.signature) try self.takeAnew(world, reader, index);
         }
     }
 
@@ -653,16 +676,21 @@ pub const Sources = struct {
         if (source.ground != null) {
             if (std.mem.indexOfScalar(u32, self.mapped.items, index)) |at| _ = self.mapped.orderedRemove(at);
         }
+        if (source.copies != null) {
+            if (std.mem.indexOfScalar(u32, self.copied.items, index)) |at| _ = self.copied.orderedRemove(at);
+        }
         self.discard(source);
     }
 
     fn discard(self: *Sources, source: *Source) void {
         if (source.model) |model| self.release(model);
         if (source.ground) |ground| self.allocator.destroy(ground);
+        if (source.copies) |ground| self.allocator.destroy(ground);
         if (source.voxels) |voxels| voxels.letGo();
         if (source.what == .blocks) self.allocator.free(source.what.blocks);
         source.model = null;
         source.ground = null;
+        source.copies = null;
         source.voxels = null;
         source.what = .nothing;
     }
@@ -682,6 +710,7 @@ pub const Sources = struct {
         try self.changes.ensureUnusedCapacity(self.allocator, 2);
         try self.diggable.ensureUnusedCapacity(self.allocator, 1);
         try self.mapped.ensureUnusedCapacity(self.allocator, 1);
+        try self.copied.ensureUnusedCapacity(self.allocator, 1);
         // The new triangles first: the old ones may be the same. The number of
         // its kind of ground can go to the kind it is now.
         var made: Source = .{ .key = self.list.items[index].key };
@@ -705,6 +734,7 @@ pub const Sources = struct {
         source.layer = made.layer;
         source.model = made.model;
         source.ground = made.ground;
+        source.copies = made.copies;
         source.map_id = made.map_id;
         source.voxels = made.voxels;
         source.what = made.what;
@@ -714,6 +744,7 @@ pub const Sources = struct {
         source.boxed = made.boxed;
         if (source.voxels != null) self.diggable.appendAssumeCapacity(index);
         if (source.ground != null) self.mapped.appendAssumeCapacity(index);
+        if (source.copies != null) self.copied.appendAssumeCapacity(index);
         if (source.refused) return;
         self.bin(source, index) catch |err| {
             self.unbin(source, index);
@@ -736,6 +767,7 @@ pub const Sources = struct {
             // An entity with both is a planet.
             .volume => if (world.hasComponent(key.entity, components.Planet)) null else lookAtVoxels(world, reader, key.entity),
             .tiles => lookAtTiles(world, reader, key.entity),
+            .copies => lookAtCopies(world, reader, key.entity),
         };
     }
 
@@ -745,6 +777,13 @@ pub const Sources = struct {
             .collider => if (reader.lay.flat) try self.makeFlat(world, reader, source, seen) else try self.makeCollider(world, reader, source, seen),
             .terrain => try self.makeTerrain(world, reader, source, seen),
             .tiles => try self.makeTiles(reader, source, seen),
+            .copies => {
+                const copies = copiesOf(reader, entity) orelse return;
+                const ground = try self.allocator.create(CopiesGround);
+                ground.* = .init(copies, .of(seen.pose.position, seen.pose.rotation, copies.stretch));
+                source.copies = ground;
+                source.what = .{ .shape = ground.shape() };
+            },
             .planet, .volume => {
                 const voxels = voxelsOf(reader, entity) orelse return;
                 // Physics stands it at its own size, whatever the entity's scale.
@@ -1265,6 +1304,7 @@ fn entitiesOf(world: *const World, kind: Kind) []const Entity {
         .planet => world.entitiesWith(components.Planet),
         .volume => world.entitiesWith(components.TerrainVolume),
         .tiles => world.entitiesWith(components.Tilemap),
+        .copies => world.entitiesWith(components.ModelScatter),
     };
 }
 
@@ -1281,6 +1321,13 @@ fn growthOf(reader: *const Reader, entity: Entity) ?height_ground.Growth {
     return read(reader.context, entity);
 }
 
+/// The copies of an entity's model that are solid.
+fn copiesOf(reader: *const Reader, entity: Entity) ?copies_ground.Copies {
+    if (reader.lay.flat) return null;
+    const read = reader.copies orelse return null;
+    return read(reader.context, entity);
+}
+
 fn signatureOf(grown: ?height_ground.Growth) u64 {
     return if (grown) |some| some.signature else 0;
 }
@@ -1294,6 +1341,7 @@ fn carries(world: *const World, key: Key) bool {
         .planet => world.hasComponent(key.entity, components.Planet),
         .volume => world.hasComponent(key.entity, components.TerrainVolume),
         .tiles => world.hasComponent(key.entity, components.Tilemap),
+        .copies => world.hasComponent(key.entity, components.ModelScatter),
     };
 }
 
@@ -1402,6 +1450,14 @@ fn lookAtTiles(world: *const World, reader: *const Reader, entity: Entity) ?Look
     hasher.update(std.mem.asBytes(&[_]i32{ map.solid_first, map.solid_last }));
     hasher.update(std.mem.asBytes(&[_]f32{ map.solid_depth, map.cell_size[0], map.cell_size[1] }));
     hasher.update(std.mem.asBytes(&map.edit_revision));
+    hashArea(&hasher, world, entity);
+    return .{ .hash = hasher.final(), .pose = poseOf(world, reader, entity) };
+}
+
+fn lookAtCopies(world: *const World, reader: *const Reader, entity: Entity) ?Look {
+    const copies = copiesOf(reader, entity) orelse return null;
+    var hasher = std.hash.Wyhash.init(6);
+    hasher.update(std.mem.asBytes(&copies.signature));
     hashArea(&hasher, world, entity);
     return .{ .hash = hasher.final(), .pose = poseOf(world, reader, entity) };
 }

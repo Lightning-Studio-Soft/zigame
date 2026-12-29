@@ -154,6 +154,45 @@ test "texture_need: no pixel of any box from anywhere reads a finer level than t
     }
 }
 
+test "texture_need: many copies together need what the finest of them does, though most are not looked at" {
+    var prng = std.Random.DefaultPrng.init(11);
+    const random = prng.random();
+    const box = Box{ .min = .{ -0.5, -0.2, -1 }, .max = .{ 0.5, 0.2, 1 } };
+    for (0..60) |round| {
+        const angle = random.float(f32) * 6;
+        const shot = Shot{
+            .eye = .{ random.float(f32) * 40 - 20, random.float(f32) * 4, random.float(f32) * 40 - 20 },
+            .forward = .{ @cos(angle), 0, @sin(angle) },
+            .fov_y = 0.4 + random.float(f32) * 1.4,
+        };
+        var view = shot.seen();
+        if (round % 5 == 0) view.flat = true;
+        var together = texture_need.Copies{};
+        try std.testing.expectEqual(null, together.sight());
+        var finest: f32 = std.math.inf(f32);
+        var widest: f32 = std.math.inf(f32);
+        for (0..200) |_| {
+            const scale = [3]f32{ 0.3 + random.float(f32) * 3, 0.3 + random.float(f32) * 3, 0.3 + random.float(f32) * 3 };
+            const at = [3]f32{ random.float(f32) * 80 - 40, random.float(f32) * 3, random.float(f32) * 80 - 40 };
+            const model = math.mul(math.mul(math.scaling(scale[0], scale[1], scale[2]), math.rotationY(random.float(f32) * 6)), math.translation(at[0], at[1], at[2]));
+            const half = [3]f32{ 0.5 * scale[0], 0.2 * scale[1], 1 * scale[2] };
+            const radius = @sqrt(half[0] * half[0] + half[1] * half[1] + half[2] * half[2]);
+            const to = [3]f32{ at[0] - shot.eye[0], at[1] - shot.eye[1], at[2] - shot.eye[2] };
+            const away = @max(@sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]) - radius, 0);
+            // One that is right behind the eye is in no picture.
+            const ahead = to[0] * shot.forward[0] + to[2] * shot.forward[2];
+            const in_view = ahead > radius;
+            const seen = texture_need.sightOf(&view, box, model, in_view);
+            finest = @min(finest, seen.pixel);
+            widest = @min(widest, seen.pixel * seen.wider);
+            together.add(&view, box, model, away, @max(scale[0], scale[1], scale[2]), in_view);
+        }
+        const answer = together.sight().?;
+        try std.testing.expectEqual(finest, answer.pixel);
+        try std.testing.expectApproxEqRel(widest, answer.pixel * answer.wider, 1e-5);
+    }
+}
+
 test "texture_need: a wall in front of the camera has the level the sampler takes in its middle, also up close" {
     for ([_]f32{ 0.5, 2, 9, 80 }) |away| {
         const shot = Shot{ .eye = .{ 0, 0, away }, .forward = .{ 0, 0, -1 } };

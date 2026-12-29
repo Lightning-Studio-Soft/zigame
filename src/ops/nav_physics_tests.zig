@@ -357,6 +357,11 @@ test "navmesh physics: with a body and without one, who walks through a dense wo
     var fixture = try level.open(2);
     defer fixture.deinit();
     try writeHills(&fixture);
+    try walkAcross(&fixture, .{ -28, 0, -24 }, .{ 28, 0, 24 });
+}
+
+/// Somebody with a body goes from `from` to `to`, and somebody without one across their way: neither is ever in anything.
+fn walkAcross(fixture: *Fixture, from: [3]f32, to: [3]f32) !void {
     const session = fixture.session;
     try session.ops().setPlayState(.playing);
     session.tick(1.0 / 60.0);
@@ -364,8 +369,8 @@ test "navmesh physics: with a body and without one, who walks through a dense wo
     const names = [_][]const u8{ "Walker", "Ghost" };
     for (names, [_]f32{ 1, -1 }, 0..) |name, way, number| {
         var ask = try nav_ops.ask(session, true);
-        const start = try ask.nearest(&.{}, .{ .point = .{ -28 * way, 0, -24 } }, 4) orelse return error.NoRoom;
-        const end = try ask.nearest(&.{}, .{ .point = .{ 28 * way, 0, 24 } }, 4) orelse return error.NoRoom;
+        const start = try ask.nearest(&.{}, .{ .point = .{ from[0] * way, from[1], from[2] } }, 4) orelse return error.NoRoom;
+        const end = try ask.nearest(&.{}, .{ .point = .{ to[0] * way, to[1], to[2] } }, 4) orelse return error.NoRoom;
         const entity = try world.createNamedEntity(name);
         try world.setComponent(entity, Transform, .{ .position = math.vec3(start[0], start[1] + @as(f32, if (number == 0) 1 else 0), start[2]) });
         if (number == 0) try world.setComponent(entity, components.CharacterBody, .{});
@@ -393,6 +398,34 @@ test "navmesh physics: with a body and without one, who walks through a dense wo
     if (arrived < names.len) fixture.tell();
     try testing.expectEqual(names.len, arrived);
     try testing.expectEqual(0, touched);
+}
+
+test "navmesh physics: with a body and without one, who walks among the copies of a model gets past every one" {
+    var level: Level = .{};
+    try level.block(.{ -40, -1, -40 }, .{ 40, 0, 40 });
+    const writer = try level.begin("Stones", .{ 0, 0.5, 0 });
+    try writer.writeAll(",\"ModelScatter\":{\"mesh\":\"assets/stone.glb\",\"places\":\"assets/stones.places\",\"solid\":true}");
+    var fixture = try level.open(2);
+    defer fixture.deinit();
+    const session = fixture.session;
+    const mesh = try @import("../assets/fixtures.zig").boxGlb(allocator, .{ 1, 1, 1 });
+    defer allocator.free(mesh);
+    try session.project.writeFile("assets/stone.glb", mesh);
+    var transforms: [100]Transform = undefined;
+    for (&transforms, 0..) |*transform, index| {
+        const turn = @as(f32, @floatFromInt(index)) * 0.4;
+        // Every other row is half a gap further on: nobody comes through straight.
+        const aside: f32 = if (index / 10 % 2 == 0) 0 else 2.5;
+        transform.* = .{
+            .position = math.vec3(@as(f32, @floatFromInt(index % 10)) * 5 - 25 + aside, 0, @as(f32, @floatFromInt(index / 10)) * 5 - 22.5),
+            .rotation = .{ 0, @sin(turn), 0, @cos(turn) },
+            .scale = math.vec3(1, 1.5, 1),
+        };
+    }
+    const file = try @import("../assets/places.zig").encode(allocator, &transforms);
+    defer allocator.free(file);
+    try session.project.writeFile("assets/stones.places", file);
+    try walkAcross(&fixture, .{ -28, 0, -28 }, .{ 28, 0, 28 });
 }
 
 test "navmesh physics: a rock that went with the ground dug from under it is in nobody's way, over all it was wide" {

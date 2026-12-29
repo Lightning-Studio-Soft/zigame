@@ -494,6 +494,7 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
         .textures = picture.textures,
         .decals = picture.decals,
         .under_decals = picture.under_decals,
+        .apart = picture.apart,
     };
     if (session.project.manifest().rendering) |settings| {
         if (settings.resolution) |resolution| facts.scene.holds_rate = resolution.frame_rate > 0;

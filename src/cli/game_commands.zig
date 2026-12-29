@@ -8,6 +8,7 @@ const api = @import("../ops/api.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const planet_command = @import("planet_command.zig");
+const copies_command = @import("copies_command.zig");
 const host_mode = @import("../audio/host_mode.zig");
 const mcp_tools = @import("../mcp/tools.zig");
 const net_address = @import("net_address.zig");
@@ -478,6 +479,19 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
         },
     }
     return exit_ok;
+}
+
+/// `zigame copies <dir> ls|place|remove <id>`: the copies of a `ModelScatter`.
+pub fn runCopies(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const entity = (try parseEntity(invocation.rest()[0], out)) orelse return exit_usage;
+    const arena = init.arena.allocator();
+    const request = (try copies_command.requestOf(arena, &invocation, entity, out)) orelse return exit_usage;
+    const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    return copies_command.run(session.ops(), arena, request, invocation.json, out) catch |err| switch (err) {
+        error.WriteFailed => |gone| return gone,
+        else => |refused| return describeOpsError(refused, out),
+    };
 }
 
 /// `zigame rumble <dir>`: the `rumble` op with hands on it, like `zigame sound`

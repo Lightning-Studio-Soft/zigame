@@ -630,9 +630,11 @@ test {
     _ = @import("mcp/run_lua_tool_tests.zig");
     // The crowd tools (Phase 25) through the agent's handler, same reason.
     _ = @import("mcp/crowd_tool_tests.zig");
+    _ = @import("mcp/copies_tools_tests.zig");
     _ = @import("cli/lua_command.zig");
     _ = @import("cli/features_command.zig");
     _ = @import("cli/planet_command.zig");
+    _ = @import("cli/copies_command.zig");
     // The command line's trust question.
     _ = @import("cli/trust_prompt.zig");
     _ = @import("cli/trust_open.zig");

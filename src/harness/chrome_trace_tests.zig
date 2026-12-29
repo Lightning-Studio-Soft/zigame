@@ -32,6 +32,18 @@ fn render(ring: *const FrameSpans, options: chrome_trace.Options) ![]u8 {
     return out.toOwnedSlice();
 }
 
+test "a rendered bench trace keeps per-frame CPU, GPU and geometry readings" {
+    var ring = try twoFrames();
+    defer ring.deinit(allocator);
+    ring.frames[0].picture = .{ .tick_ns = 99, .render_ns = 410, .encode_ns = 122, .gpu_ns = 400, .triangles = 2000, .mesh_bytes = 12345, .texture_bytes = 789 };
+    const bytes = try render(&ring, .{});
+    defer allocator.free(bytes);
+    const summary = try chrome_trace.check(allocator, bytes);
+    try expectEqual(2, summary.frames);
+    try expect(std.mem.indexOf(u8, bytes, "\"encode_ns\":122") != null);
+    try expect(std.mem.indexOf(u8, bytes, "\"gpu_ns\":400") != null);
+}
+
 test "a timeline is the Trace Event Format: complete events in microseconds, systems under their frame" {
     var ring = try twoFrames();
     defer ring.deinit(allocator);

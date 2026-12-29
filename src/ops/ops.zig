@@ -75,6 +75,7 @@ const action_ops = @import("action_ops.zig");
 const cue_ops = @import("cue_ops.zig");
 const aim_ops = @import("aim_ops.zig");
 const place_ops = @import("place_ops.zig");
+const copies_ops = @import("copies_ops.zig");
 const remove_file_ops = @import("remove_file_ops.zig");
 const entity_batch_ops = @import("entity_batch_ops.zig");
 const spawner_ops = @import("spawner_ops.zig");
@@ -2094,6 +2095,7 @@ pub const Session = struct {
         // The authoring doors run 6 lacked (docs/GAME_QUALITY.md).
         .aim = aim_ops.opAim,
         .place = place_ops.opPlace,
+        .copies = copies_ops.opCopies,
         .playLook = play_look_ops.opPlayLook,
         .getEntities = entity_batch_ops.opGetEntities,
         .editEntities = entity_batch_ops.opEditEntities,

@@ -13,7 +13,10 @@ const submit = @import("submit.zig");
 const support = @import("trace_test_support.zig");
 const trace_pass = @import("trace_pass.zig");
 const world_renderer = @import("world_renderer.zig");
+const places = @import("../assets/places.zig");
 const components = @import("../components/mod.zig");
+const component_meta = @import("../ecs/component_meta.zig");
+const dense_models = @import("../harness/dense_models.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const World = @import("../ecs/world.zig").World;
@@ -201,12 +204,13 @@ test "the depth before the light leaves out what one doesn't see: backs, holes, 
     defer allocator.free(leaf);
     try folder.dir.writeFile(testing.io, .{ .sub_path = "assets/leaf.png", .data = leaf });
     try folder.dir.writeFile(testing.io, .{ .sub_path = "assets/cuts.wgsl", .data = cutting_shader });
+    try folder.dir.writeFile(testing.io, .{ .sub_path = "assets/whole.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(ambient_light(in), 1.0); }" });
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root = buffer[0..try folder.dir.realPath(testing.io, &buffer)];
 
     const upright = math.quatFromAxisAngle(math.vec3_right, math.toRadians(-90));
     const leans = math.quatFromAxisAngle(math.normalize3(math.vec3(0.3, 1, 0.5)), 0.9);
-    const Case = enum { back, both_sides, holes, own_shader, fades, glass, squeezed, mirrored, hills, far_out };
+    const Case = enum { back, both_sides, holes, own_shader, own_both_sides, own_one_side, fades, glass, squeezed, mirrored, hills, far_out };
     for (std.enums.values(Case)) |case| {
         var world = World.init(allocator);
         defer world.deinit();
@@ -229,6 +233,13 @@ test "the depth before the light leaves out what one doesn't see: backs, holes, 
                 var material = components.MaterialComponent{};
                 material.setShader("assets/cuts.wgsl");
                 try stand(&world, "cube", "white", .{ .position = before, .scale = math.vec3(3, 2, 0.1) }, material);
+            },
+            // Its back is there as well, but in a game of 1.0 (behaviour `shaders_on_every_surface`).
+            .own_both_sides, .own_one_side => {
+                world.shaders_on_every_surface = case == .own_both_sides;
+                var material = components.MaterialComponent{ .double_sided = true };
+                material.setShader("assets/whole.wgsl");
+                try stand(&world, "plane", "white", .{ .position = before, .rotation = upright, .scale = math.vec3(0.25, 1, 0.25) }, material);
             },
             .fades => try stand(&world, "cube", "white", .{ .position = before, .scale = math.vec3(3, 2, 0.1) }, .{}),
             .glass => try stand(&world, "cube", "white", .{ .position = before, .scale = math.vec3(3, 2, 0.1) }, .{ .alpha = 0.4 }),
@@ -262,6 +273,58 @@ test "the depth before the light leaves out what one doesn't see: backs, holes, 
             continue;
         }
         try expectAlike(&renderer, @tagName(case));
+    }
+}
+
+test "the depth before the light has every copy of a ModelScatter, drawn from what is kept of them and one by one" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    var folder = testing.tmpDir(.{});
+    defer folder.cleanup();
+    try folder.dir.createDirPath(testing.io, "assets");
+    const crate = for (dense_models.models) |entry| {
+        if (entry.family == .crate) break try dense_models.glb(allocator, entry, 16);
+    } else unreachable;
+    defer allocator.free(crate);
+    try folder.dir.writeFile(testing.io, .{ .sub_path = "assets/crate.glb", .data = crate });
+    var spots: [24]Transform = undefined;
+    for (&spots, 0..) |*spot, index| {
+        const turn: f32 = @floatFromInt(index);
+        spot.* = Transform.ident.withScale(0.4 + 0.02 * turn).withRotation(math.vec3_up, turn).translate(.{ 1.6 * @as(f32, @floatFromInt(index % 6)) - 4, 0, 2 - 1.8 * @as(f32, @floatFromInt(index / 6)), 0 });
+    }
+    const file = try places.encode(allocator, &spots);
+    defer allocator.free(file);
+    try folder.dir.writeFile(testing.io, .{ .sub_path = "assets/crates.places", .data = file });
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try folder.dir.realPath(testing.io, &buffer)];
+
+    var world = World.init(allocator);
+    defer world.deinit();
+    try letLightBounce(&world);
+    try stand(&world, "cube", "white", .{ .position = math.vec3(0, -0.5, 0), .scale = math.vec3(20, 1, 20) }, .{});
+    const crates = try world.createEntity();
+    try world.setComponent(crates, Transform, .ident);
+    const mesh = "assets/crate.glb";
+    var set = components.ModelScatter{ .mesh = comptime component_meta.fixedString(256, mesh), .mesh_len = mesh.len };
+    set.setPlaces("assets/crates.places");
+    try world.setComponent(crates, components.ModelScatter, set);
+    const eye = world_renderer.EntityCamera.lookingAt(math.vec3(0, 2, 6), math.vec3(0, 0.3, 0));
+    var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(root);
+    renderer.bounced.rounds = 1;
+    // As a window draws: in a still each copy is a draw of its own.
+    renderer.setAssetUse(.measured);
+    var target = try world_renderer.ColorTarget.create(device.device, 256, 192);
+    defer target.deinit();
+    const growth = &renderer.height_scatter.growth;
+    for ([_]bool{ true, false }) |kept| {
+        if (!kept) growth.most_picks = 1;
+        // Longer than a copy fades from one level to the next.
+        for (0..24) |_| try renderer.render(&world, eye.camera(), &target, 0);
+        errdefer for (renderer.height_scatter.models.apart.list.items) |*told| std.debug.print("one by one: {t}\n", .{told.why});
+        try testing.expectEqual(kept, growth.picks.items.len > 0);
+        try expectAlike(&renderer, if (kept) "kept copies" else "copies one by one");
     }
 }
 

@@ -12,6 +12,7 @@ const reactions = @import("../components/reactions.zig");
 const height_map = @import("../terrain/height_map.zig");
 const height_terrain_ops = @import("height_terrain_ops.zig");
 const solid_growth_ops = @import("solid_growth_ops.zig");
+const solid_models = @import("solid_models.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const layers = @import("../physics/layers.zig");
 const tile_colliders = @import("../physics/tile_colliders.zig");
@@ -278,6 +279,7 @@ pub fn readerOf(session: *Session) Reader {
         .height_map = heightMap,
         .openings = openings,
         .growth = growth,
+        .copies = copies,
         .voxels = voxels,
         .tiles = tiles,
         .lay = layOf(session),
@@ -340,15 +342,37 @@ fn openings(context: *anyopaque, entity: Entity, out: *[height_ground.most_openi
 fn growth(context: *anyopaque, entity: Entity) ?height_ground.Growth {
     const session: *Session = @ptrCast(@alignCast(context));
     const soil = solid_growth_ops.Soil.of(session, entity) orelse return null;
+    var models: @FieldType(height_ground.Growth, "models") = @splat(null);
+    for (soil.rules, soil.kinds[0..soil.rules.len], models[0..soil.rules.len]) |*rule, given, *index| {
+        const kind = given orelse continue;
+        if (kind.model != null) if (solid_models.modelOf(session, rule.getMesh())) |model| {
+            index.* = &model.index;
+        };
+    }
     return .{
         .entity = entity,
         .ground = soil.ground,
         .rules = soil.rules,
         .kinds = soil.kinds,
+        .models = models,
         .masks = soil.masks,
         .stretch = soil.stretch,
         .signature = soil.signature,
         .volumes = &session.procgen.registry,
+    };
+}
+
+/// The copies of a solid `ModelScatter`, whether physics has a body stand there at the moment or not.
+fn copies(context: *anyopaque, entity: Entity) ?navmesh.copies_ground.Copies {
+    const session: *Session = @ptrCast(@alignCast(context));
+    const all = solid_growth_ops.Copies.of(session, entity) orelse return null;
+    return .{
+        .grid = &all.file.grid,
+        .model = &all.model.shape,
+        .index = &all.model.index,
+        .stretch = all.stretch,
+        .overhang = all.overhang(),
+        .signature = all.signature,
     };
 }
 

@@ -98,6 +98,8 @@ pub const Prepare = struct {
     /// Make each mesh's detail levels (`mesh_levels.zig`) — for a host that
     /// draws frame after frame; a still picture is the full mesh.
     levels: bool = false,
+    /// Add small silhouettes to the levels of models in a scene with scatter.
+    scatter: bool = false,
     /// Whether a material's pictures come as blocks (`texture_cook.zig`).
     textures: texture_cook.Mode = .exact,
     /// A picture whose levels are kept brings none larger than this many
@@ -455,6 +457,14 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
             if (primitive.uvs1) |uvs1| primitive.uv_density[1] = uv_density.ofLayout(primitive.mesh.vertices, uvs1, primitive.mesh.indices);
         }
     }
+    for (model.primitives) |*primitive| {
+        if (primitive.mesh.vertices.len == 0) continue;
+        var bounds = gltf.Bounds.empty;
+        for (primitive.mesh.vertices) |vertex| bounds.include(.{ vertex.px, vertex.py, vertex.pz });
+        primitive.local_bounds = bounds;
+    }
+    if (source.prepare.scatter and source.prepare.levels and settings.detail_levels)
+        try @import("scatter_levels.zig").attach(allocator, &model);
     try pose_bounds.attach(allocator, &model);
     const shapes = try shapeLists(source, key, &model);
     errdefer freeShapes(allocator, shapes);
@@ -585,11 +595,11 @@ const PictureShelf = struct {
 /// and `Io` as the file itself. The paths are the ones `gltf.externalPath`
 /// accepted, so it joins and reads: decoding one again would turn
 /// `%252e%252e` into a `..` the check never saw.
-const ReaderResolver = struct {
+pub const ReaderResolver = struct {
     dir: []const u8,
     source: Source,
 
-    fn resolver(self: *ReaderResolver) gltf.Resolver {
+    pub fn resolver(self: *ReaderResolver) gltf.Resolver {
         return .{ .ctx = self, .loadFn = load };
     }
 
@@ -617,6 +627,20 @@ pub fn decodeTilemap(source: Source, key: []const u8, absolute: []const u8) ?til
     return tilemap.parseDiag(allocator, bytes, &diag) catch |err| {
         const detail = if (diag.message().len > 0) diag.message() else @errorName(err);
         log.err("{s}: not a valid tile-index file ({s}: {s})", .{ key, @errorName(err), detail });
+        return null;
+    };
+}
+
+/// Decode and index local transforms alongside model loads.
+pub fn decodePlaces(source: Source, key: []const u8, absolute: []const u8) ?@import("places.zig").Grid {
+    const places = @import("places.zig");
+    const bytes = source.reader.read(source.io, source.allocator, absolute, places.max_bytes) catch |err| {
+        log.err("{s}: cannot read places ({s})", .{ key, @errorName(err) });
+        return null;
+    };
+    defer source.allocator.free(bytes);
+    return places.parse(source.allocator, bytes) catch |err| {
+        log.err("{s}: invalid places ({s})", .{ key, @errorName(err) });
         return null;
     };
 }

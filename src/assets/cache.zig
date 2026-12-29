@@ -68,6 +68,7 @@ const forward = @import("../gpu/forward_pipeline.zig");
 const LayerTextures = @import("../gpu/layered_pipeline.zig").LayerTextures;
 const blocking_io = @import("../util/blocking_io.zig");
 const job_pool = @import("../util/jobs.zig");
+const PlaceGrid = @import("places.zig").Grid;
 const tilemap_mod = @import("tilemap.zig");
 const import_settings = @import("import_settings.zig");
 const kept_clips = @import("../animation/kept_clips.zig");
@@ -115,6 +116,8 @@ pub const Coming = enum(u2) {
 /// A loaded mesh file: the CPU model (names, transforms, materials), one GPU
 /// buffer per primitive (same order), and a texture per image of the file.
 pub const MeshAsset = struct {
+    /// Unique within this cache, even when a reload reuses the same address.
+    version: u64 = 0,
     model: gltf.Model,
     buffers: []forward.MeshBuffer,
     /// Every image worn as a colour, indexed like `model.images`; then, at
@@ -207,6 +210,7 @@ const Kind = enum {
     normal_map,
     mesh,
     tilemap,
+    places,
     material,
 
     const count = @typeInfo(Kind).@"enum".field_names.len;
@@ -215,7 +219,7 @@ const Kind = enum {
     fn readsSettings(self: Kind) bool {
         return switch (self) {
             .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map, .mesh => true,
-            .tilemap, .material => false,
+            .tilemap, .places, .material => false,
         };
     }
 
@@ -267,6 +271,7 @@ const LoadJob = struct {
         texture: ?decode.DecodedTexture,
         mesh: ?decode.DecodedModel,
         tilemap: ?TileGrid,
+        places: ?PlaceGrid,
         material: ?MaterialValue,
     };
 
@@ -278,6 +283,7 @@ const LoadJob = struct {
         self.result = switch (self.kind) {
             .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => .{ .texture = self.kind.decodeAs(source, self.key, self.absolute, self.settings) },
             .mesh => .{ .mesh = decode.decodeModel(source, self.key, self.absolute, self.settings) },
+            .places => .{ .places = decode.decodePlaces(source, self.key, self.absolute) },
             .tilemap => .{ .tilemap = decode.decodeTilemap(source, self.key, self.absolute) },
             .material => .{ .material = decode.decodeMaterial(source, self.key, self.absolute) },
         };
@@ -290,6 +296,7 @@ const LoadJob = struct {
             .none => {},
             .texture => |*decoded| if (decoded.*) |*value| value.deinit(allocator),
             .mesh => |*decoded| if (decoded.*) |*value| value.deinit(allocator),
+            .places => |*decoded| if (decoded.*) |*value| value.deinit(allocator),
             .tilemap => |*decoded| if (decoded.*) |*value| value.deinit(allocator),
             .material => {},
         }
@@ -356,6 +363,7 @@ pub const AssetCache = struct {
     detail_maps: Entry(Texture) = .empty,
     normal_maps: Entry(Texture) = .empty,
     /// Parsed tile-index text files (`Tilemap.map`).
+    place_grids: Entry(PlaceGrid) = .empty,
     tilemaps: Entry(TileGrid) = .empty,
     /// Parsed `assets/materials/*.json` (docs/ASSETS.md -> "Materials as
     /// files"). Boxed like everything else, so a pointer held across another
@@ -370,6 +378,7 @@ pub const AssetCache = struct {
     material_groups: std.AutoHashMapUnmanaged(MaterialGroupKey, wgpu.WGPUBindGroup) = .empty,
     /// Successful loads so far (tests read it to prove caching and reloads).
     loads: u32 = 0,
+    next_model_version: u64 = 0,
     /// The end of the last one's path, for a frame that took long over it
     /// (docs/TESTING.md → "The last ten minutes").
     newest: frame_history.Name = .{},
@@ -463,6 +472,7 @@ pub const AssetCache = struct {
         self.retired.deinit(self.allocator);
         self.meshes.deinit(self.allocator);
         for (self.textureMaps()) |map| map.deinit(self.allocator);
+        self.place_grids.deinit(self.allocator);
         self.tilemaps.deinit(self.allocator);
         self.materials.deinit(self.allocator);
         self.clearSettings();
@@ -858,7 +868,7 @@ pub const AssetCache = struct {
                     side = @max(side, there.side());
                 };
             },
-            .tilemap, .material => {},
+            .tilemap, .places, .material => {},
         }
         return side;
     }
@@ -928,6 +938,7 @@ pub const AssetCache = struct {
         self.dropMaterialGroups();
         self.clearMap(MeshAsset, &self.meshes);
         for (self.textureMaps()) |map| self.clearMap(Texture, map);
+        self.clearMap(PlaceGrid, &self.place_grids);
         self.clearMap(TileGrid, &self.tilemaps);
         self.clearMap(MaterialValue, &self.materials);
         self.clearSettings();
@@ -1024,6 +1035,10 @@ pub const AssetCache = struct {
         const value = loaded orelse return null;
         if (self.allocator.create(T)) |slot| {
             slot.* = value;
+            if (T == MeshAsset or T == PlaceGrid) {
+                self.next_model_version +%= 1;
+                slot.version = self.next_model_version;
+            }
             if (T == Texture) if (slot.stream) |held| held.standAt(slot);
             return slot;
         } else |_| {
@@ -1214,9 +1229,15 @@ pub const AssetCache = struct {
         return self.lookup(TileGrid, .tilemap, name);
     }
 
+    /// Local transforms indexed by cell. Queued exactly like models in live views.
+    pub fn places(self: *AssetCache, name: []const u8) ?*const PlaceGrid {
+        return self.lookup(PlaceGrid, .places, name);
+    }
+
     fn mapFor(self: *AssetCache, comptime kind: Kind) switch (kind) {
         .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => *Entry(Texture),
         .mesh => *Entry(MeshAsset),
+        .places => *Entry(PlaceGrid),
         .tilemap => *Entry(TileGrid),
         .material => *Entry(MaterialValue),
     } {
@@ -1230,6 +1251,7 @@ pub const AssetCache = struct {
             .detail_map => &self.detail_maps,
             .normal_map => &self.normal_maps,
             .mesh => &self.meshes,
+            .places => &self.place_grids,
             .tilemap => &self.tilemaps,
             .material => &self.materials,
         };
@@ -1279,6 +1301,7 @@ pub const AssetCache = struct {
     fn loadInline(self: *AssetCache, comptime kind: Kind, key: []const u8) ?switch (kind) {
         .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => Texture,
         .mesh => MeshAsset,
+        .places => PlaceGrid,
         .tilemap => TileGrid,
         .material => MaterialValue,
     } {
@@ -1302,6 +1325,7 @@ pub const AssetCache = struct {
                     return null;
                 };
             },
+            .places => return decode.decodePlaces(source, key, absolute),
             .tilemap => {
                 const grid = decode.decodeTilemap(source, key, absolute) orelse return null;
                 self.noteTilemap(key, &grid);
@@ -1332,7 +1356,7 @@ pub const AssetCache = struct {
                 log.err("{s}: not a material file (expected .json)", .{key});
                 return false;
             },
-            .tilemap => {},
+            .tilemap, .places => {},
         }
         return true;
     }
@@ -1342,7 +1366,7 @@ pub const AssetCache = struct {
         const chain = &decoded.chain;
         const old: ?*const Texture = switch (kind) {
             inline .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => |which| self.mapFor(which).get(key) orelse null,
-            .mesh, .tilemap, .material => unreachable,
+            .mesh, .tilemap, .places, .material => unreachable,
         };
         const before = if (old) |there| there.stream else null;
         const loose = decoded.uncooked and self.streamsLoose();
@@ -1446,13 +1470,19 @@ pub const AssetCache = struct {
             // positions, so a flat-shaded (unwelded) model still inks.
             if (primitive.uvs1) |uvs1| buffer.uv_pair_buffer = forward.uploadUvPairsTo(self.device, self.allocator, primitive.mesh.vertices, uvs1);
             buffer.outline_normal_buffer = forward.uploadOutlineNormalsTo(self.device, self.allocator, primitive.mesh.vertices);
-            for (primitive.levels[0..@min(primitive.levels.len, forward.most_levels)]) |level| {
-                buffer.levels[buffer.level_count] = .{
-                    .index_buffer = forward.uploadIndicesTo(self.device, level.indices),
-                    .index_count = @intCast(level.indices.len),
-                    .err = level.err,
-                };
-                buffer.level_count += 1;
+            const ordinary = primitive.levels[0..@min(primitive.levels.len, forward.most_levels)];
+            buffer.level_count = @intCast(ordinary.len);
+            buffer.extra_count = @intCast(primitive.scatter_levels.len);
+            var next: usize = 0;
+            for ([_]@TypeOf(primitive.levels){ ordinary, primitive.scatter_levels }) |levels| {
+                for (levels) |level| {
+                    buffer.levels[next] = .{
+                        .index_buffer = forward.uploadIndicesTo(self.device, level.indices),
+                        .index_count = @intCast(level.indices.len),
+                        .err = level.err,
+                    };
+                    next += 1;
+                }
             }
         }
         var texture_count: usize = 0;
@@ -1552,6 +1582,7 @@ pub const AssetCache = struct {
         return switch (kind) {
             .texture, .linear_texture, .color_map, .number_map, .single_map, .relief_map, .detail_map, .normal_map => Texture,
             .mesh => MeshAsset,
+            .places => PlaceGrid,
             .tilemap => TileGrid,
             .material => MaterialValue,
         };
@@ -1622,6 +1653,11 @@ pub const AssetCache = struct {
                 }
                 self.replaceBoxed(MeshAsset, &self.meshes, key, uploaded);
             },
+            .places => {
+                const grid = job.result.places;
+                job.result = .none;
+                self.replaceBoxed(PlaceGrid, &self.place_grids, key, grid);
+            },
             .tilemap => {
                 const grid = job.result.tilemap;
                 job.result = .none;
@@ -1682,6 +1718,10 @@ pub const AssetCache = struct {
                 self.allocator.free(removed.key);
                 log.info("{s}: dropped from the texture cache", .{key});
             }
+        }
+        if (self.place_grids.fetchRemove(key)) |removed| {
+            self.destroyBoxed(PlaceGrid, removed.value);
+            self.allocator.free(removed.key);
         }
         if (self.tilemaps.fetchRemove(key)) |removed| {
             self.destroyBoxed(TileGrid, removed.value);

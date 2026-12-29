@@ -4,6 +4,7 @@
 //! (docs/RENDERING.md -> "Smooth motion"). `Session` keeps them as methods.
 const std = @import("std");
 const ops_mod = @import("ops.zig");
+const solid_models = @import("solid_models.zig");
 const time_controls = @import("time_controls.zig");
 const smooth_motion = @import("../scene/smooth_motion.zig");
 const math = @import("../math/vec.zig");
@@ -115,6 +116,11 @@ pub fn advance(self: *Session, real_seconds: f64) u32 {
         // It does not run, so there is no peers' pace: the menus go on at
         // this clock's, and on this machine's keys once it is over.
         if (live.stopped) self.useLocalInput();
+    }
+    if (self.play_state == .playing and self.renderer != null) {
+        // The picture goes on while what is solid is read, and the game begins with all of it.
+        solid_models.prepare(self);
+        if (solid_models.isComing(self)) return 0;
     }
     self.steps_owed += time_controls.stepsFor(real_seconds, stepScale(self));
     var steps: u32 = 0;

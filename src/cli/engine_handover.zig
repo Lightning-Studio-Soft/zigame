@@ -102,6 +102,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .remove_file,
         .screen,
         .planet,
+        .copies,
         .theme,
         .window,
         .physics,

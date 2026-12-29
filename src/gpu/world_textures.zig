@@ -190,6 +190,14 @@ pub fn askTextures(self: *WorldRenderer, mesh: *const forward.MeshBuffer, materi
     askFor(&self.texture_view, &material.maps, &need, bounds orelse boxOf(mesh), model, in_view, texture_stream.Streamed.ask);
 }
 
+/// The same for many copies of `mesh`, as `seen` has them all.
+pub fn askCopies(self: *WorldRenderer, mesh: *const forward.MeshBuffer, material: *const world_materials.ResolvedMaterial, seen: texture_need.Sight) void {
+    const stream = self.assets.stream orelse return;
+    if (!stream.asking or !isStreamed(&material.maps)) return;
+    const need = Need.of(mesh, material);
+    askSeen(&self.texture_view, &material.maps, &need, seen, seen.cover > 0, texture_stream.Streamed.ask);
+}
+
 /// Whether any of `maps` has levels that come and go.
 pub fn isStreamed(maps: *const MaterialMaps) bool {
     for (maps.slots()) |slot| if (slot) |map| if (map.stream != null) return true;
@@ -210,6 +218,10 @@ fn unknownCover(in_view: bool) f32 {
 
 fn askFor(view: *const texture_need.View, maps: *const MaterialMaps, need: *const Need, box: ?culling.Box, model: math.Mat, in_view: bool, comptime ask: fn (*texture_stream.Streamed, f32, f32) void) void {
     const seen: texture_need.Sight = if (box) |there| texture_need.sightOf(view, there, model, in_view) else .{ .pixel = 0, .cover = unknownCover(in_view) };
+    askSeen(view, maps, need, seen, in_view, ask);
+}
+
+fn askSeen(view: *const texture_need.View, maps: *const MaterialMaps, need: *const Need, seen: texture_need.Sight, in_view: bool, comptime ask: fn (*texture_stream.Streamed, f32, f32) void) void {
     for (maps.slots(), slot_maps, 0..) |slot, map, index| {
         const record = (slot orelse continue).stream orelse continue;
         const read_as = map orelse if (need.surfaced) .base_color else {

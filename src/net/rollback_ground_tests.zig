@@ -619,3 +619,54 @@ test "behaviour ground_made_anew: in a match a game of 1.0.0 has its new ground 
     for (two.machines) |session| session.world.getComponentMut(two.ground, components.TerrainVolume).?.seed = 7;
     try two.play(30);
 }
+
+test "a guess that had a copy of a model stand is as if it never was" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "stones" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "stones", .{ .git = false });
+    project.deinit();
+    try tmp.dir.createDirPath(std.testing.io, "stones/assets");
+    const mesh = try @import("../assets/fixtures.zig").boxGlb(allocator, .{ 2, 1, 2 });
+    defer allocator.free(mesh);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "stones/assets/stone.glb", .data = mesh });
+    const records = try @import("../assets/places.zig").encode(allocator, &.{.ident});
+    defer allocator.free(records);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "stones/assets/stones.places", .data = records });
+    var ends: [2]f32 = undefined;
+    for (&ends, [_]bool{ false, true }) |*end, guesses| {
+        const session = try Session.open(allocator, std.testing.io, root);
+        defer session.deinit();
+        try session.loadDefaultScene();
+        const stones = try session.ops().spawn(.{ .name = "Stones", .components_json =
+            \\{"Transform":{},"ModelScatter":{"mesh":"assets/stone.glb","places":"assets/stones.places","solid":true}}
+        });
+        const ball = try session.ops().spawn(.{ .name = "Ball", .components_json =
+            \\{"Transform":{"position":[0,9,0]},"RigidBody":{"motion":"dynamic"},"Collider":{"shape":"sphere","radius":0.5}}
+        });
+        try session.ops().setPlayState(.playing);
+        try session.ops().step(10);
+        try expectEqual(0, session.procgen.growth.bodyCount(stones));
+        // A match saves in every tick, and goes back to any of them: here to the last one
+        // before the stone stood.
+        var ticks: usize = 0;
+        while (session.procgen.growth.bodyCount(stones) == 0) : (ticks += 1) {
+            try expect(ticks < 200);
+            const save = try StateSnapshot.capture(allocator, session);
+            defer save.destroy(session);
+            try session.ops().step(1);
+            if (guesses and session.procgen.growth.bodyCount(stones) == 1) {
+                try save.restore(session);
+                break;
+            }
+        }
+        try session.ops().step(180);
+        end.* = session.world.getComponent(ball, Transform).?.position[1];
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), ends[0], 0.05);
+    // To the bit: every machine of the match has the same.
+    try expectEqual(ends[0], ends[1]);
+}

@@ -164,6 +164,7 @@ pub const Moment = struct {
         const then = &copy.*.?;
         try self.bytes.restore(then);
         then.viewer = self.viewer;
+        then.behaveLike(world);
         // These point at what a system held then. Of one that it holds no more, or another
         // in its place, there is nothing left to draw.
         inline for (.{ cloth_mod.Handle, crowd_mod.Handle, height_map.Handle, ground_rules.Masks }) |Held| {

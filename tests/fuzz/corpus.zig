@@ -492,6 +492,9 @@ pub const folders = [_]Folder{
         seed("timeline", "talk-at-the-end.timeline.json"),
         seed("timeline", "yard.timeline.json"),
     } },
+    .{ .target = "places", .seeds = &.{
+        seed("places", "two.places"),
+    } },
     .{ .target = "talk", .seeds = &.{
         seed("talk", "aside-round.talk.json"),
         seed("talk", "gate.talk.json"),

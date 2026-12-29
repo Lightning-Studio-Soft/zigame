@@ -1075,8 +1075,8 @@ meshes, sprites, particles and effects are not tested, and a reflection probe's 
 A morphed mesh is hidden only when the box around the shape it has now is.
 
 **Crowds** are tested against the same pyramid (docs/SCALE.md → "Occlusion"). Motion vectors are held to the
-main pass's own depth, so what is hidden there has none to draw; those of a project without a
-`rendering.resolution` block have a depth of their own, drawn through a matrix that does not shake with TAA,
+main pass's own depth, so what is hidden there has none to draw. The older motion vectors
+(see “Motion vectors”) have a depth of their own, drawn through a matrix that does not shake with TAA,
 and for them the occluders are drawn once more through that one, and hidden is what both depths hide.
 `world_occlusion_render_tests.zig` looks down the street, through rooms
 of random boxes near the origin and a hundred kilometres out, past edges and cracks a fraction of a pixel
@@ -1531,7 +1531,100 @@ terrain with no rows keeps its own material, and a ground is made for its volume
 
 `zigame check` names a mask or a row's picture that is not there, either component on an entity
 with no `Terrain` or on a terrain with no height map, growth kept to a material slot the terrain
-has not, and a `mesh` that is no primitive (`project/render_check.zig`).
+has not, and a `mesh` that is neither a primitive nor a model that is there (`project/render_check.zig`).
+
+### Many copies of a model
+
+A `ModelScatter` needs no terrain. Put one on an entity with a `Transform` for
+each model. This field of stones can be moved, turned or scaled as a whole.
+
+```json
+{
+  "Transform": {},
+  "ModelScatter": {
+    "mesh": "assets/stone.glb",
+    "places": "assets/stones.places",
+    "draw_distance": 500,
+    "cast_shadows": true,
+    "solid": false
+  }
+}
+```
+
+The model keeps its own materials. A `Material` on the entity can override them,
+including a custom `shader` that reads `Surface.color` from `COLOR_0`. A `#Node`
+on `mesh` selects one part. Copies use the model's rest pose.
+
+The loader groups the places into 64 m cells in the entity's own space. Each
+copy uses the detail levels of its model and the same 16-frame transition as
+a `MeshRenderer` in a live view. The permitted error grows smoothly from one
+pixel for a bounding sphere 320 pixels across to three pixels at 64 pixels
+and below. Scattered models can use up to five further levels for distant
+silhouettes (docs/ASSETS.md, “Detail levels”). A still draws full detail.
+
+For each opaque part of a stationary `ModelScatter` the renderer keeps one
+instance per place in the same GPU buffer as ground growth. It builds the
+transforms and bounds in cell order once, including places out of sight.
+Moving the camera tests groups of up to 64 copies against the view and
+shadow reach on the CPU, then selects rows by bounds, distance and detail
+level. A changed selection sends four bytes per pick. An unchanged view
+reuses its selection once fades finish, unless there are active software
+occluders. A changed model or places file replaces its rows. Removing the
+entity releases them.
+
+A streamed picture gets the levels the copies show together: the finest one
+any of them needs, asked for in every frame (docs/ASSETS.md → "Streamed
+textures"). A lit decal knows the copies it lies on like any other mesh.
+
+**Copies drawn one by one.** Some scatters cannot be drawn like that. Each
+copy is then a draw of its own in every frame, which looks the same and takes
+the processor many times as long: a material that is see-through, has a coat,
+a sheen or glass, or has depth, detail or wear; a material that changes in
+every frame; a scatter whose entity moves, while it does; copies that do not
+fit the shared buffer; and the models a `TerrainScatter` rule grows. When this
+goes on for 20 frames with 1,000 copies or more the log says so once, with the
+reason and what to do, and `zigame perf` names the scatter
+(`gpu/copies_apart.zig`). A still and a copy that fades between two levels are
+drawn that way too, and nobody is told. When a whole part falls back, its
+cells are culled before testing copies.
+
+Opaque copies use the same depth tests as ordinary models. A custom shader
+may discard pixels, so a mesh wearing one cannot itself hide other meshes
+in the depth pyramid. A stable random rank thins copies between two pixels
+and half a pixel across and over the last 18% of `draw_distance`.
+
+Only copies within 80 m of the eye can cast shadows. In a live view the
+shadow can use a coarser ordinary level with an error of up to 4% of the
+model’s longest side. It never uses more triangles than the visible level.
+Opaque scatter casters share the kept shadow maps. A change of rows or
+level invalidates the old and new bounds. Cutouts and fading copies go
+through the moving layer. See docs/PHYSICS.md for `solid`.
+
+Copies are lit by bounced light like everything else. They throw none themselves
+and hide none from others, for no ray meets them ("The scene rays are traced through").
+
+A `.places` file starts with the four bytes `ZPLC`, a little-endian u32 version
+(1), and a little-endian u32 count (at most 1,048,576). Each record is ten
+little-endian f32 values in order. First come x, y, z in metres, then quaternion
+x, y, z, w, then scale x, y, z. Y is up. There is no padding or trailer.
+A missing or invalid file leaves the entity in place with no copies. `zigame check`
+names the file and the reason.
+
+**One copy at a time.** Without a `places` file there are no copies yet: the first one placed makes
+`assets/<entity>.places`, names it on the component and saves the scene. Four ways do the same:
+
+- in the editor, **Place by hand** on the component's card (docs/EDITOR.md → "Copies of a model");
+- `zigame copies <dir> place <id> --at x,y,z`, `remove`, `ls` (docs/COMMANDS.md);
+- the tools `edit_copies` (one, or up to 4,096 in a call) and `list_copies`;
+- `/edit_copies` and `/list_copies` in the chat.
+
+They speak of metres and degrees in the level, wherever the entity stands and however it is turned or
+scaled. With `standing` a position is a point on the ground and the model stands on it. `remove` takes
+the copy the point is on, or the nearest within 2 m; with a radius it takes every copy that stands
+within it. A copy's `index` is its row, so it changes when one before it is taken out. All refuse while
+the game plays, refuse a copy more than 1,000 km from its entity, and leave a file that is no places file
+as it is. For a wood or a field use
+`TerrainScatter`, or write the file with a script.
 
 ### What grows on the ground
 
@@ -1539,7 +1632,7 @@ has not, and a `mesh` that is no primitive (`project/render_check.zig`).
 
 | field | what it does |
 | --- | --- |
-| `mesh`, `material` | a primitive (cube, sphere, plane, cylinder, cone or torus) and what it wears |
+| `mesh`, `material` | a primitive (cube, sphere, plane, cylinder, cone or torus) or a glTF model under `assets/` and what it wears |
 | `density`, `spacing` | things a square metre where every rule allows, and metres always kept between two of one rule |
 | `slope_*`, `height_*`, `mask`, `mask_channel` | where it may grow, as a ground material's (hard edges: the density fades) |
 | `on_material` | only where that material lies: 0 the terrain's own, 1 the first row; −1 anywhere |
@@ -1548,6 +1641,12 @@ has not, and a `mesh` that is no primitive (`project/render_check.zig`).
 | `draw_distance`, `cast_shadows` | metres from the eye it is drawn to, and its shadow |
 | `weather_wind` | how much of the `Weather`'s wind it leans with, 1 all of it and 0 none |
 | `solid`, `trunk_width` | what of it stops a body: `none`, `whole` or `trunk`, a post so many metres across (docs/PHYSICS.md → "What grows, solid") |
+
+A model stands with its origin on the ground. The default rule material or an
+empty `material` keeps the file's own materials. A material file named by a rule
+can supply its own shader. Model copies follow the same drawing rules as
+`ModelScatter`: they thin over the last 18% of the distance, where primitives
+begin at two thirds of it. Wind bending applies to primitives.
 
 **The same places on every machine.** A rule's candidates are a grid over the whole map at its
 pitch (one over the root of the density, or the spacing if wider), each moved within its square so
@@ -5345,8 +5444,9 @@ where that strays little, ground in wider steps farther off, a character as a ro
 each joint (`Surface.ball`, "What is far away"), a face at rest whatever shapes it wears ("Morph targets"), and no cloth. A traced picture has
 every one of them as it is drawn, shapes for this picture alone too: it moves the triangles itself
 (`wornOf`), for no ray reads the vertices a frame draws. **What isn't:** see-through surfaces, sprites, particles, decals, the depth in a
-surface, its detail map and what wears it, crowds, what a `TerrainScatter` grows, the waves of water, pictures
-on a second UV set, and what a custom shader does to its surface (the `Material`'s own values stand in for it).
+surface, its detail map and what wears it, crowds, what a `TerrainScatter` grows, the copies of a `ModelScatter`,
+the waves of water, pictures on a second UV set, and what a custom shader does to its surface (the `Material`'s
+own values stand in for it).
 
 ⚠ A world is listened to, never rebuilt: a frame looks at what was written or moved since the last one
 (`World.changesSince`, `WorldMatrices.movedSince`) and at nothing else, however much there is. What
@@ -5381,8 +5481,8 @@ out by hand.
   any other picture.
 - The sky behind it and the fog and haze before it are the drawn picture's own (`shaders/path_shown.wgsl`).
   On its way from one surface to another light goes through none.
-- An unlit surface, a crowd and what a `TerrainScatter` grows keep their drawn look. No ray meets the last
-  two, so the ground under those trees is in the sun. A toon material looks like the plain one it is
+- An unlit surface, a crowd, what a `TerrainScatter` grows and the copies of a `ModelScatter` keep their drawn
+  look. No ray meets the last three, so the ground under those trees is in the sun. A toon material looks like the plain one it is
   made from, and so does one with a custom shader. Of a material's layers (clear coat, sheen, brushed
   metal, a thin film, a coloured highlight, light through leaves) nothing shows, nor of the depth in a
   surface, its detail map and what wears it: car paint, velvet, trees, deep stones and snow look better
@@ -6344,11 +6444,19 @@ from the cube **220.0 → 187.2** luma with `ssao = 1`, open floor and the cube'
 220.0**.
 
 **Motion vectors.** Motion blur, TAA and a picture rebuilt over time ("Render scale") need, for
-every pixel, where what it shows was on the last frame. ⚠ A project without a
-`rendering.resolution` block has them as zigame 1.0 worked them out, so its blur and its TAA are
-the ones its author saw: whole meshes and the camera move, nothing else does, nothing is doubted
-(`gpu/mesh_velocity.zig`; `gpu/older_look_render_tests.zig` holds the two apart). The rest of this
-part, and "What has no surface" below, is for a project with the block, whatever is in it.
+every pixel, where what it shows was on the last frame. A scene with `ModelScatter` or a glTF
+model in a `TerrainScatter` rule uses the motion vectors below even without a
+`rendering.resolution` block. This keeps the render size unchanged and lets all stationary
+surfaces in that scene share the main pass’s depth.
+
+Without a resolution block, successive screenshots still accumulate TAA
+samples, including in a scene with scattered models. A resolution block
+keeps its independent stills and its separate history for a film.
+
+Without the block or scattered models, the game keeps zigame 1.0 motion blur and TAA.
+Only whole meshes and the camera move (`gpu/mesh_velocity.zig`).
+`gpu/older_look_render_tests.zig` checks those pictures. The rest of this part, and
+"What has no surface" below, applies to scenes with the block or scattered models.
 
 Most of a frame moves with the camera alone, and that is worked out from the
 depth buffer: the pixel's clip position through `velocity_pass.reprojection` (this frame's
@@ -7400,6 +7508,14 @@ else in the file has. In a browser nothing is counted: that has a guard of its o
 
 ## Custom materials
 
+A `Terrain` can wear a custom shader through a material file or a `Material`
+beside it, on both a height map and noise ground. The UV covers the whole
+square from 0 to 1 before the material's scale and offset. Vertex colour
+is white. A shader takes precedence over `TerrainMaterials` for drawing.
+`zigame check` warns about this combination. Growth still reads the rows.
+`double_sided` draws both faces with a custom shader too. On a back
+`Surface.normal` is turned, so it is that of the side one sees.
+
 A project may carry **WGSL material shaders as assets**, `assets/shaders/<name>.wgsl`, named
 by `Material.shader` (inline or in a material file: `"shader": "assets/shaders/x.wgsl"`). The
 contract (`shaders/custom_material.wgsl`, `project/shader_check.zig`): the file defines ONE function,
@@ -7454,7 +7570,7 @@ check, and compiles the module under an error scope
 (`ForwardPipeline.buildCustomPipelines`, whose `ShaderAnswer` holds what the compiler says of it)
 into an LDR and an HDR pipeline — unskinned with the vertex colours
 as slot 2 (`custom_vs.wgsl`, location 14), skinned through `standard_skin_vs.wgsl` with white
-colours (the attribute slots are full). The pipelines are cached by path and dropped by
+colours (the attribute slots are full). The pipelines are cached by path, skinning and sidedness and dropped by
 `invalidateAsset` (the watcher's asset change), so an edited shader shows on the next frame. **A
 shader that fails** — unreadable, a breach, a compile error — draws the surface **unlit magenta**
 (`failed_shader_material`), logs ONE line (`<file>:<line>: <what the compiler says is wrong>`, in the

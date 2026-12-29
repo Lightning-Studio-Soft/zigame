@@ -46,6 +46,7 @@ const ground_chunks = @import("ground_chunks.zig");
 const voxel_ground_ops = @import("voxel_ground_ops.zig");
 const held_ground_ops = @import("held_ground_ops.zig");
 const terrain_window_ops = @import("terrain_window_ops.zig");
+const solid_models = @import("solid_models.zig");
 const solid_growth_ops = @import("solid_growth_ops.zig");
 const physics = @import("../physics/physics.zig");
 const ComponentMeta = @import("../ecs/component_meta.zig").ComponentMeta;
@@ -87,6 +88,7 @@ pub const State = struct {
     windows: terrain_window_ops.State = .{},
     /// What grows on such terrains and stops a body.
     growth: solid_growth_ops.State = .{},
+    solid_models: solid_models.State = .{},
     /// The physics world was reset: every body is gone, add them again.
     bodies_stale: bool = false,
 
@@ -97,6 +99,7 @@ pub const State = struct {
     pub fn deinit(self: *State) void {
         self.ground.deinit(self.registry.allocator);
         self.growth.deinit(self.registry.allocator);
+        self.solid_models.deinit(self.registry.allocator);
         self.terrain_bodies.deinit(self.registry.allocator);
         self.height_maps.deinit(self.registry.allocator);
         self.ground_masks.deinit(self.registry.allocator);
@@ -117,6 +120,7 @@ pub const State = struct {
 /// Owner thread, once per frame from `Session.pump`: match the instances to
 /// the components, stream each within its budget, mirror the physics.
 pub fn update(session: *Session) void {
+    solid_models.prepare(session);
     height_terrain_ops.prepare(session);
     terrain_ground_ops.update(session);
     syncInstances(session);
@@ -134,7 +138,7 @@ pub fn update(session: *Session) void {
 /// Whether the scene has any ground of its own making, which `tick` works on.
 pub fn hasGround(session: *const Session) bool {
     const world = &session.world;
-    return session.procgen.registry.count() != 0 or world.entitiesWith(components.Terrain).len != 0 or
+    return session.procgen.registry.count() != 0 or world.entitiesWith(components.ModelScatter).len != 0 or world.entitiesWith(components.Terrain).len != 0 or
         world.entitiesWith(components.Planet).len != 0 or world.entitiesWith(components.TerrainVolume).len != 0;
 }
 
@@ -284,9 +288,10 @@ pub fn noteFilesOrigin(session: *Session) void {
 
 /// Whether this project's sky keeps its height over the land when the origin moves, its feet are
 /// planted on any leg, its models wear all their shapes, a script's overlap finds everybody, its
-/// shadows meet what throws them, its windows let light in, and its thin boxes are solid: told to the
-/// world, which is all that a renderer, a script or the physics sees. As a run begins, whenever another world takes the session's place, and
-/// when the project's behaviour changes while nothing runs.
+/// shadows meet what throws them, its windows let light in, its thin boxes are solid, its own
+/// shaders are drawn on every surface, and its scatter rules grow models: told to the world, which
+/// is all that a renderer, a script or the physics sees. As a run begins, whenever another world
+/// takes the session's place, and when the project's behaviour changes while nothing runs.
 pub fn tellSky(session: *Session) void {
     const does = behaviour.of(session.project.manifest());
     session.world.sky_follows_origin = does.sky_follows_origin;
@@ -296,6 +301,8 @@ pub fn tellSky(session: *Session) void {
     session.world.shadows_meet_casters = does.shadows_meet_casters;
     session.world.glass_lets_light_in = does.glass_lets_light_in;
     session.world.thin_boxes_are_solid = does.thin_boxes_are_solid;
+    session.world.shaders_on_every_surface = does.shaders_on_every_surface;
+    session.world.rules_grow_models = does.rules_grow_models;
 }
 
 /// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating
@@ -390,6 +397,7 @@ pub fn onReset(session: *Session) void {
 /// A file under `assets/` changed on disk: a graph is re-read on the next
 /// frame, an edit log is reloaded unless it already holds what the file says.
 pub fn onAssetChanged(session: *Session, path: []const u8) void {
+    solid_models.onAssetChanged(session, path);
     height_terrain_ops.onAssetChanged(session, path);
     terrain_ground_ops.onAssetChanged(session, path);
     var instances = session.procgen.registry.iterator();

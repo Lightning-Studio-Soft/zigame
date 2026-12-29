@@ -165,8 +165,8 @@ pub const LightDepth = struct {
     }
 
     fn pipelineOf(self: *const LightDepth, draw: *const DrawCommand) wgpu.WGPURenderPipeline {
-        // A game's own shader shows one side, whatever its material says.
-        const both = draw.double_sided and draw.custom == null;
+        // A game of 1.0's own shader shows one side, whatever its material says.
+        const both = if (draw.custom) |custom| custom.shape.double_sided else draw.double_sided;
         return self.pipelines[placeOf(kindOf(draw), draw.skin_vertex_buffer != null, both)].?;
     }
 };

@@ -111,6 +111,14 @@ pub const GrowthForms = if (has_jolt) jolt_growth.Forms else struct {
 
     pub fn deinit(_: *GrowthForms) void {}
 
+    pub fn hold(_: *GrowthForms, _: *const growth.Model) error{OutOfMemory}!bool {
+        return false;
+    }
+
+    pub fn has(_: *const GrowthForms, _: *const growth.Model) bool {
+        return false;
+    }
+
     pub fn build(_: *const GrowthForms, _: []const growth.Thing) error{GrowthFailed}!GroundMesh {
         return error.GrowthFailed;
     }

@@ -16,6 +16,7 @@ const window_ground = @import("../procgen/window_ground.zig");
 const world_mod = @import("../ecs/world.zig");
 const shapes_mod = @import("shapes.zig");
 const voxels = @import("voxels.zig");
+const MeshIndex = @import("mesh_index.zig").MeshIndex;
 
 const Allocator = std.mem.Allocator;
 const Shape = shapes_mod.Shape;
@@ -33,6 +34,8 @@ pub const Growth = struct {
     rules: []const components.ScatterRule,
     /// What each rule grows, or null where nothing of it stops a body.
     kinds: [max_rules]?growth.Kind,
+    /// The triangles of a rule that grows whole models.
+    models: [max_rules]?*const MeshIndex = @splat(null),
     masks: ?*const ground_rules.Masks = null,
     /// How many times its own size the terrain is along x, y and z.
     stretch: [3]f32 = .{ 1, 1, 1 },
@@ -61,7 +64,7 @@ pub const Growth = struct {
     /// `up` is the terrain's own y axis in the level, a metre long.
     fn overhangOf(self: *const Growth, kind: growth.Kind, rule: *const components.ScatterRule, up: [3]f32) Overhang {
         const wide = kind.reachOf(rule) * @max(self.stretch[0], self.stretch[2]);
-        const tall = (@abs(finiteOr(rule.scale[1], 1)) * 2 + @abs(finiteOr(rule.sink, 0))) * self.stretch[1];
+        const tall = (kind.tallOf(rule) + @abs(finiteOr(rule.sink, 0))) * self.stretch[1];
         // What stands on land that leans leans with it.
         const leaning = @sqrt(up[0] * up[0] + up[2] * up[2]);
         return .{ .aside = wide + tall * leaning + 0.01, .up = wide + tall };
@@ -93,7 +96,7 @@ pub const Growth = struct {
                 var size: growth.Bounds = .{};
                 const thing = kind.thingAt(place, self.stretch, .{ 0, 0, 0 }, &size) orelse continue;
                 var points: [2 * shapes_mod.drum_sides][3]f32 = undefined;
-                var shape = shapeOf(&thing, &stands, &points);
+                var shape = shapeOf(&thing, &stands, self.models[index], &points) orelse continue;
                 // Nobody stands on top of a trunk: that would be a bit of ground up in every crown.
                 shape.area = if (kind.trunk) 0 else area;
                 if (shape.bounds.touches(&grid)) try shape.emit(scratch, rasterizer);
@@ -103,22 +106,33 @@ pub const Growth = struct {
 
     /// Where a body of what grows stands: as the terrain is turned, and never sized.
     fn unstretched(self: *const Growth, placement: *const Placement) Placement {
-        var stands = placement.*;
-        for (&stands.axes, self.stretch) |*axis, size| for (axis) |*lane| {
-            lane.* /= size;
-        };
-        return stands;
+        return withoutSize(placement, self.stretch);
     }
 };
 
-/// One thing as physics makes it (`physics/jolt_growth.zig`), and what is round
-/// as near as a mesh of flat faces gets. `points` are its corners.
-fn shapeOf(thing: *const growth.Thing, stands: *const Placement, points: *[2 * shapes_mod.drum_sides][3]f32) Shape {
+/// `placement` as far as it turns and moves, `stretch` being its size.
+pub fn withoutSize(placement: *const Placement, stretch: [3]f32) Placement {
+    var stands = placement.*;
+    for (&stands.axes, stretch) |*axis, size| for (axis) |*lane| {
+        lane.* /= size;
+    };
+    return stands;
+}
+
+/// Where a thing's form lies, a metre each way before.
+pub fn placementOf(thing: *const growth.Thing, stands: *const Placement) Placement {
     var placement: Placement = .{ .origin = stands.apply(thing.position) };
     const turn: Placement = .{ .axes = stands.axes };
     for (&placement.axes, shapes_mod.rotationAxes(thing.rotation), thing.scale) |*out, axis, size| {
         out.* = turn.apply(.{ axis[0] * size, axis[1] * size, axis[2] * size });
     }
+    return placement;
+}
+
+/// One thing as physics makes it (`physics/jolt_growth.zig`), and what is round
+/// as near as a mesh of flat faces gets. `points` are its corners, `model` its triangles where it has some of its own.
+fn shapeOf(thing: *const growth.Thing, stands: *const Placement, model: ?*const MeshIndex, points: *[2 * shapes_mod.drum_sides][3]f32) ?Shape {
+    const placement = placementOf(thing, stands);
     return switch (thing.form) {
         .box, .sheet => .ofBlock(placement, .{ half, half, half }),
         .ball, .pebble, .boulder => .ofPill(placement, half, 0),
@@ -126,6 +140,7 @@ fn shapeOf(thing: *const growth.Thing, stands: *const Placement, points: *[2 * s
         .cone => .ofHull(shapes_mod.drumHull(&placement, half, 0, half, points)),
         // The hole in a ring that lies on the ground is no place to stand.
         .ring => .ofHull(shapes_mod.drumHull(&placement, 0.65, 0.65, 0.15, points)),
+        _ => .ofSurface(model orelse return null, placement),
     };
 }
 

@@ -195,6 +195,45 @@ fn isGrey(mean: [3]f32) bool {
     return high - low < 12 and high > 30;
 }
 
+test "ModelScatter returns the first frame while both places and mesh reads are held" {
+    const device = try headless.sharedDevice();
+    var project = try Project.init();
+    defer project.deinit();
+    var bytes: [52]u8 = @splat(0);
+    @memcpy(bytes[0..12], "ZPLC\x01\x00\x00\x00\x01\x00\x00\x00");
+    for (6..10) |field| std.mem.writeInt(u32, bytes[12 + 4 * field ..][0..4], @bitCast(@as(f32, 1)), .little);
+    try project.write("assets/one.places", &bytes);
+    var disk = SlowDisk{};
+    var world = try sunWorld();
+    defer world.deinit();
+    const owner = try world.createEntity();
+    const fixed = @import("../ecs/component_meta.zig").fixedString;
+    try world.setComponent(owner, Transform, .{});
+    try world.setComponent(owner, components.ModelScatter, .{
+        .mesh = comptime fixed(256, "assets/cube.glb"),
+        .mesh_len = "assets/cube.glb".len,
+        .places = comptime fixed(256, "assets/one.places"),
+        .places_len = "assets/one.places".len,
+    });
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    defer disk.open();
+    renderer.setAssetRoot(project.root());
+    renderer.assets.reader = disk.reader();
+    renderer.setAssetLoading(.background);
+    var target = try world_renderer.ColorTarget.create(device.device, size, size);
+    defer target.deinit();
+    try renderer.render(&world, camera.camera(), &target, 0);
+    try std.testing.expect(renderer.assets.isPending("assets/cube.glb"));
+    try std.testing.expect(renderer.assets.isPending("assets/one.places"));
+    try std.testing.expectEqual(0, disk.completed.load(.acquire));
+    try std.testing.expectEqual(0, renderer.frameStats().draw_calls);
+    disk.open();
+    try renderUntilLoaded(&renderer, &world, &target);
+    try std.testing.expectEqual(1, renderer.frameStats().draw_calls);
+    try std.testing.expectEqual(1, renderer.assets.places("assets/one.places").?.places.len);
+}
+
 test "a model that is still loading draws a placeholder box, then the model when its decode lands" {
     const device = try headless.sharedDevice();
     var project = try Project.init();

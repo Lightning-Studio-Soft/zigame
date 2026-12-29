@@ -15,7 +15,8 @@
 struct Surface {
     /// World-space position (metres).
     world_position: vec3<f32>,
-    /// The geometric normal, unit.
+    /// The geometric normal, unit, of the side one sees: on the back of a
+    /// `double_sided` surface it is turned.
     normal: vec3<f32>,
     /// Unit vector from the surface toward the camera.
     view_dir: vec3<f32>,
@@ -180,9 +181,20 @@ fn zg_occluder_fade(in: VertexOut) {
     }
 }
 
+/// The pixel as whoever looks at it: on the back of a `double_sided` surface its
+/// normal is turned, as `fs_main` turns it, or its light comes from the other side.
+fn zg_seen(in: VertexOut, is_front: bool) -> VertexOut {
+    var seen = in;
+    if (!is_front) {
+        seen.world_normal = -seen.world_normal;
+    }
+    return seen;
+}
+
 /// The LDR target: the custom colour finished like a lit pixel.
 @fragment
-fn fs_custom(in: VertexOut) -> @location(0) vec4<f32> {
+fn fs_custom(drawn: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let in = zg_seen(drawn, is_front);
     let s = zg_surface(in);
     zg_occluder_fade(in);
     let out = surface(s);
@@ -198,7 +210,8 @@ fn fs_custom(in: VertexOut) -> @location(0) vec4<f32> {
 
 /// The HDR intermediate: linear radiance for the composite pass.
 @fragment
-fn fs_custom_hdr(in: VertexOut) -> @location(0) vec4<f32> {
+fn fs_custom_hdr(drawn: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let in = zg_seen(drawn, is_front);
     let s = zg_surface(in);
     zg_occluder_fade(in);
     let out = surface(s);

@@ -87,6 +87,8 @@ What is solid, by the rules physics makes its bodies with:
 - a `Terrain`, made by its numbers or from a height map
 - the trunks and the rocks a `TerrainScatter` grows on a height map where its rule says `solid`: all of them, whether
   physics has a body stand for one at the moment or not. One whose ground was dug away is gone.
+- the copies of a solid `ModelScatter`, and the models a rule grows `whole`: the simpler shape that physics has
+  ([PHYSICS.md](PHYSICS.md) → "Solid copies of a model"), so a flat rock is stepped on and a tall one gone round
 - the voxels of a `Planet` or a `TerrainVolume` with collision, caves and tunnels included, as fine as bodies stand
   on them wherever the camera is. Where one is set into a height map (`cuts_terrain`), it is the ground there.
 - the solid cells of a `Tilemap`, standing up or lying down as the entity does

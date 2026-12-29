@@ -111,6 +111,13 @@ A spawner fills a box, a grid, a ring or a line with five or five hundred copies
 - **Where:** Click an object, press I, then Add component, Behaviour, Spawner. Its card picks the layout, how many, and what varies.
 - **Say:** “Drop 500 coloured balls into the arena.”
 
+### Thousands of one model, each where you put it
+
+One object in the scene holds up to a million copies of a model, each at its own place, turned and sized as you like. You can walk on them, and characters who find their own way go around them. *New in 1.1.* [Read more](RENDERING.md#many-copies-of-a-model)
+
+- **Where:** Select an object, then Add component, Rendering, Model Scatter, and name a model. Place by hand on its card: a click puts one down, and with Shift it takes one away. For a wood or a field, ask.
+- **Say:** “Set forty gravestones in crooked rows behind the chapel, and let nobody walk through them.”
+
 ### Your own rules, in code
 
 Lua scripts for what the ready-made parts don't do; a script you save counts in the running game at once. A heavy loop can move to Zig, once its compiler is on this computer, and a project can give the agent tools of its own. [Read more](SCRIPTING.md#attaching-a-script)
@@ -829,7 +836,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; and 23 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; Cutscenes with cameras, actors and sound; Conversations with choices, and quests; A game in several languages; Hundreds of copies from one object; Thousands of one model, each where you put it; Characters that fall, lie there and get up; Mountains and valleys from a height map; Bricks and stones that stand out; Check a model; Fur on an animal; Dirt, rust, moss, snow and puddles on things; and 25 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

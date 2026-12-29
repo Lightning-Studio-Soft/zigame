@@ -90,8 +90,8 @@ pub const List = struct {
             },
             .@"struct" => |shape| {
                 if (Part == forward.MeshBuffer) {
-                    // What is past `level_count` was never written.
-                    for (part.levels[0..part.level_count]) |*level| total += try self.bytesOf(level.index_buffer);
+                    // Only the levels actually made were written.
+                    for (part.allLevels()) |*level| total += try self.bytesOf(level.index_buffer);
                     return total + try self.bytesOf(.{ part.vertex_buffer, part.index_buffer, part.skin_vertex_buffer, part.color_buffer, part.uv_pair_buffer, part.outline_normal_buffer }) + if (part.shapes) |*moves| try self.bytesOf(.{ moves.first, moves.shapes, moves.moves }) else 0;
                 }
                 if (!shape.is_tuple) return self.bytesOf(part.texture);

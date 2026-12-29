@@ -280,6 +280,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .screen => return game_commands.runScreen(init, invocation, out),
         .theme => return settings_commands.runTheme(init, invocation, out),
         .planet => return game_commands.runPlanet(init, invocation, out),
+        .copies => return game_commands.runCopies(init, invocation, out),
         .window => return settings_commands.runWindowSettings(init, invocation, out),
         .physics => return settings_commands.runPhysicsSettings(init, invocation, out),
         .audio => return settings_commands.runAudioSettings(init, invocation, out),

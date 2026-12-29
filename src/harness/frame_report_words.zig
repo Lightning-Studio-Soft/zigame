@@ -545,11 +545,11 @@ const told_share = 0.1;
 
 /// `draw_ms`: without the game's screens and all that is timed for itself.
 /// `many`: the model whose copies it goes to. Null: what it goes to is not
-/// known.
-pub fn drawingWhat(arena: Allocator, facts: *const report.Facts, draw_ms: f64, many: ?*const report.Drawn) Text {
+/// known. `apart`: the scatter whose copies are drawn one by one.
+pub fn drawingWhat(arena: Allocator, facts: *const report.Facts, draw_ms: f64, many: ?*const report.Drawn, apart: ?*const report.Apart) Text {
     const rest = if (report.drawnParts(facts) >= draw_ms * told_share) "the rest of " else "";
     const start = try print(arena, "Making {s}the picture takes {f} ms of the CPU a frame", .{ rest, ms(draw_ms) });
-    const unknown = if (many == null and draw_ms >= long_drawing_ms) " Which of the models or the lights takes so long was not measured." else "";
+    const unknown = if (many == null and apart == null and draw_ms >= long_drawing_ms) " Which of the models or the lights takes so long was not measured." else "";
     if (facts.draw_calls == 0) return print(arena, "{s}.{s}", .{ start, unknown });
     var shadows: u32 = 0;
     var lights: u32 = 0;
@@ -571,6 +571,7 @@ pub fn drawingWhat(arena: Allocator, facts: *const report.Facts, draw_ms: f64, m
     }
     var list: std.ArrayList(u8) = .empty;
     for (made_of[0..len], 0..) |text, index| try list.print(arena, "{s}{s}", .{ if (index == 0) "" else if (index + 1 == len) " and " else ", ", text });
+    if (apart) |copies| return print(arena, "{s}: {s}. The {f} copies of {s} are drawn one by one, because {s}.", .{ start, list.items, count(copies.who.copies), copies.who.name, copies.why });
     const group = many orelse return print(arena, "{s}: {s}.{s}", .{ start, list.items, unknown });
     return print(arena, "{s}: {s}, the most of {s} ({f}).", .{ start, list.items, group.who.name, count(group.who.copies) });
 }

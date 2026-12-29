@@ -124,6 +124,9 @@ pub const Command = enum {
     /// procedural worlds (docs/PROCGEN.md): what a Planet or TerrainVolume
     /// has streamed, a region generated again, one edit written to its log.
     planet,
+    /// `zigame copies <dir> ls|place|remove <id>`: the copies of a `ModelScatter`, one by one (`list_copies` and
+    /// `edit_copies`, docs/RENDERING.md → "Many copies of a model").
+    copies,
     /// `zigame theme <dir> ls|set <preset>` — the one sheet a game's UI is
     /// styled from (docs/UI.md → "Theme").
     theme,
@@ -400,6 +403,8 @@ pub const ScreenAction = enum { ls, layout, check };
 pub const ThemeAction = enum { ls, set, fonts };
 /// `zigame planet <dir> <action>`: stats, regenerate, or one of the three edits.
 pub const PlanetAction = enum { stats, regenerate, dig, fill, smooth };
+/// `zigame copies <dir> <action>`: list a `ModelScatter`'s copies, put one in or take some out.
+pub const CopiesAction = enum { ls, place, remove };
 /// `zigame timeline <dir> <action>`: read a time line's file, change it, or play it
 /// with nobody watching and look at the pictures.
 pub const TimelineAction = enum { ls, show, fields, shots, set, add, rm, strip, play };
@@ -645,6 +650,7 @@ pub const Invocation = struct {
     screen_action: ?ScreenAction = null,
     theme_action: ?ThemeAction = null,
     planet_action: ?PlanetAction = null,
+    copies_action: ?CopiesAction = null,
     timeline_action: ?TimelineAction = null,
     window_action: ?WindowAction = null,
     physics_action: ?PhysicsAction = null,
@@ -1024,7 +1030,7 @@ pub const Invocation = struct {
     with_body: bool = false,
     /// `asset render --clip Walk`: the clip it is drawn playing.
     clip: ?[]const u8 = null,
-    /// `tripo <dir> clean --turn D`: turn the model D degrees about the up axis.
+    /// `tripo <dir> clean --turn D`: turn the model D degrees about the up axis; `copies place` the copy.
     turn_degrees: ?f32 = null,
     /// `asset add|fetch|credit --license L` and the other credit fields
     /// (docs/ASSETS.md -> "Credits and licences").
@@ -1210,6 +1216,7 @@ pub const ParseError = error{
     UnknownScreenAction,
     UnknownThemeAction,
     UnknownPlanetAction,
+    UnknownCopiesAction,
     UnknownWindowAction,
     UnknownPhysicsAction,
     UnknownAudioAction,
@@ -1893,6 +1900,14 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .stats => .{ .min = 0, .max = 0 },
                 .regenerate, .dig, .fill, .smooth => .{ .min = 1, .max = 1 },
             });
+        },
+        // `zigame copies <dir> ls | place | remove <id>`.
+        .copies => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            invocation.copies_action = std.meta.stringToEnum(CopiesAction, found[2]) orelse return error.UnknownCopiesAction;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, .{ .min = 1, .max = 1 });
         },
         .window => {
             if (found.len < 3) return error.MissingArgument;
@@ -3315,6 +3330,9 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame planet <dir> stats [--json]", .tool = "planet_stats" },
     .{ .syntax = "zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R] [--json]", .tool = "regenerate_region" },
     .{ .syntax = "zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R] [--json]", .tool = "edit_planet" },
+    .{ .syntax = "zigame copies <dir> ls <id> [--at x,y,z] [--radius R] [--limit N] [--json]", .tool = "list_copies" },
+    .{ .syntax = "zigame copies <dir> place <id> --at x,y,z [--standing] [--turn D] [--scale S] [--json]", .tool = "edit_copies" },
+    .{ .syntax = "zigame copies <dir> remove <id> --at x,y,z [--radius R] [--json]", .tool = "edit_copies" },
 };
 
 /// The description of an MCP tool by name (comptime; unknown names fail to compile).
@@ -3423,6 +3441,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownRuntimesAction => "runtimes action must be ls, fetch, pin or bundle (`zigame runtimes fetch linux-x86_64`)",
         error.UnknownScreenAction => "screen action must be ls, layout or check (`zigame screen . check`)",
         error.UnknownThemeAction => "theme action must be ls, set or fonts (`zigame theme . set pixel`, `zigame theme . fonts`)",
+        error.UnknownCopiesAction => "copies action must be ls, place or remove (`zigame copies . ls 3`)",
         error.UnknownPlanetAction => "planet action must be stats, regenerate, dig, fill or smooth (`zigame planet . stats`)",
         error.UnknownWindowAction => "window action must be ls or set (`zigame window . ls`)",
         error.UnknownPhysicsAction => "physics action must be ls or set (`zigame physics . ls`)",

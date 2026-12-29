@@ -11,6 +11,7 @@ const std = @import("std");
 const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const project_mod = @import("project.zig");
+const behaviour = @import("behaviour.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const decal_owner = @import("../scene/decal_owner.zig");
 const picture = @import("../image/picture.zig");
@@ -64,6 +65,12 @@ pub fn check(
     for (world.entitiesWith(components.TerrainMaterials)) |entity| if (!world.hasComponent(entity, components.Terrain)) {
         try collector.add(.warn, rel, null, "{s}: TerrainMaterials without a Terrain paints nothing", .{labelOf(world, entity, &label_buffer)});
     };
+    for (world.entitiesWith(components.ModelScatter)) |entity| {
+        const set = world.getComponent(entity, components.ModelScatter).?;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkers.mesh(allocator, collector, project, rel, label, set.getMesh(), "");
+        try checkPlaces(allocator, collector, project, rel, label, set.getPlaces());
+    }
     for (world.entitiesWith(components.TerrainScatter)) |entity| if (!world.hasComponent(entity, components.Terrain)) {
         try collector.add(.warn, rel, null, "{s}: TerrainScatter without a Terrain grows nothing", .{labelOf(world, entity, &label_buffer)});
     };
@@ -263,18 +270,51 @@ fn checkHeightmap(allocator: std.mem.Allocator, collector: anytype, project: *co
     if (report.warning().len > 0) try collector.add(.warn, rel, null, "{s}: {s}", .{ label, report.warning() });
 }
 
-/// The primitives a `TerrainScatter` rule may grow (the renderer's own list).
-const scatter_meshes = [_][]const u8{ "cube", "sphere", "plane", "cylinder", "cone", "torus" };
+fn checkPlaces(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, rel: []const u8, label: []const u8, name: []const u8) error{OutOfMemory}!void {
+    const places = @import("../assets/places.zig");
+    var buffer: [asset_path.max_path_len]u8 = undefined;
+    const path = asset_path.normalize(&buffer, name) orelse return collector.add(.err, rel, null, "{s}: invalid ModelScatter.places \"{s}\"", .{ label, name });
+    const bytes = project.readFile(allocator, path, places.max_bytes) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return collector.add(.err, rel, null, "{s}: cannot read ModelScatter.places \"{s}\" ({s})", .{ label, path, @errorName(err) });
+    };
+    defer allocator.free(bytes);
+    places.validate(bytes) catch |err| return collector.add(.err, rel, null, "{s}: invalid ModelScatter.places \"{s}\" ({s})", .{ label, path, @errorName(err) });
+}
+
+/// Match the renderer's precedence. File errors are reported by the ordinary
+/// material check, so skip this extra warning when the file cannot be read.
+fn terrainShader(allocator: std.mem.Allocator, project: *const project_mod.Project, inline_material: ?*const components.MaterialComponent, name: []const u8) error{OutOfMemory}!bool {
+    if (inline_material) |material| return material.getShader().len > 0;
+    const file = @import("../assets/material_file.zig");
+    if (!file.isMaterialFile(name)) return false;
+    var buffer: [asset_path.max_path_len]u8 = undefined;
+    const path = asset_path.normalize(&buffer, name) orelse return false;
+    const bytes = project.readFile(allocator, path, file.max_bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    defer allocator.free(bytes);
+    var diag = file.Diag{};
+    const material = file.parse(allocator, bytes, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    return material.getShader().len > 0;
+}
 
 /// A terrain's `TerrainMaterials` and `TerrainScatter` (docs/RENDERING.md →
 /// "Ground materials", "What grows on the ground"): every mask is a picture
 /// that is there, a row's material file is checked as a MeshRenderer's, and a
-/// rule grows on a material slot the terrain has and as a primitive.
+/// rule grows on a material slot the terrain has and has a valid mesh.
 fn checkGround(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, world: *const World, rel: []const u8, label: []const u8, entity: Entity, terrain: *const components.Terrain, comptime checkers: anytype) error{OutOfMemory}!void {
     var what_buffer: [64]u8 = undefined;
     const set = world.getComponent(entity, components.TerrainMaterials);
     const rows: usize = if (set) |materials| materials.rows().len else 0;
     if (set) |materials| {
+        if (rows > 0 and try terrainShader(allocator, project, world.getComponent(entity, components.MaterialComponent), terrain.getMaterial())) {
+            try collector.add(.warn, rel, null, "{s}: the terrain shader overrides TerrainMaterials for drawing. Scatter rules still use its rows", .{label});
+        }
         if (terrain.getHeightmap().len == 0) try collector.add(.warn, rel, null, "{s}: TerrainMaterials paints a Terrain on a heightmap only; this one wears its own material alone", .{label});
         for (materials.rows(), 0..) |*row, index| {
             const what = std.fmt.bufPrint(&what_buffer, "TerrainMaterials row {d}'s mask", .{index}) catch "a TerrainMaterials mask";
@@ -290,9 +330,13 @@ fn checkGround(allocator: std.mem.Allocator, collector: anytype, project: *const
         if (rule.on_material >= 0 and @as(usize, @intCast(rule.on_material)) > rows) {
             try collector.add(.err, rel, null, "{s}: TerrainScatter rule {d} grows on material {d}, but the terrain has only its own (0) and {d} TerrainMaterials row(s) (1 to {d}); it grows nowhere", .{ label, index, rule.on_material, rows, rows });
         }
-        var known = false;
-        for (scatter_meshes) |name| known = known or std.mem.eql(u8, name, rule.getMesh());
-        if (!known) try collector.add(.err, rel, null, "{s}: TerrainScatter rule {d} grows \"{s}\", which is no primitive (cube, sphere, plane, cylinder, cone or torus); nothing is drawn", .{ label, index, rule.getMesh() });
+        if (asset_path.isAssetRef(rule.getMesh()) and !behaviour.of(project.manifest()).rules_grow_models) {
+            try collector.add(.err, rel, null, "{s}: TerrainScatter rule {d} grows \"{s}\", a 3D model, and this project keeps to zigame 1.0's rules, which grow primitives only (cube, sphere, plane, cylinder, cone or torus); nothing is drawn. `zigame behaviour <dir> on rules_grow_models` has it grow", .{ label, index, rule.getMesh() });
+        } else if (!components.mesh_renderer_mod.isPrimitiveMesh(rule.getMesh())) {
+            const subject = try std.fmt.allocPrint(allocator, "{s}: TerrainScatter rule {d}", .{ label, index });
+            defer allocator.free(subject);
+            try checkers.mesh(allocator, collector, project, rel, subject, rule.getMesh(), "");
+        }
         if (asset_path.isAssetRef(rule.getMaterial())) try checkers.texture(allocator, collector, project, rel, label, rule.getMaterial());
     }
 }

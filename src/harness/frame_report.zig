@@ -319,6 +319,18 @@ pub const Picture = struct {
     shadows_kept: bool = false,
     /// The tiles each `Tilemap` has in it; `copies` counts them.
     tiles: []const Named = &.{},
+    /// The one with the most copies first.
+    apart: []const Apart = &.{},
+};
+
+/// A `ModelScatter` whose copies are drawn one by one (`who.copies` of them),
+/// where a few draws are enough for all as a rule.
+pub const Apart = struct {
+    who: Named,
+    /// After "because".
+    why: []const u8,
+    /// One sentence.
+    next: []const u8,
 };
 
 /// An entity that makes particles.
@@ -455,6 +467,7 @@ pub const Facts = struct {
     textures: []const Texture = &.{},
     decals: []const Decals = &.{},
     under_decals: u64 = 0,
+    apart: []const Apart = &.{},
     emitters: []const Emitter = &.{},
     effect_files: []const EffectFile = &.{},
     effects_held: EffectsHeld = .{},
@@ -844,15 +857,17 @@ fn addCpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
     };
     const draw_ms = drawingAlone(facts);
     if (draw_ms > 0) {
-        const many = manyCopies(facts, draw_ms);
+        const apart = manyApart(facts);
+        const many = if (apart == null) manyCopies(facts, draw_ms) else null;
+        const who: ?*const Named = if (apart) |copies| &copies.who else if (many) |drawn| &drawn.who else null;
         try findings.append(arena, .{
             .kind = .draw_calls,
             .side = .cpu,
             .ms = draw_ms,
-            .entity = if (many) |drawn| drawn.who.entity else null,
-            .name = if (many) |drawn| drawn.who.name else "drawing",
-            .what = try words.drawingWhat(arena, facts, draw_ms, many),
-            .next = try words.drawingNext(arena, draw_ms, many),
+            .entity = if (who) |named| named.entity else null,
+            .name = if (who) |named| named.name else "drawing",
+            .what = try words.drawingWhat(arena, facts, draw_ms, many, apart),
+            .next = if (apart) |copies| copies.next else try words.drawingNext(arena, draw_ms, many),
         });
     }
 }
@@ -1145,6 +1160,13 @@ fn ownedByOthers(facts: *const Facts, name: []const u8) bool {
         } else false,
         .other => false,
     };
+}
+
+/// The scatter with the most copies that are drawn one by one, when they are
+/// many.
+fn manyApart(facts: *const Facts) ?*const Apart {
+    if (facts.apart.len == 0 or facts.apart[0].who.copies < 1000) return null;
+    return &facts.apart[0];
 }
 
 /// The model whose copies the CPU is busy with. Null: they are too few, and

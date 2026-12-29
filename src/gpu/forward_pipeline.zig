@@ -302,6 +302,7 @@ pub const JointStore = struct {
 /// What a custom material's pipelines are made for, whatever the kind of picture.
 pub const CustomShape = struct {
     skinned: bool,
+    double_sided: bool = false,
     /// For frames with light probes (`ForwardPipeline.probes`).
     probes: bool = false,
     /// The shader throws pixels away where it likes: those aren't in the depth the picture of
@@ -384,6 +385,7 @@ pub const CustomBuild = struct {
 /// The most detail levels a mesh keeps beside the full one (docs/ASSETS.md →
 /// "Detail levels").
 pub const most_levels = 6;
+pub const most_scatter_levels = most_levels + @import("../assets/scatter_levels.zig").most;
 
 /// A detail level on the GPU: fewer triangles over the mesh's own vertices.
 pub const MeshLevel = struct {
@@ -418,8 +420,10 @@ pub const MeshBuffer = struct {
     /// morph, water, cloth); not owned (`gpu/world_motion.zig`).
     previous_vertex_buffer: ?wgpu.WGPUBuffer = null,
     /// Its detail levels, finest first: `levels[0..level_count]`.
-    levels: [most_levels]MeshLevel = undefined,
+    levels: [most_scatter_levels]MeshLevel = undefined,
     level_count: u8 = 0,
+    /// Ordinary draws stop at level_count. Scattered copies can go further.
+    extra_count: u8 = 0,
     /// Pictures a unit of each UV layout (`assets/uv_density.zig`): what says
     /// which levels of its textures it needs. 0: all of them.
     uv_density: [2]f32 = .{ 0, 0 },
@@ -435,8 +439,12 @@ pub const MeshBuffer = struct {
     /// is much to move (`gpu/morph_pass.zig`).
     shapes: ?morph_pass.Moves = null,
 
+    pub fn allLevels(self: *const MeshBuffer) []const MeshLevel {
+        return self.levels[0 .. self.level_count + self.extra_count];
+    }
+
     pub fn deinit(self: *MeshBuffer) void {
-        for (self.levels[0..self.level_count]) |level| wgpu.wgpuBufferRelease(level.index_buffer);
+        for (self.allLevels()) |level| wgpu.wgpuBufferRelease(level.index_buffer);
         wgpu.wgpuBufferRelease(self.vertex_buffer);
         if (self.index_buffer) |ib| {
             wgpu.wgpuBufferRelease(ib);
@@ -2308,6 +2316,7 @@ pub const ForwardPipeline = struct {
         allocator: std.mem.Allocator,
         source: []const u8,
         skinned: bool,
+        double_sided: bool,
         instance: ?wgpu.WGPUInstance,
     ) error{OutOfMemory}!CustomBuild {
         const answer = try ShaderAnswer.create(allocator);
@@ -2323,7 +2332,7 @@ pub const ForwardPipeline = struct {
             answer.release();
             return err;
         };
-        var pipelines = CustomPipelines{ .kinds = @splat(null), .shape = self.shapeOf(source, skinned), .soft = soft };
+        var pipelines = CustomPipelines{ .kinds = @splat(null), .shape = self.shapeOf(source, skinned, double_sided), .soft = soft };
         for (&pipelines.kinds, [_]bool{ false, true }) |*kind, hdr| {
             // What takes seconds is made for the picture that is drawn now.
             if (self.sparing and hdr != self.picture_hdr) continue;
@@ -2337,8 +2346,8 @@ pub const ForwardPipeline = struct {
     }
 
     /// What the pipelines of `source` are made for in the frames that are drawn now.
-    pub fn shapeOf(self: *const ForwardPipeline, source: []const u8, skinned: bool) CustomShape {
-        return .{ .skinned = skinned, .probes = self.probes, .cuts = std.mem.indexOf(u8, source, "discard") != null, .soft_sun = self.soft_sun and self.customSuns(source) == .both };
+    pub fn shapeOf(self: *const ForwardPipeline, source: []const u8, skinned: bool, double_sided: bool) CustomShape {
+        return .{ .skinned = skinned, .double_sided = double_sided, .probes = self.probes, .cuts = std.mem.indexOf(u8, source, "discard") != null, .soft_sun = self.soft_sun and self.customSuns(source) == .both };
     }
 
     /// Which suns the module of a game's `source` is made for now. One that asks a
@@ -3001,7 +3010,7 @@ fn createCustomPipeline(
             .topology = wgpu.WGPUPrimitiveTopology_TriangleList,
             .stripIndexFormat = wgpu.WGPUIndexFormat_Undefined,
             .frontFace = wgpu.WGPUFrontFace_CCW,
-            .cullMode = wgpu.WGPUCullMode_Back,
+            .cullMode = if (shape.double_sided) wgpu.WGPUCullMode_None else wgpu.WGPUCullMode_Back,
             .unclippedDepth = @intFromBool(false),
         },
         .depthStencil = &depth_stencil,

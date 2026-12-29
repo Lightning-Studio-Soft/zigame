@@ -366,7 +366,7 @@ pub const FrameStats = struct {
 /// Bytes a mesh's vertex and index buffers hold on the GPU.
 fn meshBytes(mesh: *const forward.MeshBuffer) u64 {
     var indices: u64 = if (mesh.index_buffer != null) @as(u64, mesh.index_count) * @sizeOf(u32) else 0;
-    for (mesh.levels[0..mesh.level_count]) |level| indices += @as(u64, level.index_count) * @sizeOf(u32);
+    for (mesh.allLevels()) |level| indices += @as(u64, level.index_count) * @sizeOf(u32);
     const uv_pairs: u64 = if (mesh.uv_pair_buffer != null) @as(u64, mesh.vertex_count) * forward.uv_pair_stride else 0;
     return @as(u64, mesh.vertex_count) * @sizeOf(mesh_mod.Vertex) + uv_pairs + indices;
 }
@@ -632,7 +632,7 @@ pub const WorldRenderer = struct {
     /// draws motion vectors (`PostParams.wantsVelocity`).
     velocity_frame: bool = false,
     /// Whether they follow everything that moves (`velocity_pass.zig`), as in a
-    /// project with a `rendering.resolution` block, or are 1.0's (`mesh_velocity.zig`).
+    /// project with render scale or scattered models, or use 1.0 motion vectors.
     follows_all: bool = false,
     /// One previous model matrix per entry of `instances`, in step with it,
     /// on velocity frames only.
@@ -705,6 +705,9 @@ pub const WorldRenderer = struct {
     /// Whether what lets light through throws a shadow all the same, as in 1.0
     /// (`glass_lets_light_in` in project/behaviour.zig). Told by the world of each frame.
     glass_casts: bool = false,
+    /// Whether a material's own shader is drawn on a `Terrain`, and on both sides
+    /// where the material is `double_sided` (`shaders_on_every_surface` there).
+    shades_all: bool = true,
     /// Whether the scene's first directional light is switched off
     /// (`collectLights`): the god rays are that sun's, so there are none.
     first_sun_dark: bool = false,
@@ -1307,7 +1310,8 @@ pub const WorldRenderer = struct {
     /// `warmUp` for a host that has its first scene: one with a `Weather`, or a
     /// sun that has a size, is drawn by other pipelines, built in the place of those it never asks for.
     pub fn warmUpFor(self: *WorldRenderer, world: *const World, settings: rendering_settings.Settings) void {
-        self.follows_all = settings.resolution != null;
+        self.assets.prepare.scatter = @import("model_scatter.zig").inScene(world);
+        self.follows_all = settings.resolution != null or self.assets.prepare.scatter;
         world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
         const sun = world_lighting.castingSun(world);
         self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
@@ -1343,12 +1347,16 @@ pub const WorldRenderer = struct {
         // **A project without a `rendering.resolution` block is drawn as 1.0
         // drew it, to the byte**: one line of frames for the window and the
         // pictures asked for, and motion vectors for whole meshes alone
-        // (docs/RENDERING.md → "Motion vectors").
-        const follows_all = settings.resolution != null;
+        // (docs/RENDERING.md → "Motion vectors"). No 1.0 game scatters models,
+        // and a scene that does takes the main pass's depth and motion for what
+        // moved in it alone.
+        self.assets.prepare.scatter = @import("model_scatter.zig").inScene(world);
+        const follows_all = settings.resolution != null or self.assets.prepare.scatter;
         self.follows_all = follows_all;
-        // With one, a picture somebody asks for is of its moment alone, unless
-        // it is the next of a film.
-        const alone = follows_all and self.readback and !self.film;
+        // Only the resolution setting asks for independent stills. Taking
+        // camera motion from depth for scatter must not turn off TAA between
+        // successive screenshots in a project without that setting.
+        const alone = settings.resolution != null and self.readback and !self.film;
         const other_line = !self.capturing and frame_past.choose(self, follows_all and (self.readback or self.measured));
         if (alone and !self.capturing) frame_past.startAfresh(self);
         // Before anything is drawn, the probes' pictures too.
@@ -1628,6 +1636,7 @@ pub const WorldRenderer = struct {
         // (docs/RENDERING.md → "Kept draws").
         // Light that bounces goes through clear glass: behind a pane that throws a shadow a wall would be lit by a patch of sun that isn't there.
         self.glass_casts = !world.glass_lets_light_in and !self.pipeline.probes;
+        self.shades_all = world.shaders_on_every_surface;
         self.syncKept(arena, world, camera.position());
         // Its shadow maps from the frames before, where they hold what this one
         // wants (docs/RENDERING.md → "Kept shadow maps").

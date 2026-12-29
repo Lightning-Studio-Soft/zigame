@@ -1,6 +1,6 @@
 //! **What grows on a terrain, solid** (docs/PHYSICS.md → "What grows, solid"):
-//! which places of a `TerrainScatter`'s solid rules stand in the physics world, and
-//! when.
+//! which places of a `TerrainScatter`'s solid rules, and which copies of a solid
+//! `ModelScatter`, stand in the physics world, and when.
 //!
 //! **Near what moves, and nowhere else.** A landscape grows a hundred thousand
 //! trees, and a few of them are ever touched. Before a step, the squares of the map
@@ -31,11 +31,14 @@ const planet = @import("../procgen/planet.zig");
 const physics = @import("../physics/physics.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const ground_place = @import("ground_place.zig");
+const solid_models = @import("solid_models.zig");
+const places = @import("../assets/places.zig");
 const log = @import("../util/log.zig").scoped(.physics);
 
 const growth = physics.growth;
 const Swath = ground_place.Swath;
 const Session = ops_mod.Session;
+const World = @import("../ecs/world.zig").World;
 const Entity = @import("api.zig").Entity;
 const Allocator = std.mem.Allocator;
 const Error = error{OutOfMemory};
@@ -59,7 +62,7 @@ const moving_margin: f32 = 3;
 
 /// The Session's solid growth.
 pub const State = struct {
-    groves: std.AutoArrayHashMapUnmanaged(Entity, Grove) = .empty,
+    groves: std.AutoArrayHashMapUnmanaged(Key, Grove) = .empty,
     /// What every one of them is made of, made with the first.
     forms: ?physics.GrowthForms = null,
     /// Steps since the physics world last held nothing.
@@ -72,6 +75,7 @@ pub const State = struct {
     warned_full: bool = false,
     warned_wide: bool = false,
     warned_forms: bool = false,
+    warned_square: bool = false,
     boxes: std.ArrayList(physics.Box) = .empty,
     swaths: std.ArrayList(Swath) = .empty,
     met: std.ArrayList(Met) = .empty,
@@ -96,17 +100,31 @@ pub const State = struct {
 
     /// How many squares of `entity`'s stand.
     pub fn bodyCount(self: *const State, entity: Entity) u32 {
-        const grove = self.groves.getPtr(entity) orelse return 0;
         var count: u32 = 0;
-        var blocks = grove.blocks.valueIterator();
-        while (blocks.next()) |block| count += @intFromBool(block.stands);
+        for ([_]bool{ false, true }) |are_copies| {
+            const grove = self.groves.getPtr(.{ .entity = entity, .are_copies = are_copies }) orelse continue;
+            var blocks = grove.blocks.valueIterator();
+            while (blocks.next()) |block| count += @intFromBool(block.stands);
+        }
         return count;
     }
 };
 
-/// What grows on one terrain and stops a body.
+/// Whose a grove is: an entity's `TerrainScatter`, or its `ModelScatter`.
+const Key = struct {
+    entity: Entity,
+    are_copies: bool = false,
+
+    fn lessThan(one: Key, other: Key) bool {
+        if (one.entity != other.entity) return one.entity < other.entity;
+        return !one.are_copies and other.are_copies;
+    }
+};
+
+/// What grows on one terrain and stops a body, or the copies of one model.
 const Grove = struct {
     entity: Entity,
+    are_copies: bool = false,
     /// What its squares are made from (`Soil.signature`): another, and they are all
     /// made again.
     signature: u64 = 0,
@@ -116,8 +134,7 @@ const Grove = struct {
     place: ground_place.Place = .{},
     /// Metres past its square a thing may reach sideways.
     overhang: f32 = 0,
-    /// Squares along each side of the map.
-    across: u32 = 0,
+    squares: Layout = .{},
     blocks: std.AutoHashMapUnmanaged(u32, Block) = .empty,
     /// The places of rules that grow so thinly that one may stand squares away from
     /// where `scatter` counts it, by the square it stands in.
@@ -126,6 +143,10 @@ const Grove = struct {
     watch: window_ground.Watch = .{},
     /// Something that stands is not what grows there now.
     outdated: bool = false,
+
+    fn key(self: *const Grove) Key {
+        return .{ .entity = self.entity, .are_copies = self.are_copies };
+    }
 
     fn deinit(self: *Grove, allocator: Allocator) void {
         self.empty(allocator);
@@ -141,6 +162,16 @@ const Grove = struct {
         if (self.strays) |strays| allocator.free(strays);
         self.strays = null;
     }
+};
+
+/// How the squares of a grove lie in its own space, before that is stretched.
+const Layout = struct {
+    /// Along x and z, the low corner of the first one.
+    corner: [2]f32 = .{ 0, 0 },
+    /// How long a side is.
+    side: f32 = scatter.cell_size,
+    /// How many there are each way.
+    across: u32 = 0,
 };
 
 /// What stands on one square of the map, in the grove's own space.
@@ -203,11 +234,12 @@ const Squares = struct {
     wide: bool = false,
 
     fn of(grove: *const Grove, swath: Swath) Squares {
-        var self: Squares = .{ .across = grove.across };
+        const layout = &grove.squares;
+        var self: Squares = .{ .across = layout.across };
         for (0..2) |side| {
             const axis = side * 2;
-            const size = scatter.cell_size * grove.stretch[axis];
-            self.from[side] = swath.line.from[axis] / size + grove.scale.size * 0.5 / scatter.cell_size;
+            const size = layout.side * grove.stretch[axis];
+            self.from[side] = swath.line.from[axis] / size - layout.corner[side] / layout.side;
             self.along[side] = swath.line.along[axis] / size;
             self.half[side] = (swath.half[axis] + grove.overhang) / size;
             if (!std.math.isFinite(self.from[side]) or !std.math.isFinite(self.along[side]) or !std.math.isFinite(self.half[side])) return self;
@@ -281,7 +313,11 @@ pub const Soil = struct {
         var kinds: [max_rules]?growth.Kind = @splat(null);
         var any = false;
         for (set.used(), kinds[0..set.used().len]) |*rule, *kind| {
-            kind.* = growth.Kind.of(rule);
+            if (!world.rules_grow_models and growth.isModel(rule.getMesh())) continue;
+            kind.* = if (rule.solid == .whole and growth.isModel(rule.getMesh()))
+                growth.Kind.ofRule(rule, if (solid_models.modelOf(session, rule.getMesh())) |model| &model.shape else null)
+            else
+                growth.Kind.of(rule);
             any = any or kind.* != null;
         }
         if (!any) return null;
@@ -289,8 +325,7 @@ pub const Soil = struct {
         const handle = world.getComponent(entity, height_map.Handle) orelse return null;
         const masks = world.getComponent(entity, ground_rules.Masks);
         const materials = world.getComponent(entity, components.TerrainMaterials);
-        const transform = hierarchy.worldTransform(world, entity);
-        const scaled: [4]f32 = transform.scale;
+        const stands: Stands = .of(world, entity);
         var self = Soil{
             .ground = .{
                 .map = handle.map,
@@ -302,12 +337,8 @@ pub const Soil = struct {
             .kinds = kinds,
             .masks = masks,
             .signature = 0,
-            .stretch = height_map.stretchOf(.{ scaled[0], scaled[1], scaled[2] }),
-            .place = .{
-                .position = .{ transform.position[0], transform.position[1], transform.position[2] },
-                // As the body of the terrain's own ground is turned, whatever its length.
-                .rotation = if (zm.length4(transform.rotation)[0] > 1e-6) zm.normalize4(transform.rotation) else .{ 0, 0, 0, 1 },
-            },
+            .stretch = stands.stretch,
+            .place = stands.place,
         };
         var hasher = std.hash.Wyhash.init(0x501D);
         hasher.update(std.mem.asBytes(&self.stretch));
@@ -315,6 +346,7 @@ pub const Soil = struct {
             if (kinds[index] == null) continue;
             const signature = scatter.signatureOf(self.ground, handle.id, if (masks) |held| held.id else 0, rule, @intCast(index));
             hasher.update(std.mem.asBytes(&signature));
+            if (kinds[index].?.model) |model| hasher.update(std.mem.asBytes(&model.form));
         }
         self.signature = hasher.final() | 1;
         return self;
@@ -342,6 +374,107 @@ pub const Soil = struct {
     }
 };
 
+/// Where a grove stands, and how it is stretched.
+const Stands = struct {
+    stretch: [3]f32,
+    place: ground_place.Place,
+
+    fn of(world: *const World, entity: Entity) Stands {
+        const transform = hierarchy.worldTransform(world, entity);
+        const scaled: [4]f32 = transform.scale;
+        return .{
+            .stretch = height_map.stretchOf(.{ scaled[0], scaled[1], scaled[2] }),
+            .place = .{
+                .position = .{ transform.position[0], transform.position[1], transform.position[2] },
+                // As the body of a terrain's own ground is turned, whatever its length.
+                .rotation = if (zm.length4(transform.rotation)[0] > 1e-6) zm.normalize4(transform.rotation) else .{ 0, 0, 0, 1 },
+            },
+        };
+    }
+};
+
+/// What a grove of copies is made from.
+pub const Copies = struct {
+    file: *const solid_models.Copies,
+    model: *const solid_models.Model,
+    signature: u64,
+    stretch: [3]f32,
+    place: ground_place.Place,
+
+    /// Null where no copy is solid, and while the files are read.
+    pub fn of(session: *Session, entity: Entity) ?Copies {
+        const world = &session.world;
+        const set = world.getComponent(entity, components.ModelScatter) orelse return null;
+        if (!set.solid) return null;
+        const file = solid_models.copiesIn(session, set.getPlaces()) orelse return null;
+        const model = solid_models.modelOf(session, set.getMesh()) orelse return null;
+        if (file.across == 0) return null;
+        const stands: Stands = .of(world, entity);
+        var hasher = std.hash.Wyhash.init(0xC0B1);
+        hasher.update(std.mem.asBytes(&stands.stretch));
+        hasher.update(std.mem.asBytes(&file.number));
+        hasher.update(std.mem.asBytes(&model.shape.form));
+        return .{ .file = file, .model = model, .signature = hasher.final() | 1, .stretch = stands.stretch, .place = stands.place };
+    }
+
+    /// How far one may reach from where it was put, in the grove's own space once stretched.
+    pub fn overhang(self: *const Copies) f32 {
+        return self.model.shape.radius * self.file.grid.max_scale * @max(self.stretch[0], self.stretch[1], self.stretch[2]) + 0.01;
+    }
+
+    fn layout(self: *const Copies) Layout {
+        const low = self.file.low;
+        return .{ .corner = .{ @as(f32, @floatFromInt(low[0])) * places.side, @as(f32, @floatFromInt(low[1])) * places.side }, .side = places.side, .across = self.file.across };
+    }
+
+    fn inSquare(self: *const Copies, number: u32) ?places.Cell {
+        const low = self.file.low;
+        return self.file.grid.at(low[0] + @as(i32, @intCast(number % self.file.across)), low[1] + @as(i32, @intCast(number / self.file.across)));
+    }
+};
+
+/// What a grove is made from, read afresh from the world every time.
+const Source = union(enum) {
+    land: Soil,
+    copies: Copies,
+
+    fn of(session: *Session, key: Key) ?Source {
+        if (key.are_copies) return .{ .copies = Copies.of(session, key.entity) orelse return null };
+        return .{ .land = Soil.of(session, key.entity) orelse return null };
+    }
+
+    fn signature(self: *const Source) u64 {
+        return switch (self.*) {
+            inline else => |*one| one.signature,
+        };
+    }
+
+    fn stretch(self: *const Source) [3]f32 {
+        return switch (self.*) {
+            inline else => |*one| one.stretch,
+        };
+    }
+
+    fn place(self: *const Source) ground_place.Place {
+        return switch (self.*) {
+            inline else => |*one| one.place,
+        };
+    }
+
+    fn overhang(self: *const Source) f32 {
+        return switch (self.*) {
+            inline else => |*one| one.overhang(),
+        };
+    }
+
+    fn layout(self: *const Source) Layout {
+        return switch (self.*) {
+            .land => |*soil| .{ .corner = @splat(-soil.ground.scale.size * 0.5), .across = scatter.cellsAcross(soil.ground.scale) },
+            .copies => |*copies| copies.layout(),
+        };
+    }
+};
+
 fn stateOf(session: *Session) *State {
     return &session.procgen.growth;
 }
@@ -364,12 +497,15 @@ fn outOfMemory() void {
 /// then.
 pub fn tick(session: *Session) bool {
     const simulation = simulationOf(session) orelse return false;
+    solid_models.prepare(session);
     match(session, simulation) catch outOfMemory();
-    return stateOf(session).groves.count() > 0;
+    // Whoever asks while a file is read waits for it.
+    return stateOf(session).groves.count() > 0 or solid_models.isComing(session);
 }
 
 /// Show `question` what grows on its way, the nearest first.
 pub fn ask(session: *Session, question: *physics.Question) void {
+    if (solid_models.settle(session)) if (simulationOf(session)) |simulation| match(session, simulation) catch outOfMemory();
     for (stateOf(session).groves.values()) |*grove| {
         if (!question.wants(grove.entity, true)) continue;
         show(session, grove, question) catch outOfMemory();
@@ -425,8 +561,8 @@ pub fn forget(session: *Session) void {
 
 // ─── Groves and terrains ───────────────────────────────────────────────────
 
-/// A grove for every terrain that grows something solid, in the order of the
-/// entities, where the terrain is and with the ground it has.
+/// A grove for every terrain that grows something solid and for every solid
+/// `ModelScatter`, in the order of the entities, where that is and with what it has.
 fn match(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
     const state = stateOf(session);
     const allocator = session.allocator;
@@ -434,43 +570,46 @@ fn match(session: *Session, simulation: *physics.PhysicsWorld) Error!void {
     while (index > 0) {
         index -= 1;
         const grove = &state.groves.values()[index];
-        if (Soil.of(session, grove.entity) != null) continue;
+        if (Source.of(session, grove.key()) != null) continue;
         try clear(session, simulation, grove);
         grove.deinit(allocator);
         state.groves.orderedRemoveAt(index);
     }
     var added = false;
-    for (session.world.entitiesWith(components.TerrainScatter)) |entity| {
-        if (state.groves.contains(entity) or Soil.of(session, entity) == null) continue;
-        try state.groves.put(allocator, entity, .{ .entity = entity });
-        added = true;
+    for ([_][]const Entity{ session.world.entitiesWith(components.TerrainScatter), session.world.entitiesWith(components.ModelScatter) }, [_]bool{ false, true }) |entities, are_copies| {
+        for (entities) |entity| {
+            const key = Key{ .entity = entity, .are_copies = are_copies };
+            if (state.groves.contains(key) or Source.of(session, key) == null) continue;
+            try state.groves.put(allocator, key, .{ .entity = entity, .are_copies = are_copies });
+            added = true;
+        }
     }
     if (added) inEntityOrder(state);
     for (state.groves.values()) |*grove| {
-        const soil = Soil.of(session, grove.entity) orelse continue;
-        if (soil.signature != grove.signature) {
+        const source = Source.of(session, grove.key()) orelse continue;
+        if (source.signature() != grove.signature) {
             try clear(session, simulation, grove);
             grove.empty(allocator);
-            grove.signature = soil.signature;
-            grove.scale = soil.ground.scale;
-            grove.stretch = soil.stretch;
-            grove.overhang = soil.overhang();
-            grove.across = scatter.cellsAcross(soil.ground.scale);
+            grove.signature = source.signature();
+            if (source == .land) grove.scale = source.land.ground.scale;
+            grove.stretch = source.stretch();
+            grove.overhang = source.overhang();
+            grove.squares = source.layout();
         }
-        if (!std.meta.eql(grove.place, soil.place)) {
+        if (!std.meta.eql(grove.place, source.place())) {
             const numbers = try standingOf(allocator, grove);
             defer allocator.free(numbers);
-            grove.place = soil.place;
+            grove.place = source.place();
             for (numbers) |number| {
                 const at = grove.place.toWorld(grove.blocks.getPtr(number).?.anchor);
-                simulation.moveStaticMesh(bodyKey(grove.entity, number), at, grove.place.rotation);
+                simulation.moveStaticMesh(bodyKey(grove.key(), number), at, grove.place.rotation);
             }
         }
     }
 }
 
 fn inEntityOrder(state: *State) void {
-    state.groves.sort(ByEntity{ .entities = state.groves.keys() });
+    state.groves.sort(InOrder{ .keys = state.groves.keys() });
 }
 
 /// The squares of a grove that stand, lowest first; the caller's.
@@ -483,17 +622,19 @@ fn standingOf(allocator: Allocator, grove: *const Grove) Error![]u32 {
     return numbers.toOwnedSlice(allocator);
 }
 
-const ByEntity = struct {
-    entities: []const Entity,
+const InOrder = struct {
+    keys: []const Key,
 
-    pub fn lessThan(self: ByEntity, a: usize, b: usize) bool {
-        return self.entities[a] < self.entities[b];
+    pub fn lessThan(self: InOrder, a: usize, b: usize) bool {
+        return self.keys[a].lessThan(self.keys[b]);
     }
 };
 
 /// Take note of the squares whose ground was changed since the last look: they are made
 /// again when something asks for them, or before the next step when they stand.
 fn follow(session: *Session, grove: *Grove) Error!void {
+    // Nobody digs the ground from under a copy: it stands where the file says.
+    if (grove.are_copies) return;
     const allocator = session.allocator;
     var changed: std.ArrayList(window_ground.Square) = .empty;
     defer changed.deinit(allocator);
@@ -566,7 +707,7 @@ fn clear(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove) Er
 }
 
 fn takeDown(session: *Session, simulation: *physics.PhysicsWorld, grove: *const Grove, number: u32, block: *Block) void {
-    simulation.removeStaticMesh(bodyKey(grove.entity, number));
+    simulation.removeStaticMesh(bodyKey(grove.key(), number));
     block.stands = false;
     stateOf(session).standing -= 1;
 }
@@ -742,7 +883,7 @@ fn stand(session: *Session, simulation: *physics.PhysicsWorld, grove: *Grove, nu
         const block = grove.blocks.getPtr(number) orelse continue;
         const mesh = block.mesh orelse continue;
         if (block.stands) continue;
-        const placed = if (state.standing < most_standing) simulation.setGroundMesh(bodyKey(grove.entity, number), grove.entity, mesh, grove.place.toWorld(block.anchor), grove.place.rotation) else error.TooManyBodies;
+        const placed = if (state.standing < most_standing) simulation.setGroundMesh(bodyKey(grove.key(), number), grove.entity, mesh, grove.place.toWorld(block.anchor), grove.place.rotation) else error.TooManyBodies;
         placed catch |err| {
             if (!state.warned_full) log.warn("entity {d}: not all that grows near what moves is solid ({s})", .{ grove.entity, @errorName(err) });
             state.warned_full = true;
@@ -794,13 +935,13 @@ pub const Marks = struct {
     standing: std.ArrayList(Standing) = .empty,
 
     const Marked = struct {
-        entity: Entity,
+        key: Key,
         signature: u64,
         scale: height_map.Scale,
         stretch: [3]f32,
         place: ground_place.Place,
         overhang: f32,
-        across: u32,
+        layout: Layout,
         /// How many of `standing` are its own.
         squares: usize,
     };
@@ -821,13 +962,13 @@ pub const Marks = struct {
                 self.standing.appendAssumeCapacity(.{ .number = number, .anchor = block.anchor, .stood = block.stood, .stood_in = block.stood_in, .needed = block.needed });
             }
             try self.groves.append(allocator, .{
-                .entity = grove.entity,
+                .key = grove.key(),
                 .signature = grove.signature,
                 .scale = grove.scale,
                 .stretch = grove.stretch,
                 .place = grove.place,
                 .overhang = grove.overhang,
-                .across = grove.across,
+                .layout = grove.squares,
                 .squares = numbers.len,
             });
         }
@@ -849,7 +990,7 @@ pub const Marks = struct {
         while (index > 0) {
             index -= 1;
             const grove = &state.groves.values()[index];
-            if (self.has(grove.entity)) continue;
+            if (self.has(grove.key())) continue;
             grove.deinit(allocator);
             state.groves.orderedRemoveAt(index);
         }
@@ -861,17 +1002,17 @@ pub const Marks = struct {
         inEntityOrder(state);
     }
 
-    fn has(self: *const Marks, entity: Entity) bool {
-        for (self.groves.items) |marked| if (marked.entity == entity) return true;
+    fn has(self: *const Marks, key: Key) bool {
+        for (self.groves.items) |marked| if (std.meta.eql(marked.key, key)) return true;
         return false;
     }
 
     fn putOneBack(session: *Session, marked: *const Marked, standing: []const Standing) Error!void {
         const state = stateOf(session);
         const allocator = session.allocator;
-        const slot = try state.groves.getOrPut(allocator, marked.entity);
+        const slot = try state.groves.getOrPut(allocator, marked.key);
         const grove = slot.value_ptr;
-        if (!slot.found_existing) grove.* = .{ .entity = marked.entity };
+        if (!slot.found_existing) grove.* = .{ .entity = marked.key.entity, .are_copies = marked.key.are_copies };
         // Its squares are of other rules, or of another map.
         if (grove.signature != marked.signature) grove.empty(allocator);
         grove.signature = marked.signature;
@@ -879,7 +1020,7 @@ pub const Marks = struct {
         grove.stretch = marked.stretch;
         grove.place = marked.place;
         grove.overhang = marked.overhang;
-        grove.across = marked.across;
+        grove.squares = marked.layout;
         // Some may have been made anew since.
         grove.outdated = true;
         try grove.blocks.ensureUnusedCapacity(allocator, @intCast(standing.len));
@@ -902,8 +1043,8 @@ pub const Marks = struct {
 fn make(session: *Session, grove: *Grove, numbers: []const u32) Error!void {
     const state = stateOf(session);
     const allocator = session.allocator;
-    const soil = Soil.of(session, grove.entity) orelse return;
-    if (soil.signature != grove.signature) return;
+    const source = Source.of(session, grove.key()) orelse return;
+    if (source.signature() != grove.signature) return;
     if (state.forms == null) state.forms = physics.GrowthForms.init(allocator) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
@@ -912,7 +1053,17 @@ fn make(session: *Session, grove: *Grove, numbers: []const u32) Error!void {
             return;
         },
     };
-    if (grove.strays == null) grove.strays = try gather(session, grove, &soil);
+    // What Jolt refuses is not solid; everything else on the square is.
+    switch (source) {
+        .land => |*soil| for (soil.rules, soil.kinds[0..soil.rules.len]) |*rule, given| {
+            const model = (given orelse continue).model orelse continue;
+            if (try state.forms.?.hold(model)) tellRefused(rule.getMesh());
+        },
+        .copies => |*copies| if (try state.forms.?.hold(&copies.model.shape)) {
+            tellRefused(if (session.world.getComponent(grove.entity, components.ModelScatter)) |set| set.getMesh() else "");
+        },
+    }
+    if (source == .land and grove.strays == null) grove.strays = try gather(session, grove, &source.land);
     try grove.blocks.ensureUnusedCapacity(allocator, @intCast(numbers.len));
     const made = try allocator.alloc(Made, numbers.len);
     defer allocator.free(made);
@@ -921,7 +1072,7 @@ fn make(session: *Session, grove: *Grove, numbers: []const u32) Error!void {
         .allocator = session.host_allocator,
         .registry = &session.procgen.registry,
         .forms = &state.forms.?,
-        .soil = &soil,
+        .source = &source,
         .grove = grove,
         .numbers = numbers,
         .made = made,
@@ -933,6 +1084,10 @@ fn make(session: *Session, grove: *Grove, numbers: []const u32) Error!void {
         if (result.failed) {
             outOfMemory();
             continue;
+        }
+        if (result.refused and !state.warned_square) {
+            log.warn("some of what grows is not solid: physics takes no shape of all that stands on one square", .{});
+            state.warned_square = true;
         }
         const slot = grove.blocks.getOrPutAssumeCapacity(number);
         const block = slot.value_ptr;
@@ -949,6 +1104,10 @@ fn make(session: *Session, grove: *Grove, numbers: []const u32) Error!void {
     }
 }
 
+fn tellRefused(mesh: []const u8) void {
+    log.warn("{s}: no copy of it is solid: physics takes no shape of it", .{mesh});
+}
+
 /// What a square comes to.
 const Made = struct {
     mesh: ?physics.GroundMesh = null,
@@ -957,6 +1116,9 @@ const Made = struct {
     digest: u64 = 0,
     /// It is as it was.
     kept: bool = false,
+    /// Jolt takes no shape of it, now or in the next step.
+    refused: bool = false,
+    /// Memory ran out, so it is tried again.
     failed: bool = false,
 };
 
@@ -964,7 +1126,7 @@ const Work = struct {
     allocator: Allocator,
     registry: *const planet.Registry,
     forms: *const physics.GrowthForms,
-    soil: *const Soil,
+    source: *const Source,
     grove: *const Grove,
     numbers: []const u32,
     made: []Made,
@@ -974,32 +1136,13 @@ const Work = struct {
     }
 
     fn squareAt(self: *const Work, number: u32) Error!Made {
-        const soil = self.soil;
-        const column = number % self.grove.across;
-        const row = number / self.grove.across;
-        // Its body stands on the ground in the middle of it: the numbers of what
-        // is on it stay small.
-        const half = soil.ground.scale.size * 0.5;
-        const x = (@as(f32, @floatFromInt(column)) + 0.5) * scatter.cell_size - half;
-        const z = (@as(f32, @floatFromInt(row)) + 0.5) * scatter.cell_size - half;
-        const anchor = [3]f32{ x * soil.stretch[0], (soil.ground.map.heightAt(soil.ground.scale, x, z) orelse 0) * soil.stretch[1], z * soil.stretch[2] };
-
         var things: std.ArrayList(growth.Thing) = .empty;
         defer things.deinit(self.allocator);
-        var placed: std.ArrayList(scatter.Placed) = .empty;
-        defer placed.deinit(self.allocator);
         var bounds: growth.Bounds = .{};
-        for (soil.rules, 0..) |*rule, index| {
-            const kind = soil.kinds[index] orelse continue;
-            placed.clearRetainingCapacity();
-            if (soil.strays(index)) {
-                const range = std.sort.equalRange(Stray, self.grove.strays.?, number, Stray.compare);
-                for (self.grove.strays.?[range[0]..range[1]]) |stray| if (stray.rule == index) try placed.append(self.allocator, stray.placed);
-            } else try scatter.place(self.allocator, soil.ground, rule, soil.maskOf(index), @intCast(index), column, row, &placed);
-            try window_ground.keepRooted(self.allocator, self.registry, self.grove.entity, soil.ground.scale, &placed);
-            try things.ensureUnusedCapacity(self.allocator, placed.items.len);
-            for (placed.items) |*place| if (kind.thingAt(place, soil.stretch, anchor, &bounds)) |thing| things.appendAssumeCapacity(thing);
-        }
+        const anchor = switch (self.source.*) {
+            .land => |*soil| try self.grownOn(soil, number, &things, &bounds),
+            .copies => |*copies| try self.copiesOn(copies, number, &things, &bounds),
+        };
         var out = Made{ .anchor = anchor };
         if (things.items.len > 0) {
             out.digest = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(things.items)) | 1;
@@ -1012,8 +1155,62 @@ const Work = struct {
             out.kept = true;
             return out;
         };
-        if (things.items.len > 0) out.mesh = self.forms.build(things.items) catch return .{ .failed = true };
+        if (things.items.len > 0) out.mesh = self.forms.build(things.items) catch {
+            out.refused = true;
+            out.bounds = .{};
+            return out;
+        };
         return out;
+    }
+
+    /// What of a file stands on a square. Its body is in the middle of it, half the way up.
+    fn copiesOn(self: *const Work, copies: *const Copies, number: u32, things: *std.ArrayList(growth.Thing), bounds: *growth.Bounds) Error![3]f32 {
+        const layout = &self.grove.squares;
+        if (!self.forms.has(&copies.model.shape)) return .{ 0, 0, 0 };
+        const cell = copies.inSquare(number) orelse return .{ 0, 0, 0 };
+        const low, const high = copies.file.grid.heightsOf(cell) orelse return .{ 0, 0, 0 };
+        const middle = [3]f32{
+            layout.corner[0] + (@as(f32, @floatFromInt(number % layout.across)) + 0.5) * layout.side,
+            (low + high) * 0.5,
+            layout.corner[1] + (@as(f32, @floatFromInt(number / layout.across)) + 0.5) * layout.side,
+        };
+        const anchor = [3]f32{ middle[0] * copies.stretch[0], middle[1] * copies.stretch[1], middle[2] * copies.stretch[2] };
+        const kind: growth.Kind = .ofCopies(&copies.model.shape);
+        const all = copies.file.grid.inCell(cell);
+        try things.ensureUnusedCapacity(self.allocator, all.len);
+        for (all) |*place| {
+            if (places.isFar(place.position)) continue;
+            if (kind.thingAt(place, copies.stretch, anchor, bounds)) |thing| things.appendAssumeCapacity(thing);
+        }
+        return anchor;
+    }
+
+    /// What the rules grow on a square: where its body stands.
+    fn grownOn(self: *const Work, soil: *const Soil, number: u32, things: *std.ArrayList(growth.Thing), bounds: *growth.Bounds) Error![3]f32 {
+        const column = number % self.grove.squares.across;
+        const row = number / self.grove.squares.across;
+        // Its body stands on the ground in the middle of it: the numbers of what
+        // is on it stay small.
+        const half = soil.ground.scale.size * 0.5;
+        const x = (@as(f32, @floatFromInt(column)) + 0.5) * scatter.cell_size - half;
+        const z = (@as(f32, @floatFromInt(row)) + 0.5) * scatter.cell_size - half;
+        const anchor = [3]f32{ x * soil.stretch[0], (soil.ground.map.heightAt(soil.ground.scale, x, z) orelse 0) * soil.stretch[1], z * soil.stretch[2] };
+
+        var placed: std.ArrayList(scatter.Placed) = .empty;
+        defer placed.deinit(self.allocator);
+        for (soil.rules, 0..) |*rule, index| {
+            const kind = soil.kinds[index] orelse continue;
+            if (kind.model) |model| if (!self.forms.has(model)) continue;
+            placed.clearRetainingCapacity();
+            if (soil.strays(index)) {
+                const range = std.sort.equalRange(Stray, self.grove.strays.?, number, Stray.compare);
+                for (self.grove.strays.?[range[0]..range[1]]) |stray| if (stray.rule == index) try placed.append(self.allocator, stray.placed);
+            } else try scatter.place(self.allocator, soil.ground, rule, soil.maskOf(index), @intCast(index), column, row, &placed);
+            try window_ground.keepRooted(self.allocator, self.registry, self.grove.entity, soil.ground.scale, &placed);
+            try things.ensureUnusedCapacity(self.allocator, placed.items.len);
+            for (placed.items) |*place| if (kind.thingAt(place, soil.stretch, anchor, bounds)) |thing| things.appendAssumeCapacity(thing);
+        }
+        return anchor;
     }
 };
 
@@ -1023,10 +1220,10 @@ fn gather(session: *Session, grove: *const Grove, soil: *const Soil) Error![]Str
     var any = false;
     for (soil.kinds[0..soil.rules.len], 0..) |kind, index| any = any or (kind != null and soil.strays(index));
     if (!any) return try allocator.alloc(Stray, 0);
-    const rows = try allocator.alloc(Row, grove.across);
+    const rows = try allocator.alloc(Row, grove.squares.across);
     defer allocator.free(rows);
     @memset(rows, .{});
-    var work = Rows{ .allocator = session.host_allocator, .soil = soil, .across = grove.across, .rows = rows };
+    var work = Rows{ .allocator = session.host_allocator, .soil = soil, .across = grove.squares.across, .rows = rows };
     defer for (rows) |*row| row.found.deinit(work.allocator);
     if (session.procgen.poolOf(session)) |pool| {
         pool.run(rows.len, @intCast(rows.len), &work, Rows.partition);
@@ -1082,9 +1279,9 @@ const Rows = struct {
 };
 
 /// What the physics world knows a square's body by.
-fn bodyKey(entity: Entity, number: u32) u64 {
-    var hasher: std.hash.Wyhash = .init(0x6209_0000_0000_0005);
-    hasher.update(std.mem.asBytes(&entity));
+fn bodyKey(key: Key, number: u32) u64 {
+    var hasher: std.hash.Wyhash = .init(if (key.are_copies) 0x6209_0000_0000_0006 else 0x6209_0000_0000_0005);
+    hasher.update(std.mem.asBytes(&key.entity));
     hasher.update(std.mem.asBytes(&number));
     return hasher.final();
 }

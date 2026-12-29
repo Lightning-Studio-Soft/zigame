@@ -659,6 +659,24 @@ test "frame report: a see-through material is told to be drawn over itself less,
     );
 }
 
+test "frame report: copies that are drawn one by one are named, with the reason and what to do" {
+    const pines = report.Apart{ .who = .{ .entity = 7, .name = "Pines", .copies = 41_200 }, .why = "their material is see-through", .next = "Give them a material that is solid." };
+    const crates = report.Drawn{ .who = .{ .entity = 3, .name = "Crate", .copies = 8000 }, .mesh = "cube", .ms = 0.1 };
+    var facts = report.Facts{ .budget_ms = 16.6, .draw_ms = 60, .draw_calls = 21_500, .gpu_ms = 1, .drawn = &.{crates}, .apart = &.{pines} };
+    try expectFirst(
+        .draw_calls,
+        "Making the picture takes 60.0 ms of the CPU a frame: 21,500 draws. The 41,200 copies of Pines are drawn one by one, because their material is see-through.",
+        "Give them a material that is solid.",
+        &facts,
+    );
+    // A dozen take no time.
+    facts.apart = &.{.{ .who = .{ .entity = 7, .name = "Pines", .copies = 12 }, .why = pines.why, .next = pines.next }};
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const found = try report.judge(arena_state.allocator(), &facts);
+    try testing.expectEqualStrings("Crate", found.culprit().?.name);
+}
+
 test "frame report: when nobody knows what making the picture takes long over, nobody is named for it" {
     const floor = report.Drawn{ .who = .{ .entity = 2, .name = "Floor" }, .mesh = "plane", .triangles = 2, .ms = 0.1 };
     const lamps = report.Light{ .who = .{ .entity = 5, .name = "Lamp", .copies = 12_000 }, .kind = .point, .ms = 0 };
