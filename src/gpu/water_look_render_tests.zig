@@ -6,6 +6,7 @@
 const std = @import("std");
 const components = @import("../components/mod.zig");
 const fixture = @import("water_look_fixture.zig");
+const headless = @import("headless.zig");
 const stage_fixture = @import("sky_stage_fixture.zig");
 const support = @import("render_test_support.zig");
 const reference_picture = @import("reference_picture.zig");
@@ -156,6 +157,208 @@ test "water look: a box behind the rim of a pool is in one piece" {
     errdefer std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
     if (support.printMode()) std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
     try std.testing.expect(rows > 10 and furthest <= 2);
+}
+
+test "water look: the shadow beside a rock touches it, with nothing bitten out" {
+    var stage = try fixture.Stage.init(.{ .sky = .atmosphere, .time_of_day = 9, .sun_tilt = 25 });
+    defer stage.deinit();
+    // Its foot in the floor and its top out of the water, the sun low from the side.
+    try stage.thing("cube", .{ 0, -1.8, 0 }, .{ 60, 1, 60 }, fixture.chalk);
+    try stage.thing("sphere", .{ 0, -0.55, 0 }, .{ 1.5, 1.5, 1.5 }, fixture.rock);
+    var clear = still;
+    clear.clarity = 20;
+    _ = try fixture.water(&stage, 0, clear);
+    stage.view = fixture.lookingFrom(.{ 2.36, 1.1, -0.42 }, .{ 0, -0.35, 0 });
+    const pixels = try stage.picture();
+    defer allocator.free(pixels);
+    // In each row, how much is as light as the floor between the first and the last that is
+    // not: right behind the rock's edge the picture without water has no shadow to show. From
+    // the rock's middle on, to where the shadow lies: its other side is lit as brightly.
+    var rows: u32 = 0;
+    var bitten: u32 = 0;
+    for (height / 5..height * 4 / 5) |row| {
+        const y: u32 = @intCast(row);
+        const floor = stage_fixture.brightness(pixels, width * 7 / 8, y, 4, 1);
+        var first: ?u32 = null;
+        var last: u32 = 0;
+        var dark: u32 = 0;
+        for (width / 2..width * 7 / 8) |column| {
+            const x: u32 = @intCast(column);
+            if (stage_fixture.brightness(pixels, x, y, 1, 1) >= 0.94 * floor) continue;
+            first = first orelse x;
+            last = x;
+            dark += 1;
+        }
+        if (dark < 4) continue;
+        rows += 1;
+        bitten += last - first.? + 1 - dark;
+    }
+    errdefer std.debug.print("\n[water] the shadow beside the rock is {d} rows high, {d} pixels bitten out\n", .{ rows, bitten });
+    if (support.printMode()) std.debug.print("\n[water] the shadow beside the rock is {d} rows high, {d} pixels bitten out\n", .{ rows, bitten });
+    try std.testing.expect(rows > 25 and bitten <= 8);
+}
+
+/// Two rocks on a shore that falls away from the eye, one behind the other: a picture `times` as
+/// wide and as high as `tall` rows, that sees as much more. `near` is what the first is made of.
+fn twoRocks(near: ?components.MaterialComponent, eye: [3]f32, at: [3]f32, tall: u32, times: u32) ![]u8 {
+    var stage = try fixture.Stage.init(.{ .sky = .atmosphere, .time_of_day = 10.5, .sun_tilt = 25 });
+    defer stage.deinit();
+    try fixture.slope(&stage, 0.11, fixture.sand);
+    if (near) |made_of| try stage.thing("sphere", .{ 5.6, -0.6, 2.2 }, .{ 1.9, 1.5, 1.6 }, made_of);
+    try stage.thing("sphere", .{ 9.5, -1, -1.5 }, .{ 2.6, 2.4, 2.2 }, fixture.rock);
+    var clear = still;
+    clear.size = .{ 400, 400, 0, 0 };
+    clear.clarity = 5;
+    _ = try fixture.water(&stage, -0.05, clear);
+    stage.view = fixture.lookingFrom(eye, at);
+    stage.view.fov_y = 2 * std.math.atan(@as(f32, @floatFromInt(times)) * @tan(std.math.degreesToRadians(30.0)));
+    return headless.renderToPixelsWithSettings(allocator, &stage.renderer, stage.device.instance, &stage.world, stage.view.camera(), tall * times * 16 / 9, tall * times, stage.time, null, stage.settings);
+}
+
+test "water look: the foot of a rock in the last rows of the picture is not drawn out over all below it" {
+    // Bent light comes from below the picture's edge there, and the picture has only its last
+    // rows for that. One twice as high has what lies there: its middle is how it should look.
+    const tall = 180;
+    const wide = tall * 16 / 9;
+    for ([_][2][3]f32{ .{ .{ 3.9, 0.7, 3.4 }, .{ 5.6, 0.1, 2.2 } }, .{ .{ 3.9, 0.4, 3.4 }, .{ 5.6, 0.1, 2.2 } } }) |view| {
+        const pixels = try twoRocks(fixture.rock, view[0], view[1], tall, 1);
+        defer allocator.free(pixels);
+        const whole = try twoRocks(fixture.rock, view[0], view[1], tall, 2);
+        defer allocator.free(whole);
+        var wrong: u32 = 0;
+        var most: f64 = 0;
+        for (tall * 47 / 50..tall) |row| for (wide / 4..wide * 3 / 4) |column| {
+            const x: u32 = @intCast(column);
+            const y: u32 = @intCast(row);
+            const here = stage_fixture.mean(pixels, wide, x, y, 1, 1);
+            const there = stage_fixture.mean(whole, wide * 2, x + wide / 2, y + tall / 2, 1, 1);
+            const off = @max(@abs(here[0] - there[0]), @max(@abs(here[1] - there[1]), @abs(here[2] - there[2])));
+            most = @max(most, off);
+            if (off > 12) wrong += 1;
+        };
+        errdefer std.debug.print("\n[water] from {d} m, {d} pixels of the last rows are wrong, by {d:.0} of 255 at most\n", .{ view[0][1], wrong, most });
+        if (support.printMode()) std.debug.print("\n[water] from {d} m, {d} pixels of the last rows are wrong, by {d:.0} of 255 at most\n", .{ view[0][1], wrong, most });
+        try std.testing.expect(wrong <= 8);
+    }
+}
+
+test "water look: right behind a rock the water has the colour of its floor, and not of a rock farther on" {
+    const tall = 180;
+    const wide = tall * 16 / 9;
+    const eye = [3]f32{ 3.9, 0.7, 3.4 };
+    const at = [3]f32{ 5.6, 0.1, 2.2 };
+    const grey = try twoRocks(fixture.rock, eye, at, tall, 1);
+    defer allocator.free(grey);
+    const pale = try twoRocks(fixture.chalk, eye, at, tall, 1);
+    defer allocator.free(pale);
+    const alone = try twoRocks(null, eye, at, tall, 1);
+    defer allocator.free(alone);
+    // The rock is what changes with its own colour. The rows above it are the water behind it,
+    // and look as they do without it.
+    var columns: u32 = 0;
+    var wrong: u32 = 0;
+    var most: f64 = 0;
+    for (wide * 2 / 5..wide * 3 / 5) |column| {
+        const x: u32 = @intCast(column);
+        const top: u32 = for (tall / 3..tall) |row| {
+            const y: u32 = @intCast(row);
+            const one = stage_fixture.mean(grey, wide, x, y, 1, 1);
+            const other = stage_fixture.mean(pale, wide, x, y, 1, 1);
+            if (@abs(one[1] - other[1]) > 8) break y;
+        } else continue;
+        columns += 1;
+        const behind = stage_fixture.mean(grey, wide, x, top - 6, 1, 4);
+        const without = stage_fixture.mean(alone, wide, x, top - 6, 1, 4);
+        const off = @max(@abs(behind[0] - without[0]), @max(@abs(behind[1] - without[1]), @abs(behind[2] - without[2])));
+        most = @max(most, off);
+        if (off > 5) wrong += 1;
+    }
+    errdefer std.debug.print("\n[water] of {d} columns behind the rock {d} are wrong, by {d:.0} of 255 at most\n", .{ columns, wrong, most });
+    if (support.printMode()) std.debug.print("\n[water] of {d} columns behind the rock {d} are wrong, by {d:.0} of 255 at most\n", .{ columns, wrong, most });
+    try std.testing.expect(columns > 50 and wrong <= 4);
+}
+
+test "water look: behind a box no lid of a sunken one beside it floats in the water" {
+    // The same water with a sunken box to the left, to the right and with none: what lies right
+    // behind the dry one is floor.
+    const tall = 270;
+    const wide = tall * 16 / 9;
+    var pictures: [3][]u8 = undefined;
+    for (&pictures, [_]?f32{ null, -1.2, 3.2 }) |*pixels, beside| {
+        var stage = try fixture.day();
+        defer stage.deinit();
+        try stage.thing("cube", .{ 0, -2.1, 0 }, .{ 60, 1, 60 }, fixture.sand);
+        try stage.thing("cube", .{ 1, -0.75, -2.2 }, .{ 1.7, 1.615, 1.7 }, fixture.chalk);
+        if (beside) |x| try stage.thing("cube", .{ x, -1, -2 }, .{ 1.7, 1.615, 1.7 }, fixture.chalk);
+        var clear = still;
+        clear.clarity = 6;
+        _ = try fixture.water(&stage, 0, clear);
+        stage.view = fixture.lookingFrom(.{ 0, 1.7, 4.2 }, .{ 0, -0.5, -2 });
+        pixels.* = try headless.renderToPixelsWithSettings(allocator, &stage.renderer, stage.device.instance, &stage.world, stage.view.camera(), wide, tall, stage.time, null, stage.settings);
+    }
+    defer for (pictures) |pixels| allocator.free(pixels);
+    for (pictures[1..], [_][]const u8{ "left", "right" }) |with, side| {
+        var wrong: u32 = 0;
+        var most: f64 = 0;
+        for (tall / 3..tall * 2 / 5) |row| for (wide / 2..wide * 2 / 3) |column| {
+            const here = stage_fixture.mean(with, wide, @intCast(column), @intCast(row), 1, 1);
+            const there = stage_fixture.mean(pictures[0], wide, @intCast(column), @intCast(row), 1, 1);
+            const off = @max(@abs(here[0] - there[0]), @max(@abs(here[1] - there[1]), @abs(here[2] - there[2])));
+            most = @max(most, off);
+            if (off > 4) wrong += 1;
+        };
+        errdefer std.debug.print("\n[water] {d} pixels behind the box show the sunken one to the {s}, by {d:.0} of 255 at most\n", .{ wrong, side, most });
+        if (support.printMode()) std.debug.print("\n[water] {d} pixels behind the box show the sunken one to the {s}, by {d:.0} of 255 at most\n", .{ wrong, side, most });
+        try std.testing.expect(wrong <= 2);
+    }
+}
+
+test "water look: with an orthographic camera it looks as through a very long lens" {
+    // Two rocks and a box in clear water from above at a slant. From so far off a long lens sees
+    // them as an orthographic one does, whose picture says nothing of how far off a thing is. That
+    // one stands as far off: how a surface shines is worked out from one point there too.
+    const tall = 270;
+    const wide = tall * 16 / 9;
+    const at = [3]f32{ 0, -0.5, 0 };
+    const off: f32 = 300;
+    const half: f32 = 4;
+    var pictures: [2][]u8 = undefined;
+    for (&pictures, [_]components.ProjectionMode{ .orthographic, .perspective }) |*pixels, mode| {
+        var stage = try fixture.day();
+        defer stage.deinit();
+        // They stand too far away for a shadow.
+        var things = stage.world.entityIterator();
+        while (things.next()) |entity| if (stage.world.getComponentMut(entity, components.LightComponent)) |light| {
+            light.cast_shadows = false;
+        };
+        try stage.thing("cube", .{ 0, -2.1, 0 }, .{ 60, 1, 60 }, fixture.sand);
+        try stage.thing("sphere", .{ -2.2, -0.9, 0.6 }, .{ 1.9, 1.5, 1.6 }, fixture.rock);
+        try stage.thing("sphere", .{ 1.4, -1, -1.6 }, .{ 2.6, 2.4, 2.2 }, fixture.rock);
+        try stage.thing("cube", .{ 2.6, -1.1, 1.2 }, .{ 1.2, 1.2, 1.2 }, fixture.wood);
+        var clear = still;
+        clear.clarity = 5;
+        _ = try fixture.water(&stage, 0, clear);
+        // 35 degrees down.
+        stage.view = fixture.lookingFrom(.{ at[0], at[1] + off * 0.5736, at[2] + off * 0.8192 }, at);
+        stage.view.mode = mode;
+        stage.view.near = 100;
+        stage.view.ortho_size = half;
+        stage.view.fov_y = 2 * std.math.atan(half / off);
+        pixels.* = try headless.renderToPixelsWithSettings(allocator, &stage.renderer, stage.device.instance, &stage.world, stage.view.camera(), wide, tall, stage.time, null, stage.settings);
+    }
+    defer for (pictures) |pixels| allocator.free(pixels);
+    var wrong: u32 = 0;
+    var most: f64 = 0;
+    for (0..tall) |row| for (0..wide) |column| {
+        const here = stage_fixture.mean(pictures[0], wide, @intCast(column), @intCast(row), 1, 1);
+        const there = stage_fixture.mean(pictures[1], wide, @intCast(column), @intCast(row), 1, 1);
+        const apart = @max(@abs(here[0] - there[0]), @max(@abs(here[1] - there[1]), @abs(here[2] - there[2])));
+        most = @max(most, apart);
+        if (apart > 12) wrong += 1;
+    };
+    errdefer std.debug.print("\n[water] {d} of {d} pixels of an orthographic picture are wrong, by {d:.0} of 255 at most\n", .{ wrong, wide * tall, most });
+    if (support.printMode()) std.debug.print("\n[water] {d} of {d} pixels of an orthographic picture are wrong, by {d:.0} of 255 at most\n", .{ wrong, wide * tall, most });
+    try std.testing.expect(wrong <= wide * tall / 200);
 }
 
 test "water look: under a roof the rain draws no rings on it" {

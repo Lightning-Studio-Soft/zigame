@@ -307,7 +307,8 @@ fn water_shore(at: vec2<f32>, depth: f32) -> f32 {
 /// light, and one soft edge more would show nowhere. It is asked twelve times on a
 /// way under water, and Direct3D 12's old compiler takes four times as long for a
 /// water that holds the surface's own question twice (docs/RENDERING.md -> "Traps").
-fn water_sun_at(place: vec3<f32>) -> f32 {
+/// Without what the clouds take: two places a few metres apart lie under the same one.
+fn water_sun_past_things(place: vec3<f32>) -> f32 {
     let light = lights[u32(water_data.sun.w)];
     var lit = 1.0;
     if (shadow_data.sun_enabled != 0u && light.params.z > 0.5) {
@@ -325,6 +326,12 @@ fn water_sun_at(place: vec3<f32>) -> f32 {
             lit = mix(lit, 1.0, select(cascades.fade, 0.0, cascades.layers > 1u));
         }
     }
+    return lit;
+}
+
+/// The same, and what the clouds leave of it.
+fn water_sun_at(place: vec3<f32>) -> f32 {
+    var lit = water_sun_past_things(place);
     if (env.clouds_cover.w > 0.0) {
         lit = lit * env_cloud_shade(place, water_data.sun.xyz);
     }
@@ -395,10 +402,12 @@ fn water_value(index: u32) -> f32 {
     return water_data.values[min(index / 4u, 7u)][index % 4u];
 }
 
-/// Where `point` is in the picture; .z less than 0 behind the camera.
+/// Where `point` is in the picture; .z how far before the camera, less than 0 behind it.
 fn water_place(point: vec3<f32>) -> vec3<f32> {
     let clip = scene.view_proj * vec4<f32>(point, 1.0);
-    return vec3<f32>(vec2<f32>(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5, clip.w);
+    // An orthographic camera's `w` is 1 everywhere.
+    let far = select(clip.w, dot(point - scene.camera_pos, water_data.forward.xyz), scene.orthographic != 0u);
+    return vec3<f32>(vec2<f32>(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5, far);
 }
 
 /// What the surface mirrors of the picture along `way`: .rgb, and .w how sure
