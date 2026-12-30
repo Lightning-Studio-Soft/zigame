@@ -1831,11 +1831,11 @@ pub fn connect(session: *Session, allocator: Allocator, request: api.ConnectRequ
                 butler_path = installed.path;
                 report.installed = true;
                 report.version = try scratch.dupe(u8, installed.version());
-                report.proof = try scratch.dupe(u8, installed.proof.text());
+                report.proof = try scratch.dupe(u8, installed.proof.message());
             },
             .refused => |words| {
-                log.err("connect_itch: {s}", .{words.text()});
-                report.problem = try scratch.dupe(u8, words.text());
+                log.err("connect_itch: {s}", .{words.message()});
+                report.problem = try scratch.dupe(u8, words.message());
                 return report;
             },
         }

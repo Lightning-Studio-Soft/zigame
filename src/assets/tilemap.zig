@@ -33,19 +33,7 @@ pub const max_dimension: u32 = 4096;
 pub const max_tile_index: i32 = 65535;
 
 /// Why a parse failed, in words, for the log line `cache.zig` writes.
-pub const Diag = struct {
-    buffer: [256]u8 = undefined,
-    len: usize = 0,
-
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const text = std.fmt.bufPrint(&self.buffer, fmt, args) catch &self.buffer;
-        self.len = text.len;
-    }
-
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.len];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(256);
 
 /// A parsed grid: `width * height` tile indices, row-major, row 0 first (the
 /// file's first non-blank line).

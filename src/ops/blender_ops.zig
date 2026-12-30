@@ -250,7 +250,7 @@ pub fn opSetupBlender(ctx: *anyopaque, allocator: Allocator, request: api.Blende
     });
     switch (outcome) {
         .refused => |words| {
-            result.refused = try scratch.dupe(u8, words.text());
+            result.refused = try scratch.dupe(u8, words.message());
             log.warn("setup_blender refused: {s}", .{result.refused});
         },
         .installed => |installed| {
@@ -259,7 +259,7 @@ pub fn opSetupBlender(ctx: *anyopaque, allocator: Allocator, request: api.Blende
             result.executable = try scratch.dupe(u8, installed.path);
             var text_buffer: [32]u8 = undefined;
             result.version = try scratch.dupe(u8, installed.version.text(&text_buffer));
-            result.proof = try scratch.dupe(u8, installed.proof.text());
+            result.proof = try scratch.dupe(u8, installed.proof.message());
             try writeAddon(session, scratch, env, installed.version, &result);
         },
     }

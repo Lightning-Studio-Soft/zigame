@@ -666,13 +666,13 @@ pub const PublishSheet = struct {
         };
         switch (outcome) {
             .refused => |words| {
-                self.setConnect(false, "butler was not installed: {s}", .{words.text()});
+                self.setConnect(false, "butler was not installed: {s}", .{words.message()});
                 self.refresh(session, allocator);
                 return .none;
             },
             .installed => |installed| {
                 defer allocator.free(installed.path);
-                self.setConnect(true, "Installed butler {s} into {s}: {s}. It is not on PATH; zigame finds it there.", .{ installed.version(), std.fs.path.dirname(installed.path) orelse installed.path, installed.proof.text() });
+                self.setConnect(true, "Installed butler {s} into {s}: {s}. It is not on PATH; zigame finds it there.", .{ installed.version(), std.fs.path.dirname(installed.path) orelse installed.path, installed.proof.message() });
                 self.refresh(session, allocator);
                 return self.beginLogin(session, allocator);
             },
@@ -688,7 +688,7 @@ pub const PublishSheet = struct {
         switch (started) {
             .logged_in => return self.finishConnect(session, allocator),
             .refused => |words| {
-                self.setConnect(false, "butler login could not be started: {s}", .{words.text()});
+                self.setConnect(false, "butler login could not be started: {s}", .{words.message()});
                 return .none;
             },
             .started => |watch| {

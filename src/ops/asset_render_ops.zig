@@ -755,7 +755,7 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
     var model = gltf.loadFile(allocator, absolute, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.ReadFailed => return refuse(&result, "{s} does not exist or cannot be read", .{ref.path}),
-        else => return refuse(&result, "{s} is not a model this engine reads ({s}{s}{s})", .{ ref.path, @errorName(err), if (diag.len > 0) ": " else "", diag.message() }),
+        else => return refuse(&result, "{s} is not a model this engine reads ({s}{s}{s})", .{ ref.path, @errorName(err), if (diag.length > 0) ": " else "", diag.message() }),
     };
     defer model.deinit();
     const settings = import_settings.read(scratch, &session.project, ref.path).modelImport();

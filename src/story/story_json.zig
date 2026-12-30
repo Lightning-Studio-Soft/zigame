@@ -38,21 +38,7 @@ pub const Error = error{
 pub const max_text: usize = 1000;
 
 /// What went wrong, in one sentence.
-pub const Diag = struct {
-    buffer: [360]u8 = undefined,
-    length: usize = 0,
-
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.length];
-    }
-
-    pub fn set(self: *Diag, comptime format: []const u8, args: anytype) void {
-        var writer: std.Io.Writer = .fixed(&self.buffer);
-        // A message longer than the buffer is simply cut.
-        writer.print(format, args) catch {};
-        self.length = writer.buffered().len;
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(360);
 
 /// The JSON value of `text`, on `arena`. A mistake in the JSON itself is
 /// placed by line and column.

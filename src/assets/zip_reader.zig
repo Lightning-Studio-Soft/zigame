@@ -58,19 +58,7 @@ pub const Error = error{
 };
 
 /// Why an archive was refused, in words.
-pub const Diag = struct {
-    buffer: [256]u8 = undefined,
-    length: usize = 0,
-
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const written = std.fmt.bufPrint(&self.buffer, fmt, args) catch return;
-        self.length = written.len;
-    }
-
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.length];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(256);
 
 /// How an entry's bytes are stored.
 pub const Method = enum { store, deflate, unsupported };

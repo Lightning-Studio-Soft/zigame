@@ -58,7 +58,7 @@ fn expectContains(haystack: []const u8, needle: []const u8) !void {
 
 fn expectRefused(outcome: butler_install.Outcome, words: []const u8) !void {
     switch (outcome) {
-        .refused => |refused| try expectContains(refused.text(), words),
+        .refused => |refused| try expectContains(refused.message(), words),
         .installed => |installed| {
             std.debug.print("installed {s}, expected a refusal saying \"{s}\"\n", .{ installed.path, words });
             allocator.free(installed.path);
@@ -86,7 +86,7 @@ test "Connect installs the newest Windows butler once every executable in it is 
     const installed = switch (outcome) {
         .installed => |done| done,
         .refused => |words| {
-            std.debug.print("refused: {s}\n", .{words.text()});
+            std.debug.print("refused: {s}\n", .{words.message()});
             return error.Refused;
         },
     };
@@ -97,7 +97,7 @@ test "Connect installs the newest Windows butler once every executable in it is 
     try expectEqualStrings(version, installed.version());
     // All three runnable files were asked about, butler's own among them.
     try expectEqual(@as(usize, 3), windows.checked);
-    try expectContains(installed.proof.text(), "itch corp.");
+    try expectContains(installed.proof.message(), "itch corp.");
     const expected = try std.fs.path.join(allocator, &.{ sandbox.tools, "butler", "butler.cmd" });
     defer allocator.free(expected);
     try expectEqualStrings(expected, installed.path);
@@ -196,13 +196,13 @@ test "elsewhere the archive must be the one this engine pins, checked before any
     const installed = switch (outcome) {
         .installed => |done| done,
         .refused => |words| {
-            std.debug.print("refused: {s}\n", .{words.text()});
+            std.debug.print("refused: {s}\n", .{words.message()});
             return error.Refused;
         },
     };
     defer allocator.free(installed.path);
     try expect(std.mem.endsWith(u8, installed.path, "butler" ++ [_]u8{std.fs.path.sep} ++ "butler"));
-    try expectContains(installed.proof.text(), "SHA-256");
+    try expectContains(installed.proof.message(), "SHA-256");
     try expect(sandbox.exists("butler" ++ [_]u8{std.fs.path.sep} ++ "7z.so"));
     // Both installs asked for the pinned archive, neither for LATEST.
     try expectEqual(@as(usize, 2), broth.archive_calls);
@@ -229,7 +229,7 @@ test "a second install replaces the first whole, and an answer that is not a ver
     switch (try butler_install.install(.{ .allocator = allocator, .io = io, .fetcher = broth.fetcher(), .tools_dir = sandbox.tools, .channel = .windows_amd64, .verifier = windows.verifier() })) {
         .installed => |installed| allocator.free(installed.path),
         .refused => |words| {
-            std.debug.print("refused: {s}\n", .{words.text()});
+            std.debug.print("refused: {s}\n", .{words.message()});
             return error.Refused;
         },
     }

@@ -65,21 +65,7 @@ pub fn assetOf(path: []const u8) ?[]const u8 {
 }
 
 /// What went wrong, naming the key.
-pub const Diag = struct {
-    buffer: [512]u8 = undefined,
-    length: usize = 0,
-
-    /// Say what went wrong.
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const written = std.fmt.bufPrint(&self.buffer, fmt, args) catch return;
-        self.length = written.len;
-    }
-
-    /// The sentence.
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.length];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(512);
 
 /// A sound's recipe.
 pub const Sound = struct {

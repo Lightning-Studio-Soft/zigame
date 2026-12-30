@@ -229,19 +229,7 @@ pub const ParseError = error{
 };
 
 /// What went wrong, in words a person can act on.
-pub const Diag = struct {
-    buffer: [192]u8 = undefined,
-    length: usize = 0,
-
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const written = std.fmt.bufPrint(&self.buffer, fmt, args) catch return;
-        self.length = written.len;
-    }
-
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.length];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(192);
 
 /// The sidecar path for an asset (`assets/x.png` -> `assets/x.png.import.json`).
 /// Caller frees.
@@ -740,4 +728,5 @@ pub const schema_json =
 
 test {
     _ = @import("import_settings_tests.zig");
+    _ = @import("../util/sentence.zig");
 }

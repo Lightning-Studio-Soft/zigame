@@ -111,36 +111,8 @@ pub fn hostPin() ?Pin {
 /// Room for an answer's words.
 pub const max_words = 640;
 
-/// A sentence, in fixed storage (nothing to free).
-pub const Words = struct {
-    buffer: [max_words]u8 = undefined,
-    len: usize = 0,
-
-    pub fn text(self: *const Words) []const u8 {
-        return self.buffer[0..self.len];
-    }
-
-    /// Words that do not fit are cut on a whole character, with "...".
-    pub fn set(self: *Words, comptime format: []const u8, args: anytype) void {
-        const ellipsis = "...";
-        var writer: std.Io.Writer = .fixed(self.buffer[0 .. self.buffer.len - ellipsis.len]);
-        const cut = if (writer.print(format, args)) |_| false else |_| true;
-        var length = writer.buffered().len;
-        if (cut) {
-            while (length > 0 and self.buffer[length - 1] & 0xC0 == 0x80) length -= 1;
-            if (length > 0 and self.buffer[length - 1] & 0x80 != 0) length -= 1;
-            @memcpy(self.buffer[length..][0..ellipsis.len], ellipsis);
-            length += ellipsis.len;
-        }
-        self.len = length;
-    }
-
-    pub fn of(comptime format: []const u8, args: anytype) Words {
-        var words = Words{};
-        words.set(format, args);
-        return words;
-    }
-};
+/// A sentence for the person: what was done, or why it was not.
+pub const Words = @import("../util/sentence.zig").Sentence(max_words);
 
 /// A finished install.
 pub const Installed = struct {
@@ -276,8 +248,8 @@ pub fn install(options: Options) error{OutOfMemory}!Outcome {
 
     const path = try std.fs.path.join(allocator, &.{ target, pin.executable });
     // Into a fresh `Words`: a `set` reading its own buffer would alias.
-    const whole_proof = Words.of("{s}; it answers --version {s}", .{ proof.text(), version_text });
-    log.info("Blender {s} installed into {s} ({s})", .{ version_text, target, whole_proof.text() });
+    const whole_proof = Words.of("{s}; it answers --version {s}", .{ proof.message(), version_text });
+    log.info("Blender {s} installed into {s} ({s})", .{ version_text, target, whole_proof.message() });
     return .{ .installed = .{ .path = path, .version = version, .proof = whole_proof } };
 }
 
