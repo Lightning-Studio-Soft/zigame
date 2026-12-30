@@ -20,7 +20,6 @@ const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const reactions = @import("reactions.zig");
-const event_bus = @import("event_bus.zig");
 const volume = @import("volume.zig");
 const health_mod = @import("health.zig");
 const damage_mod = @import("damage.zig");

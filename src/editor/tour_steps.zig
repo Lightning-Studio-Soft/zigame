@@ -30,7 +30,6 @@ const chat_model_picker = @import("chat_model_picker.zig");
 const help_menu = @import("help_menu.zig");
 const preview_pane = @import("preview_pane.zig");
 const publish_sheet = @import("publish_sheet.zig");
-const title_bar = @import("title_bar.zig");
 const Side = @import("tour_place.zig").Side;
 const Tool = preview_pane.Tool;
 

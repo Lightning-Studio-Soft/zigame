@@ -46,7 +46,6 @@ const std = @import("std");
 const world_mod = @import("../ecs/world.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const component_meta = @import("../ecs/component_meta.zig");
-const field_access = @import("../ecs/field_access.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const serialization = @import("serialization.zig");
 const entity_remap = @import("entity_remap.zig");

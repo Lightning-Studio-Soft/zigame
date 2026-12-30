@@ -21,7 +21,6 @@ const builtin = @import("builtin");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const asset_ops = @import("asset_ops.zig");
-const update = @import("../package/update.zig");
 const signing = @import("../package/signing.zig");
 const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");

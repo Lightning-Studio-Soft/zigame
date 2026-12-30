@@ -14,7 +14,6 @@
 //! the picture goes back to the player's.
 //!
 //! The runner is `story/timeline_runner.zig`.
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const input = @import("../scripting/input.zig");
 

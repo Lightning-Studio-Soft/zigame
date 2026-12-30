@@ -1,6 +1,5 @@
 //! **A picture on a button** (docs/UI.md -> "A picture on a button"): beside its words,
 //! over or under them, or alone. The picture and the words are one thing in the middle.
-const std = @import("std");
 const components = @import("../components/mod.zig");
 const layout = @import("layout.zig");
 const look_mod = @import("look.zig");

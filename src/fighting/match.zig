@@ -19,7 +19,6 @@ const frame_data = @import("frame_data.zig");
 
 const Unit = frame_data.Unit;
 const Moveset = frame_data.Moveset;
-const Move = frame_data.Move;
 const Box = frame_data.Box;
 
 /// No move running.

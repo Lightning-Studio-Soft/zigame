@@ -13,11 +13,9 @@ const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const motion = @import("motion.zig");
-const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const gpu_errors = @import("../gpu/gpu_errors.zig");
 const api = @import("../ops/api.zig");
-const log_buffer = @import("../ops/log_buffer.zig");
 const Session = @import("../ops/ops.zig").Session;
 
 /// The size Shift+F11 captures at (docs/RENDERING.md → "Capture"): 4K, full
@@ -25,29 +23,23 @@ const Session = @import("../ops/ops.zig").Session;
 pub const photo_width: u32 = 3840;
 pub const photo_height: u32 = 2160;
 const preview_scene = @import("preview_scene.zig");
-const world_renderer = @import("../gpu/world_renderer.zig");
 const frame_costs = @import("../gpu/frame_costs.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const input_map = @import("../runtime/input_map.zig");
 const local_players = @import("../runtime/local_players.zig");
-const sdl_keys = @import("../runtime/sdl_keys.zig");
 const gizmo_mod = @import("gizmo.zig");
 const screen_edit = @import("screen_edit.zig");
 const screen_layout = @import("../ui/layout.zig");
 const shortcuts = @import("shortcuts.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
-const editor_settings = @import("../project/editor_settings.zig");
 const camera_sheet_mod = @import("camera_sheet.zig");
 const prefabs_sheet_mod = @import("prefabs_sheet.zig");
-const prefab_mod = @import("../scene/prefab.zig");
-const bench = @import("../harness/bench.zig");
 const recorder_mod = @import("recorder.zig");
 const time_controls = @import("../ops/time_controls.zig");
 const console_mod = @import("console.zig");
 const follow_scroll = @import("follow_scroll.zig");
 const pointer_lock = @import("pointer_lock.zig");
 const frame_readout = @import("frame_readout.zig");
-const harness_cards = @import("harness_cards.zig");
 const perf_overlay_mod = @import("perf_overlay.zig");
 const asset_drop = @import("asset_drop.zig");
 const model_bounds = @import("../assets/model_bounds.zig");
@@ -71,7 +63,6 @@ const overlay_mod = @import("../gpu/overlay_pipeline.zig");
 const debug_menu = @import("debug_menu.zig");
 const search_field = @import("search_field.zig");
 const debug_draw = @import("../debug_draw/debug_draw.zig");
-const debug_draw_file = @import("../project/debug_draw_file.zig");
 const serialization = @import("../scene/serialization.zig");
 const field_access = @import("../ecs/field_access.zig");
 // **The one door to composed transforms** (docs/RENDERING.md → "Hierarchy:
@@ -88,14 +79,9 @@ const Context = context_mod.Context;
 const Selection = context_mod.Selection;
 
 const PreviewScene = preview_scene.PreviewScene;
-const FlyCamera = preview_scene.FlyCamera;
 const InspectDrawer = inspect_drawer.InspectDrawer;
 const log = @import("../util/log.zig").scoped(.preview);
 
-/// Overlay stays fully visible this long after the pointer leaves, then fades.
-const overlay_linger_seconds: f64 = 1.5;
-/// Fade duration after the linger (pointer gone for ~2 s in total).
-const overlay_fade_seconds: f64 = 0.5;
 /// The pane must hold a size this long before the target is re-created.
 const resize_debounce_seconds: f64 = 0.12;
 pub const drawer_height: f32 = 180;
@@ -2050,7 +2036,6 @@ pub const PreviewPane = struct {
     // Pointer and keyboard input on the picture: `preview_input.zig`.
     const processInput = preview_input.processInput;
     const syncSelection = preview_input.syncSelection;
-    const sameSelection = preview_input.sameSelection;
     pub const pictureBelongsToGame = preview_input.pictureBelongsToGame;
     pub const endPictureGestures = preview_input.endPictureGestures;
     pub const handleWheel = preview_input.handleWheel;
@@ -2058,15 +2043,10 @@ pub const PreviewPane = struct {
     pub const handleKeys = preview_input.handleKeys;
     pub const escapeStack = preview_input.escapeStack;
     pub const handleEscape = preview_input.handleEscape;
-    const pointerMovedOnto = preview_input.pointerMovedOnto;
     pub const viewportRect = preview_input.viewportRect;
     pub const handleClick = preview_input.handleClick;
     pub const pickEntityAt = preview_input.pickEntityAt;
     pub const feedScriptInput = preview_input.feedScriptInput;
-    const consumeKeyEvents = preview_input.consumeKeyEvents;
-    const chordHeld = preview_input.chordHeld;
-    const keyDown = preview_input.keyDown;
-    const keyAxis = preview_input.keyAxis;
     pub const boxSelect = preview_input.boxSelect;
     const drawBoxSelect = preview_input.drawBoxSelect;
     pub const runShortcut = preview_input.runShortcut;
@@ -2143,7 +2123,6 @@ pub const PreviewPane = struct {
     pub const dropTargetEntity = preview_drop.dropTargetEntity;
     pub const dropTargetName = preview_drop.dropTargetName;
     pub const dropWorldPoint = preview_drop.dropWorldPoint;
-    const planeCross = preview_drop.planeCross;
     const drawDropOutline = preview_drop.drawDropOutline;
     const drawDropPill = preview_drop.drawDropPill;
     const drawLockHint = preview_input.drawLockHint;
@@ -2350,7 +2329,6 @@ pub const PreviewPane = struct {
     pub const chipEnabled = preview_toolbar.chipEnabled;
     const drawOverflowSheet = preview_toolbar.drawOverflowSheet;
     pub const toolbarPlan = preview_toolbar.toolbarPlan;
-    const drawDivider = preview_toolbar.drawDivider;
 };
 
 // ─── The drag, as free functions over a `Session` ────────────────────────────

@@ -46,7 +46,6 @@ const lua_json = @import("lua_json.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
 const ScriptRuntime = runtime_mod.ScriptRuntime;
-const Lua = zlua.Lua;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.script);
 

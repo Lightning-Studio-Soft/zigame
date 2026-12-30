@@ -8,7 +8,6 @@
 //! come back in a stable order. A kill only MARKS the row; the host reaps
 //! right after (`Simulation.reap`), so the death is one trace row and the row
 //! is gone before the next query.
-const std = @import("std");
 const simulation = @import("simulation.zig");
 
 const Simulation = simulation.Simulation;

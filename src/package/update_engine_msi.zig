@@ -32,7 +32,6 @@ const version_mod = @import("../version.zig");
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const Install = engine.Install;
-const Version = engine_release.Version;
 const log = @import("../util/log.zig").scoped(.update);
 
 /// The helper's own file name in the work folder.

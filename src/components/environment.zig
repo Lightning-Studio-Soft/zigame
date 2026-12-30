@@ -21,7 +21,6 @@
 //! `set_environment` op writes plain values into this component AND into the
 //! scene's directional `Light` (`environment/presets.zig`), so what a preset
 //! did is exactly what the scene file then says.
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");

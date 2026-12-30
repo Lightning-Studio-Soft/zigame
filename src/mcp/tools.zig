@@ -11,7 +11,6 @@
 //! in `tool_args.zig`.
 const std = @import("std");
 const api = @import("../ops/api.zig");
-const resources = @import("resources.zig");
 const codex_hook = @import("../agent/codex_hook.zig");
 const permissions = @import("../project/permissions.zig");
 const ask_ops = @import("../ops/ask_ops.zig");

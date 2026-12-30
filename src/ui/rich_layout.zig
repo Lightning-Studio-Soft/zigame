@@ -17,7 +17,6 @@ const text_lines = @import("text_lines.zig");
 const theme_mod = @import("theme.zig");
 const view_mod = @import("view.zig");
 
-const Entity = sparse_set.Entity;
 const Node = layout.Node;
 const Pass = layout.Pass;
 const Rect = layout.Rect;

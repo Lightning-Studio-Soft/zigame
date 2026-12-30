@@ -1,6 +1,5 @@
 //! **What a drop-down has to choose from** (docs/UI.md -> "Values"): the options written
 //! in its file, or the rows of a table. One way to ask for both, by their place.
-const std = @import("std");
 const components = @import("../components/mod.zig");
 const data = @import("data.zig");
 const strings_mod = @import("strings.zig");

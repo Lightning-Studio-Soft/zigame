@@ -42,7 +42,6 @@ const std = @import("std");
 const mesher = @import("chunk_mesher.zig");
 const chunk_thin = @import("chunk_thin.zig");
 const chunk_world = @import("chunk_world.zig");
-const field_mod = @import("field.zig");
 
 const edits_mod = @import("edits.zig");
 const jobs = @import("../util/jobs.zig");
@@ -57,7 +56,6 @@ const ChunkWorld = chunk_world.ChunkWorld;
 const ChunkKey = chunk_world.ChunkKey;
 const Chunk = chunk_world.Chunk;
 const ChunkMesh = mesher.ChunkMesh;
-const Box = edits_mod.Box;
 const Error = error{OutOfMemory};
 
 /// What is on one side of a chunk.

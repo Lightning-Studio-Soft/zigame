@@ -13,7 +13,6 @@
 //!
 //! The decision is `shouldReleaseConsole`, pure and tested; the Win32 calls
 //! are the few lines of `releaseIfOnlyOwner`. Core tier.
-const std = @import("std");
 const builtin = @import("builtin");
 const args = @import("args.zig");
 

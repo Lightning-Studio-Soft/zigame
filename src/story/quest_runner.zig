@@ -15,7 +15,6 @@ const event_bus = @import("../components/event_bus.zig");
 const control = @import("quest_control.zig");
 const facts_mod = @import("facts.zig");
 const file_mod = @import("quest_file.zig");
-const log = @import("../util/log.zig").scoped(.story);
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;

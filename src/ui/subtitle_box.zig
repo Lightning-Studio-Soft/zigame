@@ -10,7 +10,6 @@ const std = @import("std");
 const layout = @import("layout.zig");
 const bindings = @import("bindings.zig");
 const button_run = @import("button_run.zig");
-const button_names = @import("../runtime/button_names.zig");
 const subtitles = @import("../runtime/subtitles.zig");
 const file = @import("../project/subtitles.zig");
 const letters = @import("../util/letters.zig");

@@ -7,7 +7,6 @@
 //! What a switch shows is what `project.json` says on that frame, and a press
 //! writes it at once, through `behaviour_ops.turn`.
 const std = @import("std");
-const dvui = @import("dvui");
 const behaviour = @import("../project/behaviour.zig");
 const behaviour_ops = @import("../ops/behaviour_ops.zig");
 const formats = @import("../project/formats.zig");

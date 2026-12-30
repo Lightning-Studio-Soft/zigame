@@ -28,7 +28,6 @@ const pen_mod = @import("pen.zig");
 const nav_cuts = @import("nav_cuts.zig");
 
 const Mesh = mesh_mod.Mesh;
-const Ref = mesh_mod.Ref;
 const Vec = math.Vec;
 const Pen = pen_mod.Pen;
 const Color = pen_mod.Color;

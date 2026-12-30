@@ -6,7 +6,6 @@
 //! stretch ends where the walk of either side turns off, and the corner kept is
 //! the farthest one from the line, the same one from either end.
 const std = @import("std");
-const voxels = @import("voxels.zig");
 const open_field = @import("open_field.zig");
 const regions_mod = @import("regions.zig");
 

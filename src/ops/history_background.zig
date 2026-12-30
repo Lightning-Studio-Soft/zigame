@@ -31,7 +31,6 @@ const child_run = @import("../util/child_run.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
-const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
 const Mailbox = mailbox_mod.Mailbox;
 const Request = Mailbox.Request;

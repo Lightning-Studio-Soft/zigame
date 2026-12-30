@@ -25,7 +25,6 @@ const components = @import("../components/mod.zig");
 const types = @import("types.zig");
 const glue = @import("jolt_glue.zig");
 const jolt_world = @import("jolt_world.zig");
-const Transform = @import("../math/transform.zig").Transform;
 const world_matrices = @import("../scene/world_matrices.zig");
 const joint_mod = @import("../components/joint.zig");
 const ropes = @import("ropes.zig");

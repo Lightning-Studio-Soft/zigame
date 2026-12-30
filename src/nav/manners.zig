@@ -7,7 +7,6 @@
 //! that. Whoever walks behind somebody who can't get on stops behind them
 //! instead of going round. Who meets somebody keeps to the right. And who has
 //! to wait at a door waits beside it, so that those who come out can.
-const std = @import("std");
 const avoid = @import("avoid.zig");
 const others_mod = @import("others.zig");
 const search = @import("search.zig");

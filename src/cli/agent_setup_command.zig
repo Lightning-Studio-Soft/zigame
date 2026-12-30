@@ -9,7 +9,6 @@ const accounts = @import("../agent/accounts.zig");
 const agent_accounts_command = @import("agent_accounts_command.zig");
 const args_mod = @import("args.zig");
 const api = @import("../agent/api.zig");
-const child_run = @import("../util/child_run.zig");
 const ctrl_c = @import("../util/ctrl_c.zig");
 const features = @import("../project/features.zig");
 const git_process = @import("../util/git_process.zig");

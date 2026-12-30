@@ -4,7 +4,6 @@
 //!
 //! It is this player's alone. A match never hears of it, a rollback runs a frame again
 //! without it, and a recording carries the places it began with (`Replay.Header`).
-const std = @import("std");
 const components = @import("../components/mod.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const harness = @import("../harness/harness.zig");

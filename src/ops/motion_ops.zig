@@ -1,7 +1,6 @@
 //! **What moves on the screens** (docs/UI.md -> "Movement"): one step a frame for each of
 //! them (`ui/motions.zig`), where a painter draws it (`ui/motion_paint.zig`), the script
 //! that says when, and the player who wants things to keep still.
-const std = @import("std");
 const gameflow_ops = @import("gameflow_ops.zig");
 const ops_mod = @import("ops.zig");
 const screen_ops = @import("screen_ops.zig");

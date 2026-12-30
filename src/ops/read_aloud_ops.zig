@@ -7,7 +7,6 @@
 //! told whether anybody hears it. A run nobody plays says nothing aloud, but
 //! its trace has the words: a play test reads what a player would hear.
 const std = @import("std");
-const button_run = @import("../ui/button_run.zig");
 const ops_mod = @import("ops.zig");
 const player_ops = @import("player_ops.zig");
 const reader_mod = @import("../ui/read_aloud.zig");

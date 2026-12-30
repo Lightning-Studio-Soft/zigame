@@ -16,7 +16,6 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
-const conversation = @import("conversation.zig");
 const chat_motion = @import("chat_motion.zig");
 // Not `motion`: `syncMotion` keeps a local by that name.
 const editor_motion = @import("motion.zig");

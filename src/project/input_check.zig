@@ -5,7 +5,6 @@
 //! `contextRow` and `contextNames` from the scene pass.
 const std = @import("std");
 const components = @import("../components/mod.zig");
-const world_mod = @import("../ecs/world.zig");
 const project_mod = @import("project.zig");
 const action_map = @import("../runtime/action_map.zig");
 const action_context = @import("../runtime/action_context.zig");

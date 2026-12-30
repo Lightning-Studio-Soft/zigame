@@ -7,7 +7,6 @@
 //! starts a super. It writes only the entity's `Transform`, from integers the
 //! fight already agreed on and arithmetic with no `exp` or `atan2` in it, so
 //! the camera is as reproducible as the fight.
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const math = @import("../math/vec.zig");

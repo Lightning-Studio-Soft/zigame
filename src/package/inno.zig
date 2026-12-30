@@ -32,7 +32,6 @@ const name_mod = @import("name.zig");
 const tree = @import("tree.zig");
 
 const Allocator = std.mem.Allocator;
-const Dir = std.Io.Dir;
 
 /// The emitted helper that runs the Inno Setup compiler.
 pub const cmd_name = "build-installer.cmd";

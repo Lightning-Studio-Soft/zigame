@@ -32,7 +32,6 @@ const bindings = @import("bindings.zig");
 const errors_mod = @import("errors.zig");
 
 const ScriptRuntime = runtime_mod.ScriptRuntime;
-const Lua = zlua.Lua;
 
 /// Longest rendered answer; a longer one ends in `…`.
 pub const max_output: usize = 2048;

@@ -11,7 +11,6 @@
 //! no repeat shows across a map of kilometres. The ground stays one draw a
 //! tile. Draw-only: nothing in the simulation reads it, but a `TerrainScatter`
 //! rule may grow on one of these materials (`on_material`).
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;

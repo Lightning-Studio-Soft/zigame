@@ -1,7 +1,6 @@
 //! **What a screen gets wrong about the quests** (docs/STORY.md → "Names on a
 //! screen"): `{quest.titel}`, a quest there is no file of, and a `Bar` that is to
 //! show words. `ui_validate_rules.zig` asks for every screen file.
-const std = @import("std");
 const components = @import("../components/mod.zig");
 const quest_name = @import("../story/quest_name.zig");
 const story_check = @import("story_check.zig");

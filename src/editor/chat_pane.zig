@@ -43,19 +43,11 @@ const conversation = @import("conversation.zig");
 const fake = @import("fake_conversation.zig");
 const agent_session = @import("agent_session.zig");
 const agent_api = @import("../agent/api.zig");
-const agent_models = @import("../agent/models.zig");
-const discover = @import("../agent/discover.zig");
-const agent_mod = @import("../agent/agent.zig");
 const console_card = @import("../agent/console_process.zig");
 const ops_api = @import("../ops/api.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const mentions = @import("mentions.zig");
-const slash_commands = @import("slash_commands.zig");
-const permission_ops = @import("../ops/permission_ops.zig");
-const ask_ops = @import("../ops/ask_ops.zig");
 const ui_dump_mod = @import("ui_dump.zig");
-const harness_cards = @import("harness_cards.zig");
-const console_mod = @import("console.zig");
 const script_sheet_mod = @import("script_sheet.zig");
 const document_sheet = @import("document_sheet.zig");
 const chat_links = @import("chat_links.zig");
@@ -63,7 +55,6 @@ const chat_log = @import("chat_log.zig");
 const history_cards = @import("history_cards.zig");
 const search_field = @import("search_field.zig");
 const history_thumbs = @import("history_thumbs.zig");
-const prompt_chips = @import("prompt_chips.zig");
 const prompts_mod = @import("../project/prompts.zig");
 const templates = @import("../project/templates.zig");
 const turn_summary = @import("turn_summary.zig");
@@ -73,9 +64,6 @@ const tripo_card_mod = @import("tripo_card.zig");
 const blender_jobs_card_mod = @import("blender_jobs_card.zig");
 const TurnEnd = @import("chat_turn_end.zig").TurnEnd;
 const settings_mod = @import("settings.zig");
-/// What every adapter calls a turn the person stopped (`stream.interrupted_text`,
-/// and the same word in the other adapters).
-const interrupted_text = @import("../agent/stream.zig").interrupted_text;
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const transcript_window = @import("transcript_window.zig");
 const transcript_scroll = @import("transcript_scroll.zig");
@@ -85,8 +73,6 @@ const Context = @import("context.zig").Context;
 
 const Conversation = conversation.Conversation;
 const AgentSession = agent_session.AgentSession;
-const Event = agent_api.Event;
-const Stringify = std.json.Stringify;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_fold = @import("chat_fold.zig");
 const chat_top_row = @import("chat_top_row.zig");
@@ -270,9 +256,6 @@ const console_scratch_bytes = 32 * 1024;
 /// armed before a second click is required again (`InspectDrawer`'s "Delete
 /// entity" arm-then-confirm pattern).
 pub const confirm_window_seconds: f64 = 4.0;
-/// Caption bytes on a checkpoint chip in the strip. A chip is a place, not a
-/// sentence; the full caption is in its hover and in `/history`.
-const chip_caption_max: usize = 16;
 /// The narrowest and widest picture in the sheet's rows, in logical pixels
 /// (16:9; the widest at 200 % is what `history_cards.thumb_width` writes).
 pub const thumb_row_min: f32 = 112;
@@ -1410,7 +1393,6 @@ pub const ChatPane = struct {
     pub const ensureSideLists = chat_history_actions.ensureSideLists;
     pub const rebuildSideLists = chat_history_actions.rebuildSideLists;
     pub const rebuildHistory = chat_history_actions.rebuildHistory;
-    const historyProblemText = chat_history_actions.historyProblemText;
     pub const applyHistory = chat_history_actions.applyHistory;
     pub const planHistory = chat_history_actions.planHistory;
     pub const planAside = chat_history_actions.planAside;
@@ -1426,7 +1408,6 @@ pub const ChatPane = struct {
     pub const applyCompare = chat_history_actions.applyCompare;
     pub const applyMakeMainLine = chat_history_actions.applyMakeMainLine;
     pub const applyKeepBoth = chat_history_actions.applyKeepBoth;
-    const versionProblemText = chat_history_actions.versionProblemText;
 
     /// A screenshot was taken (by the preview's button or the agent): the next
     /// turn's context names it.
@@ -1483,10 +1464,8 @@ pub const ChatPane = struct {
     const drawFooter = chat_composer.drawFooter;
     pub const suggestion_tags = chat_composer.suggestion_tags;
     pub const drawSuggestions = chat_composer.drawSuggestions;
-    const suggestionBudget = chat_composer.suggestionBudget;
     pub const submit = chat_composer.submit;
     pub const sendTurn = chat_composer.sendTurn;
-    const TurnKind = chat_composer.TurnKind;
     pub const sendTurnAs = chat_composer.sendTurnAs;
     const scriptAvailability = chat_composer.scriptAvailability;
     pub const demo_explain_reply = chat_composer.demo_explain_reply;
@@ -1630,9 +1609,7 @@ pub const ChatPane = struct {
     pub const planFirstOn = chat_composer.planFirstOn;
     const drawAgentPicker = chat_model_picker.drawAgentPicker;
     pub const historyIcon = chat_history_strip.historyIcon;
-    const pointerOver = chat_history_strip.pointerOver;
     pub const drawUndoRedo = chat_history_strip.drawUndoRedo;
-    const drawStripDivider = chat_history_strip.drawStripDivider;
     pub const drawThumbnail = chat_history_strip.drawThumbnail;
 
     // ─── The `/history` sheet ────────────────────────────────────────────────
@@ -1655,13 +1632,9 @@ pub const ChatPane = struct {
     pub const drawCheckpointRows = chat_history_sheet.drawCheckpointRows;
     pub const drawAsideRows = chat_history_sheet.drawAsideRows;
     pub const drawCheckpointRow = chat_history_sheet.drawCheckpointRow;
-    const rowTag = chat_history_sheet.rowTag;
     pub const history_row_changes_tag = chat_history_sheet.history_row_changes_tag;
     pub const history_filter_tag = chat_history_sheet.history_filter_tag;
-    const rowChangesOpen = chat_history_sheet.rowChangesOpen;
     pub const toggleRowChanges = chat_history_sheet.toggleRowChanges;
-    const openNameField = chat_history_sheet.openNameField;
-    const drawRowBadges = chat_history_sheet.drawRowBadges;
     pub const drawVersionField = chat_history_sheet.drawVersionField;
     pub const drawVersionRows = chat_history_sheet.drawVersionRows;
     pub const drawForkRows = chat_history_sheet.drawForkRows;
@@ -1671,13 +1644,9 @@ pub const ChatPane = struct {
     const drawMessages = chat_transcript.drawMessages;
     pub const snappedCell = chat_transcript.snappedCell;
     pub const drawEntries = chat_transcript.drawEntries;
-    const TranscriptRows = chat_transcript.TranscriptRows;
-    const entryRowSrc = chat_transcript.entryRowSrc;
     pub const entryRow = chat_transcript.entryRow;
     pub const drawEntry = chat_transcript.drawEntry;
     pub const drawThinkingCard = chat_transcript.drawThinkingCard;
-    const drawTodoCard = chat_transcript.drawTodoCard;
-    const error_lead_width = chat_transcript.error_lead_width;
     pub const drawErrorCard = chat_transcript.drawErrorCard;
 
     pub const changeAgent = chat_followups.changeAgent;
@@ -1714,10 +1683,7 @@ pub const ChatPane = struct {
 
     // The history cards in the transcript: `chat_history_cards.zig`.
     pub const drawHistoryConfirmCard = chat_history_cards.drawHistoryConfirmCard;
-    const confirmIcon = chat_history_cards.confirmIcon;
-    const drawConfirmFiles = chat_history_cards.drawConfirmFiles;
     pub const drawComparisonCard = chat_history_cards.drawComparisonCard;
-    const drawSceneEntityLine = chat_history_cards.drawSceneEntityLine;
 
     // The play-test cards: `chat_play_cards.zig`.
     pub const drawTestRunCard = chat_play_cards.drawTestRunCard;
@@ -1782,7 +1748,6 @@ pub const ChatPane = struct {
     pub const replayElsewhere = chat_commands.replayElsewhere;
     const pumpReplay = chat_commands.pumpReplay;
     pub const consoleCommands = chat_commands.consoleCommands;
-    const runConsoleCommand = chat_commands.runConsoleCommand;
     pub const runLine = chat_commands.runLine;
     pub const slash_request_prefix = chat_commands.slash_request_prefix;
     pub const runSlash = chat_commands.runSlash;
@@ -1802,9 +1767,6 @@ pub const ChatPane = struct {
     pub const consumeMentionKeys = chat_mentions.consumeMentionKeys;
     pub const applyPick = chat_mentions.applyPick;
     const drawMentionPopup = chat_mentions.drawMentionPopup;
-    const popup_max_width = chat_mentions.popup_max_width;
-    const popupLabel = chat_mentions.popupLabel;
-    const fitText = chat_mentions.fitText;
     pub const drawMentionChips = chat_mentions.drawMentionChips;
 };
 

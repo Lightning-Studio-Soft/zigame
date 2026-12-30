@@ -1,13 +1,11 @@
 //! World-space cutting tools. Intersect the bent hair in short segments.
 //! For a flat head, also solve for the end of the shortened shell: the
 //! shader draws a shorter copy of the whole bend after a trim.
-const std = @import("std");
 const surface = @import("surface.zig");
 const math = @import("../math/vec.zig");
 const Vec = math.Vec;
 const dot = surface.dot;
 const scale = surface.scale;
-const mix = surface.mix;
 
 pub const Hair = struct {
     root: Vec,

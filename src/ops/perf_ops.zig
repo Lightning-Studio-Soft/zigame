@@ -20,7 +20,6 @@ const log = @import("../util/log.zig").scoped(.perf);
 
 const Session = ops_mod.Session;
 const perf = harness.perf;
-const bench = harness.bench;
 const Entity = api.Entity;
 const Allocator = std.mem.Allocator;
 const bench_mod = harness.bench;

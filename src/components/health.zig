@@ -19,7 +19,6 @@ const component_meta = @import("../ecs/component_meta.zig");
 const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const reactions = @import("reactions.zig");
-const event_bus = @import("event_bus.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 pub const RowsDescriptor = component_meta.RowsDescriptor;

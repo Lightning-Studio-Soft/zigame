@@ -32,7 +32,6 @@ const steady = @import("../math/steady.zig");
 const zm = @import("zmath");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
-const gltf = @import("../assets/gltf.zig");
 const body_pose = @import("../animation/body_pose.zig");
 const body_sample = @import("../animation/body_sample.zig");
 const foot_ik = @import("../animation/foot_ik.zig");

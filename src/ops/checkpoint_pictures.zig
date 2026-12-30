@@ -39,7 +39,6 @@ const log = @import("../util/log.zig").scoped(.history);
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
 const World = @import("../ecs/world.zig").World;
-const Entity = api.Entity;
 const Vec = math.Vec;
 const Sphere = footprint.Sphere;
 

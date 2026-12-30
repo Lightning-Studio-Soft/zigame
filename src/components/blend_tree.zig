@@ -16,7 +16,6 @@
 //! walk and a run of different lengths stay foot for foot, and the cycle takes
 //! as long as the blend of their lengths. `phase` advances while playing and
 //! is serialised like `Animator.time`, so a saved game resumes mid-stride.
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;

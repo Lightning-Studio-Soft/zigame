@@ -24,7 +24,6 @@ pub const Error = bits.Error || error{
 pub const signature = [12]u8{ 0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n' };
 
 const header_size = 80;
-const level_size = 24;
 
 /// Little-endian numbers and runs of bytes, each checked to lie in the file.
 const View = struct {

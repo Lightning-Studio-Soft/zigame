@@ -2,7 +2,6 @@
 //! tracing"): the same op, whose one render makes its picture the slow way. In the
 //! editor the agent's is made between the frames (`path_trace_background.zig`), from
 //! a render that starts it and one that shows it.
-const std = @import("std");
 const api = @import("api.zig");
 const Session = @import("ops.zig").Session;
 const capture_ops = @import("capture_ops.zig");

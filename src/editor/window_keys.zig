@@ -19,7 +19,6 @@
 //!
 //! The shell calls `claim` right after it opens the window frame; a test
 //! fixture that draws both panes calls it in the same place.
-const std = @import("std");
 const dvui = @import("dvui");
 const shortcuts = @import("shortcuts.zig");
 const ChatPane = @import("chat_pane.zig").ChatPane;

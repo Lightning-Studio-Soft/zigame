@@ -7,7 +7,6 @@
 //! middle of every open place outwards. Two basins that meet become one when the
 //! narrowing between them is slight.
 const std = @import("std");
-const voxels = @import("voxels.zig");
 const open_field = @import("open_field.zig");
 
 const Allocator = std.mem.Allocator;

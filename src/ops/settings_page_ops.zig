@@ -23,7 +23,6 @@ const button_names = @import("../runtime/button_names.zig");
 const control_listen = @import("../runtime/control_listen.zig");
 const control_rows = @import("../runtime/control_rows.zig");
 const player_settings = @import("../runtime/player_settings.zig");
-const scripting = @import("../scripting/scripting.zig");
 const ui = @import("../ui/mod.zig");
 const controller_ops = @import("controller_ops.zig");
 const device_ops = @import("device_ops.zig");

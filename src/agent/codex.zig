@@ -98,7 +98,6 @@ const secret_words = @import("../util/secret_words.zig");
 const ProcessTree = process_tree.ProcessTree;
 
 const Allocator = std.mem.Allocator;
-const is_windows = builtin.os.tag == .windows;
 const log = @import("../util/log.zig").scoped(.agent);
 
 /// The MCP server name the CLI sees; Codex names its tools `<server>__<tool>`.

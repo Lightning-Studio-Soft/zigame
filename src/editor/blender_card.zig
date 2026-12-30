@@ -29,8 +29,6 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
-const blender_ops = @import("../ops/blender_ops.zig");
-const layout = @import("layout.zig");
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;

@@ -26,7 +26,6 @@
 //! (`Session.setNetworkInputs`) and steps; this is the bookkeeping between.
 const std = @import("std");
 const input_frame_mod = @import("input_frame.zig");
-const input_wire = @import("input_wire.zig");
 const input_links = @import("input_links.zig");
 const session_mod = @import("session.zig");
 

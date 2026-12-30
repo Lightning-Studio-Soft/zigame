@@ -8,7 +8,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
-const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
 const appearance = @import("appearance.zig");
 const rows = @import("settings_rows.zig");

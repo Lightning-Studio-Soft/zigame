@@ -1,14 +1,12 @@
-/// Noise functions — Perlin gradient noise with seed-based prime hashing.
-///
-/// Based on FastNoise2 approach:
-/// - Prime-number based hashing (no permutation table lookup — cache friendly)
-/// - Seed parameter for variation
-/// - Quintic interpolation (6t^5 - 15t^4 + 10t^3) for C2 continuity
-/// - Batch-friendly scalar API (no global state)
-///
-/// All functions are deterministic, thread-safe, and SIMD-friendly.
-const std = @import("std");
-const math = @import("../math/vec.zig");
+//! Noise functions — Perlin gradient noise with seed-based prime hashing.
+//!
+//! Based on FastNoise2 approach:
+//! - Prime-number based hashing (no permutation table lookup — cache friendly)
+//! - Seed parameter for variation
+//! - Quintic interpolation (6t^5 - 15t^4 + 10t^3) for C2 continuity
+//! - Batch-friendly scalar API (no global state)
+//!
+//! All functions are deterministic, thread-safe, and SIMD-friendly.
 
 // --- Prime constants for hashing (FastNoise2 style) ---
 

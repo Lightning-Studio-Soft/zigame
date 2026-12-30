@@ -7,7 +7,6 @@
 //! and thinned as any other. But it hangs on a particle, and nothing a script
 //! can ask may (`system.zig`): so it is in no count, takes nobody's room, has
 //! a limit of its own and is told to nobody.
-const std = @import("std");
 const definition_mod = @import("definition.zig");
 const settings_mod = @import("settings.zig");
 const compile_mod = @import("compile.zig");
@@ -21,7 +20,6 @@ const log = @import("../util/log.zig").scoped(.effects);
 
 const System = system_mod.System;
 const Instance = instance_mod.Instance;
-const Handle = instance_mod.Handle;
 const Place = instance_mod.Place;
 const Definition = definition_mod.Definition;
 const Named = settings_mod.Named;

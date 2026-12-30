@@ -45,7 +45,6 @@ const world_matrices = @import("../scene/world_matrices.zig");
 const math = @import("../math/vec.zig");
 const physics_mod = @import("../physics/physics.zig");
 const input_frame_mod = @import("input_frame.zig");
-const session_mod = @import("session.zig");
 const channel_mod = @import("channel.zig");
 const Shelf = @import("shelf.zig").Shelf;
 const Stripped = @import("../story/timeline_cast.zig").Stripped;
@@ -53,8 +52,6 @@ const Stripped = @import("../story/timeline_cast.zig").Stripped;
 const World = world_mod.World;
 const ComponentRegistry = component_registry.ComponentRegistry;
 const Entity = sparse_set.Entity;
-const null_entity = sparse_set.null_entity;
-const InputFrame = input_frame_mod.InputFrame;
 const Shape = input_frame_mod.Shape;
 
 pub const host = @import("state_sync_host.zig");

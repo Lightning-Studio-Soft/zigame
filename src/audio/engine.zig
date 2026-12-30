@@ -17,7 +17,6 @@
 //! which is what makes an audio assertion deterministic — the same scene, the
 //! same steps, the same samples, on a machine with no sound card.
 const std = @import("std");
-const builtin = @import("builtin");
 const ma = @import("miniaudio");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");

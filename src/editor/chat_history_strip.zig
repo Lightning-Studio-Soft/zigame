@@ -10,7 +10,6 @@ const host_look = @import("host_look.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
-const theme_dvui = @import("theme_dvui.zig");
 const thumbnail = @import("thumbnail.zig");
 const history_cards = @import("history_cards.zig");
 const chat_pane = @import("chat_pane.zig");

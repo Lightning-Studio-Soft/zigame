@@ -9,7 +9,6 @@
 //! `asked_every_time`). The tool's download runs off the frame and
 //! `list_engines` says how far it is.
 const std = @import("std");
-const builtin = @import("builtin");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const update = @import("../package/update.zig");

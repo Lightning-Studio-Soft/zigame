@@ -8,7 +8,6 @@
 //!
 //! Pure, and the same in a recording: the raw input it reads is in there too,
 //! a finger as well (`touch_key`).
-const std = @import("std");
 const input = @import("../scripting/input.zig");
 const action_map = @import("action_map.zig");
 const action_shape = @import("action_shape.zig");

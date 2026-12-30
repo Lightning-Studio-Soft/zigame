@@ -3,7 +3,6 @@
 //! Here the copies a frame is painted from are told how big, how far away and how faint
 //! each of them is now (`layout.Drawn`), a widget with everything in it.
 const std = @import("std");
-const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
 const layout = @import("layout.zig");
 const motion_layout = @import("motion_layout.zig");
@@ -13,7 +12,6 @@ const Drawn = layout.Drawn;
 const Motion = motions_mod.Motion;
 const Motions = motions_mod.Motions;
 const Node = layout.Node;
-const Rect = layout.Rect;
 const Shift = motions_mod.Shift;
 
 /// Move `drawn`, the copies of the nodes `rest` of one screen, to where they are in this

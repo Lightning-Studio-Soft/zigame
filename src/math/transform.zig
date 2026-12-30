@@ -1,5 +1,4 @@
-/// Transform: position + rotation + scale → model matrix.
-const std = @import("std");
+//! Transform: position + rotation + scale → model matrix.
 const math = @import("vec.zig");
 const zm = @import("zmath");
 const Vec = math.Vec;

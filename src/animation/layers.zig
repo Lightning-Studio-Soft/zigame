@@ -15,7 +15,6 @@
 //! not drive keeps what is under the layer: the clip is sampled over that
 //! pose, not over the rest pose.
 const std = @import("std");
-const math = @import("../math/vec.zig");
 const gltf = @import("../assets/gltf.zig");
 const world_mod = @import("../ecs/world.zig");
 const component_meta = @import("../ecs/component_meta.zig");

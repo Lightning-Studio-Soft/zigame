@@ -8,7 +8,6 @@
 //! Pure: `decide` reads components and an event and answers a request or
 //! nothing; the kit hands the request to whoever has a mixer (the Session's
 //! `play_sound` path, a test's recorder).
-const std = @import("std");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");

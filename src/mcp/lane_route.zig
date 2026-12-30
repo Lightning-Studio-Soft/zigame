@@ -20,7 +20,6 @@
 //! what it means is said once, in `lane_new`'s description
 //! (`api/tools_lanes.zig`).
 const std = @import("std");
-const api = @import("../ops/api.zig");
 const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
 const lane_ops = @import("../ops/lane_ops.zig");

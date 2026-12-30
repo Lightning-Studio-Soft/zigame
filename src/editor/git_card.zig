@@ -13,7 +13,6 @@
 //! Like the agent's card: `pump` once a frame asks what runs, `draw` only draws and
 //! answers a click, `apply` does it.
 const std = @import("std");
-const builtin = @import("builtin");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const agent_card = @import("agent_card.zig");
@@ -26,7 +25,6 @@ const maker_install = @import("../agent/maker_install.zig");
 const motion = @import("motion.zig");
 const setup_git = @import("../agent/setup_git.zig");
 const setup_trouble = @import("../agent/setup_trouble.zig");
-const theme_dvui = @import("theme_dvui.zig");
 const ChatPane = @import("chat_pane.zig").ChatPane;
 
 const log = @import("../util/log.zig").scoped(.chat);

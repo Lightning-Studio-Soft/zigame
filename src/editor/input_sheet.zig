@@ -43,7 +43,6 @@ const search_field = @import("search_field.zig");
 const action_map = @import("../runtime/action_map.zig");
 const haptics = @import("../runtime/haptics.zig");
 const HostInput = @import("../runtime/input_map.zig").HostInput;
-const drawer = @import("inspect_drawer.zig");
 const local_play = @import("input_sheet_local_play.zig");
 const settings_rows = @import("settings_rows.zig");
 const Session = @import("../ops/ops.zig").Session;

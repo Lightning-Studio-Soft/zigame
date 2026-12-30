@@ -4,7 +4,6 @@
 //! Everything here reads the mesh and the other walkers and writes only the
 //! walker itself, so that hundreds are worked out side by side.
 const std = @import("std");
-const math = @import("../math/vec.zig");
 const mesh_mod = @import("mesh.zig");
 const search = @import("search.zig");
 const avoid = @import("avoid.zig");

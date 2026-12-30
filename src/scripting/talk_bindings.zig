@@ -3,7 +3,6 @@
 //! conversation's (`"gate"` is `talks/gate.talk.json`). They write the same
 //! component a reaction row and a line of another file do
 //! (`story/talk_control.zig`), and the next step speaks it.
-const std = @import("std");
 const zlua = @import("zlua");
 const core = @import("../core.zig");
 const bindings = @import("bindings.zig");

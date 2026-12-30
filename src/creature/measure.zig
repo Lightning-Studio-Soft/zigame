@@ -6,7 +6,6 @@ const space = @import("space.zig");
 const report = @import("report.zig");
 const Dot = @import("surface.zig").Dot;
 const Drawing = @import("places.zig").Drawing;
-const Point = space.Point;
 const number = space.number;
 const equal = std.ascii.eqlIgnoreCase;
 

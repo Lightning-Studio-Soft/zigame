@@ -2,7 +2,6 @@
 //! `how_to` finds and prints it. Every entry is read from the thing itself —
 //! a component's metadata, a tool's row, a line of the Lua reference — by
 //! `sources.zig` (the engine's) and `project_entries.zig` (the project's).
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const api = @import("../ops/api.zig");
 const recipes = @import("../project/agent_recipes.zig");

@@ -32,7 +32,6 @@
 //!    find. One ring for every stop, in the theme's focus colour (the accent:
 //!    7.3–10.8:1 on every surface of both palettes), drawn only while the last
 //!    input was a key (`ds.focusVisible`).
-const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 

@@ -8,7 +8,6 @@
 //! Jolt uses (Game Programming Gems 6, 2.5, with Jolt's quadratic drag), are
 //! computed here in plain arithmetic.
 const std = @import("std");
-const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");

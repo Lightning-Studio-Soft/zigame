@@ -560,9 +560,6 @@ pub const Graph = struct {
 
 // ─── The reader ────────────────────────────────────────────────────────────
 
-/// A name with no node behind it, as the reader resolves references.
-const pending_ref: NodeRef = none;
-
 const Reader = struct {
     allocator: std.mem.Allocator,
     diag: *Diag,

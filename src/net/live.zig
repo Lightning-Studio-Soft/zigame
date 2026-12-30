@@ -15,7 +15,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ops_mod = @import("../ops/ops.zig");
 const api = @import("../ops/api.zig");
-const harness = @import("../harness/harness.zig");
 const transport_mod = @import("transport.zig");
 const udp_mod = @import("udp.zig");
 const ws_mod = @import("ws.zig");

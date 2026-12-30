@@ -33,7 +33,6 @@ comptime {
 
 /// Metres a second.
 pub const speed_of_sound: f32 = 343;
-const ticks_a_second: f32 = 60;
 
 /// How the scene lies on the land.
 pub const Land = struct {

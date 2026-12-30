@@ -6,7 +6,6 @@
 //! game, so it goes by the clock alone: up from 6 to 18, whatever the sun's
 //! tilt. How far a lamp has come up is for the eye, and may take a sine.
 const std = @import("std");
-const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const atmosphere = @import("atmosphere.zig");
 const presets = @import("presets.zig");

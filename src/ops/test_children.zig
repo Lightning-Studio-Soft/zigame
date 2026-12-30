@@ -19,7 +19,6 @@
 //!   (`test_runner.filesStandAlone`).
 const std = @import("std");
 const builtin = @import("builtin");
-const api = @import("api.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const child_run = @import("../util/child_run.zig");
 const test_runner = @import("../harness/test_runner.zig");
