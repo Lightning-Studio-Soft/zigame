@@ -64,6 +64,8 @@ const icon_formats = @import("../package/icon_formats.zig");
 const signing = @import("../package/signing.zig");
 const publish_ops = @import("../ops/publish_ops.zig");
 const thumbnail = @import("thumbnail.zig");
+const search_field = @import("search_field.zig");
+const sheet_header = @import("sheet_header.zig");
 const log = @import("../util/log.zig").scoped(.publish);
 
 const Allocator = std.mem.Allocator;
@@ -789,26 +791,11 @@ pub const PublishSheet = struct {
         defer sheet.deinit();
         theme_dvui.focusGlassOnPress(sheet);
 
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            const key = event.evt.key;
-            if (key.action != .down or key.code != .escape) continue;
-            event.handled = true;
-            return .close;
-        }
+        if (search_field.takeEscape()) return .close;
 
         {
-            var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 0, .h = layout.control_height },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
-            });
+            const header = sheet_header.begin(@src(), "Publish");
             defer header.deinit();
-            dvui.labelNoFmt(@src(), "Publish", .{}, .{
-                .font = ds.fontMedium(theme.font_size_lg),
-                .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-                .gravity_y = 0.5,
-            });
             if (self.plan) |plan| {
                 dvui.labelNoFmt(@src(), plan.name, .{}, .{
                     .font = ds.font(theme.font_size_md),

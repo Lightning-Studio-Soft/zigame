@@ -67,6 +67,7 @@ const layout = @import("layout.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const ui_dump = @import("ui_dump.zig");
 const Context = @import("context.zig").Context;
+const search_field = @import("search_field.zig");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.welcome);
@@ -1201,11 +1202,7 @@ pub const Welcome = struct {
         // words of the search.
         const searched = self.search_buffer[0] != 0;
         if (!self.settings.isOpen() and (self.page != .home or self.engine != null or searched)) {
-            for (dvui.events()) |*event| {
-                if (event.handled or event.evt != .key) continue;
-                const key = event.evt.key;
-                if (key.action != .down or key.code != .escape) continue;
-                event.handled = true;
+            while (search_field.takeEscape()) {
                 if (self.engine) |*card| {
                     if (card.back() != .back) continue;
                     card.deinit();

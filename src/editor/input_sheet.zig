@@ -738,11 +738,7 @@ pub const InputSheet = struct {
         // (`prepareInput` has already taken an Escape that cancels a rebind).
         // Before any widget draws: the field would eat it.
         if (self.listening == null) {
-            for (dvui.events()) |*event| {
-                if (event.handled or event.evt != .key) continue;
-                const key = event.evt.key;
-                if (key.action != .down or key.code != .escape) continue;
-                event.handled = true;
+            while (search_field.takeEscape()) {
                 if (!self.clearFilter()) return .close;
             }
         }

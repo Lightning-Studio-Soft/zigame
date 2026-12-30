@@ -30,6 +30,7 @@ const search_field = @import("search_field.zig");
 const asset_thumbs = @import("asset_thumbs.zig");
 
 const thumbnail = @import("thumbnail.zig");
+const sheet_header = @import("sheet_header.zig");
 const git = @import("../history/git.zig");
 const Session = @import("../ops/ops.zig").Session;
 const child_run = @import("../util/child_run.zig");
@@ -504,17 +505,8 @@ pub const AssetsSheet = struct {
             // the tallest thing in it (a font's line box), which lands on a
             // fraction at 175 % and takes every centred child with it
             // (`ui_lint.row_centre`).
-            var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 0, .h = layout.control_height },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
-            });
+            const header = sheet_header.begin(@src(), "Assets");
             defer header.deinit();
-            dvui.labelNoFmt(@src(), "Assets", .{}, .{
-                .font = ds.fontMedium(theme.font_size_lg),
-                .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-                .gravity_y = 0.5,
-            });
             var count_buffer: [48]u8 = undefined;
             const unused = unusedCount(self.visible());
             const summary = std.fmt.bufPrint(&count_buffer, "{d} files · {d} unused", .{ self.row_count, unused }) catch "";

@@ -279,23 +279,16 @@ pub fn consumeSheetKeys(self: *ChatPane) void {
         .nobody, .popup => return,
         .name_field, .sheet => {},
     }
-    for (dvui.events()) |*event| {
-        if (event.handled or event.evt != .key) continue;
-        const key = event.evt.key;
-        if (key.action != .down or key.code != .escape) continue;
-        event.handled = true;
-        switch (owner) {
-            .name_field => {
-                sheet.naming = null;
-                sheet.name_focused = false;
-            },
-            .sheet => if (!sheet.search.clear()) {
-                self.sheet = null;
-            },
-            else => {},
-        }
-        return;
-    }
+    if (search_field.takeEscape()) switch (owner) {
+        .name_field => {
+            sheet.naming = null;
+            sheet.name_focused = false;
+        },
+        .sheet => if (!sheet.search.clear()) {
+            self.sheet = null;
+        },
+        else => {},
+    };
 }
 
 /// The checkpoint rows: thumbnail, caption, badges, meta, and the four
