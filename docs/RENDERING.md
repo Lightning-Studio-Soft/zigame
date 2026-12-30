@@ -3598,7 +3598,7 @@ of "rotation about Z" — a 2D game only ever rotates about Z, but nothing stops
 3D) scaled by `Transform.scale` and the component's own `size`, exactly like a mesh's model
 matrix scales its geometry. `pivot` (0..1, default the centre) moves where `Transform.position`
 sits within the quad. `billboard = true` swaps this for a camera-facing basis, computed in
-the shader every frame from `scene.camera_pos` (the same construction `particles.wgsl` already
+the shader every frame from the way to the eye (`scene_to_eye`, the same construction `particles.wgsl` already
 uses) — for a sprite dropped into an otherwise-3D scene. A `Tilemap`'s cells use the *same*
 basis construction (`world_sprites.spriteWorldBasis`, shared by the `Sprite` and `Tilemap`
 loops inside `collectSprites`): cell

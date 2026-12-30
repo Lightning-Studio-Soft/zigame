@@ -86,6 +86,15 @@ struct ShadowData {
 };
 
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
+
+/// The unit vector from `at` to the eye: a camera without perspective looks the same way
+/// everywhere. Whatever turns to the eye or shines asks here, and not `camera_pos`.
+fn scene_to_eye(at: vec3<f32>) -> vec3<f32> {
+    if (scene.orthographic == 1u) {
+        return -normalize(vec3<f32>(scene.view_proj[0].z, scene.view_proj[1].z, scene.view_proj[2].z));
+    }
+    return normalize(scene.camera_pos - at);
+}
 @group(0) @binding(1) var<storage, read> lights: array<GpuLight>;
 @group(0) @binding(2) var<storage, read> cluster_light_indices: array<u32>;
 // Behind the clusters lie the blocks of a soft sun's map, two floats each (`sun_around` in pbr.wgsl).

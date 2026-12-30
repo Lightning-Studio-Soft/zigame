@@ -56,7 +56,7 @@ fn zg_surface(in: VertexOut) -> Surface {
     var s: Surface;
     s.world_position = in.world_position;
     s.normal = normalize(in.world_normal);
-    s.view_dir = normalize(scene.camera_pos - in.world_position);
+    s.view_dir = scene_to_eye(in.world_position);
     s.uv = in.uv.xy;
     s.color = in.color;
     s.base_factor = in.material.xyz;

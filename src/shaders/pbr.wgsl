@@ -1508,7 +1508,7 @@ fn shade(in: VertexOut) -> Shaded {
 /// `shade` with the maps already read.
 fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     let geometric_normal = normalize(in.world_normal);
-    let view_dir = normalize(scene.camera_pos - in.world_position);
+    let view_dir = scene_to_eye(in.world_position);
 
     // Unpack the material: the instance carries the factors, the maps multiply in.
     var albedo = in.material.xyz * maps.base.rgb;

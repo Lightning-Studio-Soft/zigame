@@ -128,7 +128,7 @@ fn vs_main(in: SpriteIn) -> VertexOut {
         // only the magnitude of the supplied basis carries through.
         let to_camera_full = scene.camera_pos - in.center.xyz;
         let dist = max(length(to_camera_full), 0.0001);
-        let to_camera = to_camera_full / dist;
+        let to_camera = select(to_camera_full / dist, scene_to_eye(in.center.xyz), scene.orthographic == 1u);
         var reference = vec3<f32>(0.0, 1.0, 0.0);
         if (abs(dot(to_camera, reference)) > 0.999) {
             reference = vec3<f32>(1.0, 0.0, 0.0);
