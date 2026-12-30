@@ -241,7 +241,7 @@ pub fn skyProjection(view: math.Mat, projection: math.Mat) math.Mat {
 }
 
 /// The fog the shaders apply at `point` seen from `camera`: 0 clear, 1 all fog.
-/// `shaders/environment.wgsl`'s `fog_factor` is this line for line.
+/// `shaders/environment.wgsl`'s `fog_factor` is this line for line, before a camera with perspective.
 pub fn fogFactor(uniforms: *const EnvUniforms, camera: [3]f32, point: [3]f32) f32 {
     const mode = uniforms.fog_color[3];
     if (mode < 0.5) return 0;

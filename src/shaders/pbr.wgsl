@@ -893,10 +893,14 @@ var<private> probe_own_face: vec3<f32>;
 /// nearer to the eye, which is as wide as it is `across` and `down` to the next ones.
 /// With several samples to a pixel its middle may lie past the edge of what it shows,
 /// and where a ceiling ends at a wall that is inside the wall, or outdoors. On the way
-/// to the eye everything is open.
+/// to the eye everything is open. Without perspective that way is straight back, as far as the pixel is deep.
 fn probe_nearer(position: vec3<f32>, across: vec3<f32>, down: vec3<f32>) -> vec3<f32> {
-    let eye = scene.camera_pos - position;
+    var eye = scene.camera_pos - position;
     probe_look(eye, across, down);
+    if (scene.orthographic == 1u) {
+        let back = scene_to_eye(position);
+        eye = back * max(dot(eye, back), 0.0);
+    }
     return eye * min(0.5 * (length(across) + length(down)) / max(length(eye), 1.0e-4), 0.1);
 }
 
@@ -1452,11 +1456,17 @@ fn env_weathered(point: vec3<f32>, facing: vec3<f32>, share: f32, dry: Weathered
     // What faces down stays dry, however thin the roof it is part of; a bump in a
     // wall does not.
     let reach = sky.x * share * saturate(1.5 + 2.0 * level);
-    let distance = length(scene.camera_pos - point);
+    var distance = length(scene.camera_pos - point);
+    var sinks = abs(dot(facing, scene.camera_pos - point)) / max(distance, 1e-3);
+    if (scene.orthographic == 1u) {
+        // As far as a pixel is this large with perspective, wherever the camera stands: the picture's height is in the matrix' second row.
+        distance = 2.0 / 1.1 / length(vec3<f32>(scene.view_proj[0].y, scene.view_proj[1].y, scene.view_proj[2].y));
+        sinks = abs(dot(facing, scene_to_eye(point)));
+    }
     let ground = env_on_ground(point, up);
     // Metres of ground one pixel sees: where it holds many patches it shows
     // their mean.
-    let wide = distance * 1.1 / max(scene.screen_height, 1.0) / max(abs(dot(facing, scene.camera_pos - point)) / max(distance, 1e-3), 1e-3);
+    let wide = distance * 1.1 / max(scene.screen_height, 1.0) / max(sinks, 1e-3);
     let blur = smoothstep(0.12, 0.9, wide);
     // Both come again after 512 metres, a cell of the floating origin: they lie
     // where they lay when it moves.

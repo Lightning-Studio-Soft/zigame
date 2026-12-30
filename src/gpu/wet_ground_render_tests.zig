@@ -11,6 +11,7 @@ const std = @import("std");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const reference_picture = @import("reference_picture.zig");
+const support = @import("render_test_support.zig");
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
@@ -144,6 +145,53 @@ test "wet ground: soaked flat ground has water standing on it, damp ground has n
     try expect(stage.renderer.pipeline.wet);
     std.debug.print("patches of water: damp {d:.2}, soaked {d:.2}\n", .{ patchiness(damp), patchiness(soaked) });
     try expect(patchiness(soaked) > patchiness(damp) + 2);
+}
+
+/// The ground at the world's middle, four metres of it, before a camera without perspective `off` metres away.
+fn fromAfar(off: f32) world_renderer.EntityCamera {
+    var view = lookingFrom(.{ 0, off * 0.6, off * 0.8 }, .{ 0, 0, 0 });
+    view.mode = .orthographic;
+    view.ortho_size = 2;
+    return view;
+}
+
+test "wet ground: without perspective the water stands on it as before, however far off the camera is" {
+    var stage = try beside(false);
+    defer stage.deinit();
+    stage.settings = .{ .weather_quality = .high };
+    var shown: [2][]u8 = undefined;
+    for (&shown, [_]f32{ 10, 60 }) |*pixels, off| {
+        stage.view = fromAfar(off);
+        pixels.* = try picture(&stage, 1, 0);
+    }
+    defer for (shown) |pixels| allocator.free(pixels);
+    const patches = [_]f64{ patchiness(shown[0]), patchiness(shown[1]) };
+    const between = stage_fixture.apart(shown[0], shown[1]);
+    if (support.printMode()) std.debug.print("\npatches without perspective: {d:.2} from 10 metres, {d:.2} from 60, the pictures {d:.2} apart\n", .{ patches[0], patches[1], between });
+    try expect(patches[0] > 2);
+    try expect(between < 0.1);
+}
+
+test "wet ground: without perspective the rain draws its rings on it, however far off the camera is" {
+    var stage = try beside(false);
+    defer stage.deinit();
+    stage.settings = .{ .weather_quality = .high };
+    stage.view = fromAfar(60);
+    // Over the camera and not over the ground, so that no drop falls past the lens.
+    try stage.block(.{ 0, 50, 60 }, .{ 200, 0.2, 80 }, "#808080");
+    var rain = after(1, 0);
+    rain.now_fall = .{ 1, 0, 0, 0 };
+    try stage.world.setComponent(stage.sky, Weather, rain);
+    var shown: [2][]u8 = undefined;
+    for (&shown, [_]f32{ 3, 3.3 }) |*pixels, time| {
+        stage.time = time;
+        pixels.* = try stage.picture();
+    }
+    defer for (shown) |pixels| allocator.free(pixels);
+    var turned: usize = 0;
+    for (shown[0], shown[1]) |one, other| turned += @intFromBool(@max(one, other) - @min(one, other) > 1);
+    if (support.printMode()) std.debug.print("\nrings without perspective: {d} bytes turned in a third of a second\n", .{turned});
+    try expect(turned > 100);
 }
 
 test "wet ground: damp ground shines more than dry ground, in the full form and the plain one" {

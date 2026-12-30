@@ -3932,6 +3932,8 @@ the fog together.
 `1 − exp(−density · d · h)` for exponential, where `h` is the analytic average of
 `exp(−falloff · (y − fog_height))` along the ray (1 when `fog_height_falloff` is 0). The
 exponents are clamped to ±30 so a camera far below the fog's base cannot reach `0 × inf`.
+`d` is metres from the eye; before an orthographic camera it is how deep the point lies in the picture
+(`env_from_eye`), and so it is in the sky's own haze: the fog lies in bands across an isometric picture.
 
 It is applied in **every pass that draws into the scene**, each in the colour space that
 pass lives in:
@@ -4318,7 +4320,8 @@ does nothing for it. `env_weathered` in `pbr.wgsl` changes a surface's numbers b
   a third of it when it is soaked. Ground as rough as can be (a `roughness` from 0.92 to 1: grass, loose earth) holds less than
   half as much; for less still, turn its `Material.weather` down, which also keeps it lighter. Where a pixel
   sees more ground than a patch is wide, far off and at a low angle, all of it is evenly wet. They mirror the sky, the lamps, and with `ssr` in the camera's
-  `PostProcess` the street. While it rains, drops draw rings in them near the camera.
+  `PostProcess` the street. While it rains, drops draw rings in them near the camera;
+  before an orthographic camera, wherever it stands, in a picture up to about 16 metres high.
 - **Snow** lies on what faces up, thinner to 70 degrees and none past it, first in patches, whole at 0.15 m. It
   hides the material's colour, metal and layers, and the decals on it. It is flat: no raised snow, no footprints.
 - **Under a roof it is dry and bare**, with a soft edge of a hand's breadth: the same map from above. From 33 to 39

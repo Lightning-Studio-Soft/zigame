@@ -283,6 +283,17 @@ fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3<f32>, roughness: f32) -> v
     return f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(saturate(1.0 - cos_theta), 5.0);
 }
 
+/// From the eye to `world_pos`, metres. Before a camera without perspective every pixel has an
+/// eye of its own, all as far off as they are deep: rings of fog lay round the camera else.
+fn env_from_eye(world_pos: vec3<f32>) -> vec3<f32> {
+    let offset = world_pos - scene.camera_pos;
+    if (scene.orthographic == 1u) {
+        let to_eye = scene_to_eye(world_pos);
+        return to_eye * dot(offset, to_eye);
+    }
+    return offset;
+}
+
 /// How much of the fog colour a point at `world_pos` takes: 0 clear, 1 all
 /// fog. `uniforms.zig`'s `fogFactor`, including the clamps that keep the
 /// height integral finite for a camera far below the fog's base.
@@ -291,7 +302,7 @@ fn fog_factor(world_pos: vec3<f32>) -> f32 {
     if (mode < 0.5) {
         return 0.0;
     }
-    let offset = world_pos - scene.camera_pos;
+    let offset = env_from_eye(world_pos);
     let ray_length = length(offset);
     if (mode < 1.5) {
         let start = env.fog_params.x;
@@ -305,7 +316,7 @@ fn fog_factor(world_pos: vec3<f32>) -> f32 {
     let falloff = env.fog_params.w;
     var optical = density * ray_length;
     if (falloff > 0.0) {
-        let start_height = scene.camera_pos.y - env.fog_params2.x;
+        let start_height = select(scene.camera_pos.y, world_pos.y - offset.y, scene.orthographic == 1u) - env.fog_params2.x;
         let base = exp(clamp(-falloff * start_height, -30.0, 30.0));
         let spread = falloff * offset.y;
         var average = base;
@@ -747,10 +758,10 @@ fn sky_haze_boundary(boundary: f32, uv: vec2<f32>) -> vec4<f32> {
 /// The planet's own air between the camera and `world_pos`: the blue that far
 /// hills fade into. `env.sky_model.z` metres is as far as it was worked out.
 fn sky_haze_at(world_pos: vec3<f32>) -> AirAt {
-    let offset = world_pos - scene.camera_pos;
-    let distance = length(offset);
-    let strength = env.sky_model.w;
     if (sky_from_space()) {
+        let offset = world_pos - scene.camera_pos;
+        let distance = length(offset);
+        let strength = env.sky_model.w;
         let direction = offset / max(distance, 1e-4);
         let top = sky_crossings(env.atmosphere_camera.xyz, direction, env.atmosphere_shape.x);
         if (top.z < 0.5 || distance <= top.x) {
@@ -763,7 +774,7 @@ fn sky_haze_at(world_pos: vec3<f32>) -> AirAt {
     let clip = scene.view_proj * vec4<f32>(world_pos, 1.0);
     let ndc = clip.xy / max(clip.w, 1e-4);
     let uv = clamp(vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
-    let at = sqrt(saturate(distance / env.sky_model.z)) * SKY_HAZE_SIDE;
+    let at = sqrt(saturate(length(env_from_eye(world_pos)) / env.sky_model.z)) * SKY_HAZE_SIDE;
     let before = min(floor(at), SKY_HAZE_SIDE - 1.0);
     let haze = mix(sky_haze_boundary(before, uv), sky_haze_boundary(before + 1.0, uv), at - before);
     // Under a closed layer of clouds little light is there to be scattered.
