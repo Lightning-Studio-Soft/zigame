@@ -73,6 +73,8 @@ pub const TraceMesh = struct {
     bounds: trace_bvh.Box,
     /// How much of itself it shows.
     faces: glow_share.Faces,
+    /// Its sides look outward and shut something in: no sheet, and no room that is seen from within.
+    closed: bool,
     /// Room its walk needs (`trace_bvh.stack_size`).
     stack: u32,
 
@@ -253,6 +255,9 @@ fn unorm(share: f32) u16 {
     return @intFromFloat(@round(std.math.clamp(share, 0, 1) * 65535));
 }
 
+/// What a closed mesh holds is more than this share of the box around it. A wall that stands askew in there holds little of it.
+const least_held = 1.0e-3;
+
 fn position(vertex: Vertex) [3]f32 {
     return .{ vertex.px, vertex.py, vertex.pz };
 }
@@ -306,12 +311,21 @@ pub fn build(allocator: Allocator, input: Input) Allocator.Error!TraceMesh {
     const nodes: u32 = @intCast(tree.nodes.len);
     const words = try allocator.alloc(Word, @as(usize, nodes) * node_words + @as(usize, triangles) * (shape_words + look_words));
     errdefer allocator.free(words);
-    var mesh: TraceMesh = .{ .words = words, .nodes = nodes, .triangles = triangles, .uv_box = uv_box, .bounds = tree.bounds, .faces = .{}, .stack = tree.stack };
+    var mesh: TraceMesh = .{ .words = words, .nodes = nodes, .triangles = triangles, .uv_box = uv_box, .bounds = tree.bounds, .faces = .{}, .closed = false, .stack = tree.stack };
     @memcpy(@constCast(mesh.nodeSlice()), tree.nodes);
+    var middle: [3]f32 = undefined;
+    var room: f32 = 1;
+    for (&middle, tree.bounds.min, tree.bounds.max) |*lane, low, high| {
+        lane.* = low + (high - low) * 0.5;
+        room *= high - low;
+    }
+    var holds: f32 = 0;
     for (tree.order, @constCast(mesh.shapes()), @constCast(mesh.looks())) |triangle, *shape, *look| {
         const corners = cornersOf(input, triangle).?;
         shape.* = shapeOf(corners).?;
         mesh.faces.add(shape.edge_ab, shape.edge_ac);
+        const from_middle = [3]f32{ shape.corner[0] - middle[0], shape.corner[1] - middle[1], shape.corner[2] - middle[2] };
+        holds += dot(from_middle, cross(shape.edge_ab, shape.edge_ac)) / 6;
         look.* = .{ .uv = undefined, .paint = paintOf(input, triangle) };
         for (&look.uv, corners) |*share, corner| {
             const across = (corner.u - uv_box.lo[0]) / uv_box.size[0];
@@ -319,6 +333,14 @@ pub fn build(allocator: Allocator, input: Input) Allocator.Error!TraceMesh {
             share.* = @as(u32, unorm(if (std.math.isFinite(across)) across else 0)) | @as(u32, unorm(if (std.math.isFinite(down)) down else 0)) << 16;
         }
     }
+    // What looks one way and what looks the other are as much around a closed thing. One without a bottom, as many in a kit, still counts.
+    var uneven: f32 = 0;
+    var both: f32 = 0;
+    for (mesh.faces.along, mesh.faces.against) |along, against| {
+        uneven += @abs(along - against);
+        both += along + against;
+    }
+    mesh.closed = holds > room * least_held and uneven < both * 0.5;
     return mesh;
 }
 

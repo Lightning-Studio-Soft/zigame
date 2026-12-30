@@ -4893,6 +4893,11 @@ bounced_light.learn, once a picture, before anything is drawn
   Exactly on a face, as in a thin wall right at the height of the ceiling, rounding says which side of it a probe is
   on: such a face counts as a little way off (`PROBE_TOUCHED`), and one that came out of the wall along the ceiling
   goes off that into the room, not on up through the roof (`probe_off_face`).
+  Where two things touch, as a crate and the floor under it, a side of each lies in the same plane. A probe's ray meets the one
+  first that lies around it (`trace_closest_within`, `trace_waits`): the back of the closed thing it is in, and before that the front
+  of its own room's plane, not the back of the plane next door or of the house around it. When rounding said which came first, a narrow slot beside such a crate was
+  light or dark by where one had come from, and by the card. A mesh is closed when its sides look outward and shut something in
+  (`TraceMesh.closed`); a plane is not, nor a room modelled from within.
   Halfway through a wall both sides are as near, and all of a row leave by the same one
   (`PROBE_EITHER`). One close to a surface moves off it, to
   the middle of a narrow place at most, after its first five rounds only when it is half as close
@@ -5781,7 +5786,8 @@ wood of 2,000 crowns with 40,000 leaves each needs, and it stops where more node
 round in it for ever is taken from the program: so what was met until then is what there is.
 
 **A pass that traces** gives its bind group 1 to the scene (`TraceScene.layout`, `bindGroup`),
-includes `shaders/trace_scene.wgsl` and calls `trace_closest`, `trace_seen` (what a camera sees),
+includes `shaders/trace_scene.wgsl` and calls `trace_closest`, `trace_closest_within` (from a place that may lie
+inside of a thing), `trace_seen` (what a camera sees),
 `trace_blocked` (what a shadow asks) and `trace_surface`: position, normal, colour, metal, roughness
 and glow, vertex colours and pictures included. Rays in hardware would replace `trace_walk` in that
 file and the trees behind `trace_scene.zig`, and nothing that uses them.

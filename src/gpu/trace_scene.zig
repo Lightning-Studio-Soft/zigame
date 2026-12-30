@@ -231,6 +231,7 @@ const flag_moves: u32 = 32;
 const flag_small_glow: u32 = 64;
 const flag_goes: u32 = 128;
 const flag_ball: u32 = 256;
+const flag_closed: u32 = 512;
 
 /// The longest side of what is taken for the glass of a lamp in it, in metres.
 const most_glass = 0.5;
@@ -1763,6 +1764,7 @@ fn recordOf(instance: *const Instance) [instance_words]Word {
     if (surface.painted) flags |= flag_painted;
     if (surface.unlit) flags |= flag_unlit;
     if (surface.ball) flags |= flag_ball;
+    if (mesh.closed) flags |= flag_closed;
     if (instance.moves) flags |= flag_moves;
     // What is no body is no wall either until it stands: a door that swings around its hinge.
     if (instance.moves and (instance.goes or !instance.isBody())) flags |= flag_goes;

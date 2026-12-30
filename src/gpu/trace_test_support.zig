@@ -26,6 +26,7 @@ pub const Wanted = struct {
     pub const casters: u32 = 2;
     pub const fronts: u32 = 4;
     pub const out: u32 = 8;
+    pub const within: u32 = 16;
 };
 
 pub const Ray = struct {
@@ -66,7 +67,12 @@ const source = @embedFile("../shaders/trace_scene.wgsl") ++
     \\fn cs_ask(@builtin(global_invocation_id) id: vec3<u32>) {
     \\    if (id.x >= arrayLength(&asked)) { return; }
     \\    let ray = asked[id.x];
-    \\    let hit = trace_walk(ray.origin, ray.along, ray.limit, ray.wanted);
+    \\    var hit: TraceHit;
+    \\    if (ray.wanted == TRACE_WITHIN) {
+    \\        hit = trace_closest_within(ray.origin, ray.along, ray.limit);
+    \\    } else {
+    \\        hit = trace_walk(ray.origin, ray.along, ray.limit, ray.wanted);
+    \\    }
     \\    var answer: Told;
     \\    answer.found = vec4<u32>(bitcast<u32>(hit.at), hit.instance, hit.triangle, select(0u, 1u, hit.behind));
     \\    if (hit.instance != TRACE_NOTHING) {

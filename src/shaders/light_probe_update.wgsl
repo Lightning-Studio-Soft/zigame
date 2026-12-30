@@ -307,7 +307,8 @@ const PROBE_STUCK: f32 = 0.5;
 const PROBE_OUT: f32 = 0.8;
 const PROBE_SQUEEZE: f32 = 0.06;
 // How much farther a way out counts that leads down, for what stands on a floor has
-// only the probes in the floor under it, and one that leads back to where it came from.
+// only the probes in the floor under it, and one that leads back to where it came from. That one counts as no shorter than PROBE_CLEAR: with a
+// face of a narrow gap just before it, back was the shortest way however often that was counted, and it never got out into the gap.
 const PROBE_SINK: f32 = 0.6;
 const PROBE_BACK: f32 = 3.0;
 // How straight a ray has to go at what it met to say how far off the plane of that is (`probe_off`): the place before the probe lies
@@ -961,7 +962,7 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     }
     let way = probe_way(probe, shares, ray, rays, chances);
 
-    let hit = trace_closest(from_here, way.along, TRACE_SUN_FAR);
+    let hit = trace_closest_within(from_here, way.along, TRACE_SUN_FAR);
     // Now and not at the end: it is one number instead of three from here on.
     let along = probe_ray_along(way.along);
     var light = vec3<f32>(0.0);
@@ -1321,7 +1322,7 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
             backs += told.weight;
             away_from_backs -= told.along * told.weight;
             let goes_back = dot(off_it.xyz, stood) < -1.0e-3;
-            var counts = off_it.w * (1.0 - dot(off_it.xyz, PROBE_EITHER) + select(0.0, PROBE_SINK, off_it.y < -0.5) + select(0.0, PROBE_BACK, goes_back));
+            var counts = off_it.w * (1.0 - dot(off_it.xyz, PROBE_EITHER) + select(0.0, PROBE_SINK, off_it.y < -0.5)) + select(0.0, PROBE_BACK * max(off_it.w, PROBE_CLEAR * spacing), goes_back);
             if (off_it.w < PROBE_TOUCHES) {
                 counts = PROBE_TOUCHED * spacing * (1.0 + 0.1 * off_it.y);
             }
@@ -1330,7 +1331,7 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
                 near_back = off_it.w;
                 back_way = off_it.xyz;
             }
-            let by_ray = -told.away * (1.0 + select(0.0, PROBE_SINK, told.along.y < -0.5) + select(0.0, PROBE_BACK, dot(told.along, stood) < 0.0));
+            let by_ray = -told.away * (1.0 + select(0.0, PROBE_SINK, told.along.y < -0.5)) + select(0.0, PROBE_BACK * max(-told.away, PROBE_CLEAR * spacing), dot(told.along, stood) < 0.0);
             if (by_ray < ray_counts) {
                 ray_counts = by_ray;
                 ray_near = -told.away;
