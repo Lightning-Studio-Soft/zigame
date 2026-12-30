@@ -29,15 +29,20 @@ fn below_dims(takes: vec3<f32>, deep: f32, eye_deep: f32) -> vec3<f32> {
 
 const BELOW_STEPS: u32 = 12u;
 
+/// The mean of `value` over the four pixels that are shaded together, `corner` being
+/// which of them this is: but for one that sees something else, whose `far` is another.
+fn below_shared(value: vec3<f32>, far: f32, corner: vec2<f32>) -> vec3<f32> {
+    let row = value + dpdxFine(value) * select(0.0, 0.5 - corner.x, abs(dpdxFine(far)) < 0.1 * far);
+    return row + dpdyFine(row) * select(0.0, 0.5 - corner.y, abs(dpdyFine(far)) < 0.1 * far);
+}
+
 fn below_color(position: vec4<f32>) -> vec4<f32> {
     let uv = position.xy * water_data.size.zw;
     let path = water_path(uv);
     let under = water_deep(path.from_world);
     // The line across the lens: thinner than a hair, and drawn a few pixels wide.
     let pixel = max(length(water_data.near_y.xyz) * water_data.size.w, 1e-6);
-    if (under < -2.5 * pixel) {
-        return vec4<f32>(0.0);
-    }
+    let dry = under < -2.5 * pixel;
     let picture = textureSampleLevel(water_behind, water_sampler, uv, 0.0).rgb;
     let there = water_floor(uv);
     let eye = scene.camera_pos;
@@ -66,7 +71,7 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
     // What stands in the water has the pattern of the small waves on it.
     let down = max(water_deep(there.xyz), 0.0);
     // The surface itself has a depth in the picture, and is no floor.
-    if (!out_of_it && there.w < 1.0 && down > 0.01) {
+    if (!dry && !out_of_it && there.w < 1.0 && down > 0.01) {
         var light = below_dims(takes, down, deep);
         if (shines && water_data.look.w > 0.0) {
             let lit = water_sun_at(there.xyz);
@@ -88,16 +93,18 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
     // little of the shafts left. One looks along a single one there: straight down, all of
     // the picture would be as bright or as dark as that.
     let clear = mix(0.3, 1.0, smoothstep(-0.95, -0.3, sunwards));
-    // Where a step asks for the shadows: between the steps of the pixel beside it, so that a
-    // shadow's edge is not seen once for each. All else changes gently, and is asked for
-    // in the middle: a calm blue has no dots in it.
-    let start = fract(52.9829189 * fract(dot(floor(position.xy), vec2<f32>(0.06711056, 0.00583715))));
+    // Where a step asks for the shadows: each of four pixels elsewhere in it, the same four
+    // places everywhere, and all four have the mean. So a shadow's edge is not seen once for
+    // each step, and there are no dots in it. All else changes gently, and is asked for in
+    // the middle.
+    let corner = vec2<f32>(vec2<u32>(position.xy) & vec2<u32>(1u));
+    let start = (corner.x + 2.0 * corner.y + 0.5) / 4.0;
     // How far a metre of the way goes across the shafts.
     let across = length((way + into * (climbs / max(-into.y, 0.2))).xz);
     var own = vec3<f32>(0.0);
     var left = vec3<f32>(1.0);
     var before = 0.0;
-    for (var i: u32 = 0u; i < BELOW_STEPS; i = i + 1u) {
+    for (var i: u32 = select(0u, BELOW_STEPS, dry); i < BELOW_STEPS; i = i + 1u) {
         // As much comes from each of them: they are short near the eye.
         let end = -log(1.0 - all * (f32(i) + 1.0) / f32(BELOW_STEPS)) / least;
         let at = eye + way * (-log(1.0 - all * (f32(i) + 0.5) / f32(BELOW_STEPS)) / least);
@@ -112,6 +119,10 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
         own = own + light * below_dims(takes, down, deep) * (left - after);
         left = after;
         before = end;
+    }
+    own = below_shared(own, select(reach, -1.0, dry), corner);
+    if (dry) {
+        return vec4<f32>(0.0);
     }
     var color = seen * exp(-takes * far) + own * water_data.color.rgb;
     // The water stands up a little where it meets the glass.

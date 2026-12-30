@@ -135,7 +135,7 @@ pub fn note(self: *WorldRenderer, surface: *?*Surface, world: *const World, enti
         .surface = surface.*.?,
         .water = water,
         .color = .{ albedo[0], albedo[1], albedo[2], std.math.clamp(water.clarity, 0.01, 1000) },
-        .look = .{ share(water.foam, 0.6), std.math.clamp(finite(water.foam_width, 0.35), 0.01, 100), share(water.chop, 0.35), share(water.caustics, 0.6) },
+        .look = .{ share(water.foam, 0.6) * breaks(water), std.math.clamp(finite(water.foam_width, 0.35), 0.01, 100), share(water.chop, 0.35), share(water.caustics, 0.6) },
         .wind = .{ @cos(angle), @sin(angle), 0, 0 },
         .plane = plane,
         .waded = if (world.getComponent(entity, wading.Handle)) |handle| handle.instance else null,
@@ -156,6 +156,14 @@ pub fn note(self: *WorldRenderer, surface: *?*Surface, world: *const World, enti
     queued.draw.water = surface.*;
     queued.draw.layers = .empty;
     queued.draw.surface = .empty;
+}
+
+/// How much of its foam a water has by its waves, 0 to 1: none where it is still, for
+/// foam is what waves leave that break.
+fn breaks(water: *const components.Water) f32 {
+    const reach = reachOf(water);
+    const part = std.math.clamp((reach[0] + reach[1] - 0.045) / 0.025, 0, 1);
+    return part * part * (3 - 2 * part);
 }
 
 /// Metres of water under its surface.

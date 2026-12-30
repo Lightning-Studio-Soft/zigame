@@ -1411,7 +1411,7 @@ pipeline and the same bytes, and the fields below are not read.
 | Field | Default | What |
 | --- | --- | --- |
 | `clarity` | 0 (off) | metres down one sees; `color` is what the water becomes where one sees no floor (its opacity is not read) |
-| `foam` | 0.6 | foam along a shore and round what stands in the water |
+| `foam` | 0.6 | foam along a shore and round what stands in the water; still water has none, and it is all there from a `wave_height` of 5 cm on |
 | `foam_width` | 0.35 | metres of depth the foam at a shore goes out to |
 | `chop` | 0.35 | the small waves the wind draws, along `direction`: 0 glassy, 1 a fresh wind |
 | `caustics` | 0.6 | the sun's light on the floor, gathered by those small waves; needs `chop` and a sun |
@@ -1458,7 +1458,7 @@ Before it, one pass darkens what the water wets (`shaders/water_wet.wgsl`), by t
 what is in it and the strip over its edge, rocks and legs too, and nothing under its floor.
 
 Waves too fine for a pixel make the surface rougher instead of flickering. Rain and snow end at it, and the
-rain's rings are on it while it rains: its grid is in the map from above ("Rain, snow and sand"), which a tide
+rain's rings are on it while it rains, but under a roof or a pier: its grid is in the map from above ("Rain, snow and sand"), which a tide
 has drawn again every 12 cm. From below, the world above is seen in a round window and the water mirrors itself past its edge.
 
 Everything comes from the place and the scene clock, so at a given time it is always the same. A

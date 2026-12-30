@@ -18,6 +18,12 @@ const height = fixture.height;
 /// Glassy and at rest: what is seen is the depth's doing.
 const still = components.Water{ .size = .{ 60, 60, 0, 0 }, .resolution = 8, .wave_height = 0, .clarity = 3, .foam = 0, .chop = 0, .caustics = 0 };
 
+/// A floor with a pool in it, 6 by 4 metres and 1.6 deep.
+fn basin(stage: *fixture.Stage) !void {
+    for ([_][4]f32{ .{ -8, 0, 10, 24 }, .{ 8, 0, 10, 24 }, .{ 0, -7, 6, 10 }, .{ 0, 7, 6, 10 } }) |rim| try stage.thing("cube", .{ rim[0], -0.5, rim[1] }, .{ rim[2], 1, rim[3] }, fixture.chalk);
+    try stage.thing("cube", .{ 0, -2.1, 0 }, .{ 6, 1, 4 }, fixture.chalk);
+}
+
 test "water look: without clarity a Water is the picture it was, whatever its new numbers say, and makes nothing" {
     var stage = try fixture.day();
     defer stage.deinit();
@@ -71,6 +77,7 @@ test "water look: foam lies along the shore and round what stands in the water, 
     try fixture.slope(&stage, 0.2, fixture.rock);
     try stage.thing("cylinder", .{ 4, 0, 0 }, .{ 0.6, 4, 0.6 }, fixture.rock);
     var foaming = still;
+    foaming.wave_height = 0.06;
     foaming.foam = 1;
     foaming.foam_width = 0.3;
     const lake = try fixture.water(&stage, 0, foaming);
@@ -95,6 +102,83 @@ test "water look: foam lies along the shore and round what stands in the water, 
     errdefer std.debug.print("\n[water] foam: shore {d:.1}, open water {d:.1}\n", .{ shore, open });
     try std.testing.expect(shore > 25);
     try std.testing.expect(open < 1);
+}
+
+test "water look: still water has no foam, along a wall or anywhere, and has it with the waves" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try basin(&stage);
+    stage.view = fixture.lookingFrom(.{ 2.2, 1.3, 1.8 }, .{ -1.5, -0.12, -1.4 });
+    for ([_]struct { waves: f32, foams: bool }{ .{ .waves = 0, .foams = false }, .{ .waves = 0.02, .foams = false }, .{ .waves = 0.06, .foams = true } }) |case| {
+        var calm = still;
+        calm.size = .{ 6, 4, 0, 0 };
+        calm.wave_height = case.waves;
+        const pool = try fixture.water(&stage, -0.12, calm);
+        const without = try stage.picture();
+        defer allocator.free(without);
+        stage.world.getComponentMut(pool, components.Water).?.foam = 0.6;
+        const with = try stage.picture();
+        defer allocator.free(with);
+        const more = stage_fixture.apart(with, without);
+        errdefer std.debug.print("\n[water] waves of {d} m: {d:.3} of 255 more with foam\n", .{ case.waves, more });
+        try std.testing.expect(if (case.foams) more > 0.05 else more == 0);
+        stage.world.destroyEntity(pool);
+    }
+}
+
+test "water look: a box behind the rim of a pool is in one piece" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try basin(&stage);
+    try stage.thing("cube", .{ 0, -1.2, 1.3 }, .{ 0.6, 0.8, 0.6 }, .{ .base_color = .{ 0.05, 0.05, 0.05, 1 }, .roughness = 0.9 });
+    var clear = still;
+    clear.size = .{ 6, 4, 0, 0 };
+    clear.color = .{ 0.02, 0.2, 0.28, 1 };
+    clear.clarity = 6;
+    _ = try fixture.water(&stage, -0.12, clear);
+    stage.view = fixture.lookingFrom(.{ 0.5, 1.2, 2.9 }, .{ 0, -0.9, 1.1 });
+    const pixels = try stage.picture();
+    defer allocator.free(pixels);
+    // Where the box begins in each row, as far down as there is water beside it.
+    var last: ?u32 = null;
+    var rows: u32 = 0;
+    var furthest: u32 = 0;
+    for (0..height) |row| {
+        const y: u32 = @intCast(row);
+        const begins = for (width / 4..width * 3 / 4) |x| {
+            if (stage_fixture.brightness(pixels, @intCast(x), y, 2, 1) < 120) break @as(u32, @intCast(x));
+        } else continue;
+        if (stage_fixture.brightness(pixels, begins - 4, y, 1, 1) > 195) break;
+        if (last) |before| furthest = @max(furthest, @max(before, begins) - @min(before, begins));
+        last = begins;
+        rows += 1;
+    }
+    errdefer std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
+    if (support.printMode()) std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
+    try std.testing.expect(rows > 10 and furthest <= 2);
+}
+
+test "water look: under a roof the rain draws no rings on it" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try stage.thing("cube", .{ 0, -2.5, 0 }, .{ 60, 1, 60 }, fixture.chalk);
+    try stage.world.setComponent(stage.sky, components.Weather, .{ .kind = .rain, .begun = true, .heading = .rain, .change = 1, .now_sky = .{ 1, 0.3, 0.6, 0 }, .now_fall = .{ 1, 0, 0, 0 } });
+    _ = try fixture.water(&stage, 0, still);
+    stage.view = fixture.lookingFrom(.{ 0, 1.2, 0 }, .{ 0, 0, -1 });
+    for ([_]bool{ false, true }) |roofed| {
+        if (roofed) try stage.thing("cube", .{ 0, 3, 0 }, .{ 14, 0.2, 14 }, fixture.wood);
+        for (0..4) |_| try stage.frame();
+        const one = try stage.picture();
+        defer allocator.free(one);
+        stage.time += 0.35;
+        const later = try stage.picture();
+        defer allocator.free(later);
+        const moved = stage_fixture.apart(one, later);
+        errdefer std.debug.print("\n[water] roofed {}: {d:.3} of 255 from one moment to another\n", .{ roofed, moved });
+        if (support.printMode()) std.debug.print("\n[water] roofed {}: {d:.3} of 255 from one moment to another\n", .{ roofed, moved });
+        // In the open the drops themselves move too.
+        try std.testing.expect(if (roofed) moved < 0.001 else moved > 0.01);
+    }
 }
 
 test "water look: the sun's light gathers on the floor, and not in a shadow or without the small waves" {

@@ -20,6 +20,11 @@ fn water_lit(in: Water, color: vec3<f32>, normal: vec3<f32>, roughness: f32) -> 
     return shade_maps(pixel, maps);
 }
 
+/// Whether `place` of the picture stands before the surface at `at`, or out of the water.
+fn water_hides(place: vec3<f32>, at: vec3<f32>, view_dir: vec3<f32>) -> bool {
+    return place.y >= at.y + 0.01 || dot(place - at, view_dir) >= 0.02;
+}
+
 /// From over it.
 fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
     let at = in.world_position;
@@ -27,8 +32,12 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
     let view_dir = -in.ray;
 
     // The small waves, and the rings of the rain, over the large ones.
-    let rings = env_rings(at.xz * 2.5) * (0.35 * (1.0 - smoothstep(0.02, 0.08, footprint)));
-    let slope = chop.xy + rings;
+    var slope = chop.xy;
+    if (env.wet_state.z > 0.0 && footprint < 0.08) {
+        // Where it rains: as high as the waves come here, or a trough lay under a roof.
+        let crest = at + water_data.over.xyz * (water_data.reach.w - dot(water_data.over, vec4<f32>(at, 1.0)));
+        slope = slope + env_rings(at.xz * 2.5) * (0.35 * (1.0 - smoothstep(0.02, 0.08, footprint)) * env_open_sky(crest).x);
+    }
     var normal = normalize(in.normal - vec3<f32>(slope.x, 0.0, slope.y) - waded.xyz);
     // No wave shows its back.
     normal = normalize(normal + view_dir * max(0.03 - dot(normal, view_dir), 0.0));
@@ -50,19 +59,41 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
         // The picture shows what is before a rock there, where the bent ray goes
         // behind it: the farther off the ray, the less the picture is bent, or the
         // rock has a second outline round it.
-        let met = water_floor(place.xy).xyz - at;
+        let found = water_floor(place.xy).xyz;
+        let met = found - at;
         let off = length(met - bent * max(dot(met, bent), 0.0));
-        let fits = 1.0 - smoothstep(0.15, 0.5, off / (length(met) + 0.05));
+        let fits = select(1.0 - smoothstep(0.15, 0.5, off / (length(met) + 0.05)), 1.0, water_hides(found, at, view_dir));
         // And there is no picture past its edge: the nearer to that, the shorter the
         // way there, so it is never reached and nothing is seen twice.
         let shift = (place.xy - screen) * fits;
         let room = select(screen, 1.0 - screen, shift > vec2<f32>(0.0));
-        let bent_uv = screen + shift * (1.0 - exp(-room / max(abs(shift), vec2<f32>(1e-5))));
-        let moved = water_floor(bent_uv);
-        // Not what stands before the water, or out of it.
-        if (moved.y < at.y + 0.01 && dot(moved.xyz - at, view_dir) < 0.02) {
-            uv = bent_uv;
-            under = moved;
+        let way = shift * (1.0 - exp(-room / max(abs(shift), vec2<f32>(1e-5))));
+        // What stands before the water, or out of it, may be in the picture there, or so
+        // near that its light runs in: then it is the last place on the way that is free
+        // of it. With the straight one instead, a box behind the rim of a pool is seen twice.
+        let pixels = max(length(way / in.pixel_size), 1.0);
+        let further = way * (1.0 + 1.5 / pixels);
+        uv = screen + way;
+        under = water_floor(uv);
+        let behind = water_hides(under.xyz, at, view_dir);
+        if (behind || water_hides(water_floor(screen + further).xyz, at, view_dir)) {
+            var free = 0.0;
+            var hidden = select(1.0, pixels / (pixels + 1.5), behind);
+            for (var i: u32 = 0u; i < 6u; i = i + 1u) {
+                let middle = 0.5 * (free + hidden);
+                if (water_hides(water_floor(screen + further * middle).xyz, at, view_dir)) {
+                    hidden = middle;
+                } else {
+                    free = middle;
+                }
+            }
+            uv = screen + further * max(free - 1.5 / pixels, 0.0);
+            under = water_floor(uv);
+            // A corner that the way only touches.
+            if (water_hides(under.xyz, at, view_dir)) {
+                uv = screen;
+                under = straight;
+            }
         }
     }
     let depth = clamp(at.y - under.y, 0.0, deepest);

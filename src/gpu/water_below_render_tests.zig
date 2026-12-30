@@ -27,6 +27,18 @@ fn luma(pixels: []const u8, x: usize, y: usize) f64 {
     return 0.299 * @as(f64, @floatFromInt(pixel[0])) + 0.587 * @as(f64, @floatFromInt(pixel[1])) + 0.114 * @as(f64, @floatFromInt(pixel[2]));
 }
 
+/// What a pixel has that the mean of the four around it has not: .{ on the whole, at most }.
+fn dots(pixels: []const u8) [2]f64 {
+    var sum: f64 = 0;
+    var most: f64 = 0;
+    for (20..height - 20) |y| for (20..width - 20) |x| {
+        const off = @abs(luma(pixels, x, y) - 0.25 * (luma(pixels, x - 1, y) + luma(pixels, x + 1, y) + luma(pixels, x, y - 1) + luma(pixels, x, y + 1)));
+        sum += off;
+        most = @max(most, off);
+    };
+    return .{ sum / @as(f64, @floatFromInt((width - 40) * (height - 40))), most };
+}
+
 fn bluer(color: [3]f64) f64 {
     return color[2] - color[0];
 }
@@ -92,19 +104,30 @@ test "water, below: a calm blue has no pattern of dots in it" {
         stage.view = fixture.lookingFrom(.{ 0, -1.5, 0 }, at);
         const pixels = try stage.picture();
         defer allocator.free(pixels);
-        // What a pixel has that the mean of the four around it has not.
-        var sum: f64 = 0;
-        var most: f64 = 0;
-        for (20..height - 20) |y| for (20..width - 20) |x| {
-            const off = @abs(luma(pixels, x, y) - 0.25 * (luma(pixels, x - 1, y) + luma(pixels, x + 1, y) + luma(pixels, x, y - 1) + luma(pixels, x, y + 1)));
-            sum += off;
-            most = @max(most, off);
-        };
-        const mean = sum / @as(f64, @floatFromInt((width - 40) * (height - 40)));
+        const mean, const most = dots(pixels);
         errdefer std.debug.print("\n[below] view {d}: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ index, mean, most });
         if (support.printMode()) std.debug.print("\n[below] view {d}: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ index, mean, most });
         try std.testing.expect(mean < 0.8 and most < 5);
     }
+}
+
+test "water, below: what stands over it throws a shadow through it without a pattern of dots" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try stage.thing("cube", .{ 0, -8.5, 0 }, .{ 120, 1, 120 }, fixture.rock);
+    var x: f32 = -6;
+    while (x < 7) : (x += 3) try stage.thing("cube", .{ x, 1, -6 }, .{ 1.2, 0.12, 24 }, fixture.wood);
+    var sea = still;
+    sea.color = .{ 0.02, 0.2, 0.28, 1 };
+    sea.chop = 0.35;
+    _ = try fixture.water(&stage, 0, sea);
+    stage.view = fixture.lookingFrom(.{ 0, -1.5, 3 }, .{ 1, -2, -6 });
+    const pixels = try stage.picture();
+    defer allocator.free(pixels);
+    const found = dots(pixels);
+    errdefer std.debug.print("\n[below] in the shade: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ found[0], found[1] });
+    if (support.printMode()) std.debug.print("\n[below] in the shade: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ found[0], found[1] });
+    try std.testing.expect(found[0] < 0.6 and found[1] < 6);
 }
 
 test "water, below: a camera that looks straight down is under water too, and one under its floor is not" {
