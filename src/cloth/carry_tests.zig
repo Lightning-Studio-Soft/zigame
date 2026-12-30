@@ -132,3 +132,31 @@ test "cloth carry: a skirt goes on the way the figure runs while that turns, and
         try std.testing.expect(math3.dist(velocities[around], case.then) < 0.2 * math3.len(case.goes));
     }
 }
+
+test "cloth carry: a cape comes along with a figure that turns on its heel and runs back" {
+    const upright = math.vec3(0, 1, 0);
+    const inv_masses = [_]f32{ 0, 0, 0, 1 };
+    const cape = [_]Vec3{ .{ -0.2, 1, -0.2 }, .{ 0, 1, -0.2 }, .{ 0.2, 1, -0.2 }, .{ 0, 0.5, -0.2 } };
+    for ([_]usize{ 2, 3, 4 }) |ticks| {
+        var velocities: [4]Vec3 = @splat(.{ 0, 0, 4 });
+        var positions = cape;
+        var before = cape;
+        var way = math3.zero;
+        for (1..ticks + 1) |now| {
+            const turned = math.quatFromAxisAngle(upright, std.math.pi * @as(f32, @floatFromInt(now)) / @as(f32, @floatFromInt(ticks)));
+            const ahead = math.rotate(turned, math.vec3(0, 0, 4 * tick));
+            way = math3.add(way, .{ ahead[0], ahead[1], ahead[2] });
+            var after: [4]Vec3 = undefined;
+            for (&after, cape) |*to, from| {
+                const spot = math.rotate(turned, math.vec3(from[0], from[1], from[2]));
+                to.* = math3.add(way, .{ spot[0], spot[1], spot[2] });
+            }
+            const turn = carry.Carry.of(&inv_masses, &before, &after, &velocities, tick);
+            for (1..9) |step| turn.move(&inv_masses, &positions, &velocities, tick / 8, @as(f32, @floatFromInt(step)) / 8);
+            before = after;
+        }
+        errdefer std.debug.print("after a turn in {d} ticks it goes {any}\n", .{ ticks, velocities[3] });
+        // All but the nine degrees a tick that it feels, 36 of the 180 in four.
+        try std.testing.expect(velocities[3][2] < 4 * @cos(std.math.pi * 0.78));
+    }
+}

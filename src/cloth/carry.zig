@@ -63,8 +63,7 @@ pub const Carry = struct {
             .whole = whole,
             .carried = carried,
             .going = going,
-            // On a circle the straight way from its beginning to its end lies halfway between the two.
-            .bent = std.math.clamp(2 * angleAbout(axis, going, math3.sub(to, from)), 0, carried),
+            .bent = bentOf(axis, carried, math3.scale(going, frame_dt), math3.sub(to, from)),
             .from = from,
             .to = to,
             .frame_dt = frame_dt,
@@ -72,8 +71,8 @@ pub const Carry = struct {
     }
 
     /// Carry the free points through the small step that ends at `alpha` of the frame. The way they go turns
-    /// with them, but the way of the whole cloth only as far as the pins go round too: a cape behind a figure
-    /// that spins goes in a circle, and a skirt on one that turns while it runs goes straight on.
+    /// with them, but the way of the whole cloth only as far as the pins go round too (`bentOf`): a cape behind a
+    /// figure that spins goes in a circle, and a skirt on one that turns while it runs goes straight on.
     pub fn move(self: Carry, inv_masses: []const f32, positions: []Vec3, velocities: []Vec3, substep_dt: f32, alpha: f32) void {
         if (self.carried == 0) return;
         const turn = self.by(self.carried * substep_dt / self.frame_dt);
@@ -120,10 +119,27 @@ fn goingOf(inv_masses: []const f32, velocities: []const Vec3) Vec3 {
     return math3.scale(sum, 1 / @max(free, 1));
 }
 
+/// How far the way of a whole cloth turns in a frame in which it is `carried` about `axis`, would go `cloth_way`
+/// and the middle of its pins goes `pins_way`. A skirt's pins stand around the axis, so their middle goes where the
+/// figure does: round with it, or straight on under it. A cape's are behind it and swing round it, faster in a turn
+/// on the heel than the figure runs, and which way that is says nothing: from twice as fast as the cloth goes, the
+/// figure counts as one that runs where it faces, and its cape as one that comes along.
+fn bentOf(axis: Vec3, carried: f32, cloth_way: Vec3, pins_way: Vec3) f32 {
+    // On a circle the straight way from its beginning to its end lies halfway between the two.
+    const seen = std.math.clamp(2 * angleAbout(axis, cloth_way, pins_way), 0, carried);
+    const faster = math3.len(across(axis, pins_way)) / @max(math3.len(across(axis, cloth_way)), 1e-6);
+    return seen + (carried - seen) * std.math.clamp(faster - 1, 0, 1);
+}
+
+/// What of `vec` goes across `axis`.
+fn across(axis: Vec3, vec: Vec3) Vec3 {
+    return math3.addScaled(vec, axis, -math3.dot(vec, axis));
+}
+
 /// How far `first` has to turn about `axis` to go the way of `last`, seen along it, in radians.
 fn angleAbout(axis: Vec3, first: Vec3, last: Vec3) f32 {
-    const from = math3.addScaled(first, axis, -math3.dot(first, axis));
-    const to = math3.addScaled(last, axis, -math3.dot(last, axis));
+    const from = across(axis, first);
+    const to = across(axis, last);
     return std.math.atan2(math3.dot(axis, math3.cross(from, to)), math3.dot(from, to));
 }
 

@@ -86,3 +86,23 @@ test "cloth settles: a skirt stays on a figure that turns half around while it r
         try std.testing.expect(dressed.longestEdge() < 1.6);
     }
 }
+
+test "cloth settles: a cape hangs behind a figure that turned on its heel and runs back" {
+    const cape: components.Cloth = .{ .preset = .sheet, .width = 0.4, .height = 0.9 };
+    for ([_]f32{ 3, 4 }) |ticks| for ([_]f32{ 68, 72 }) |start| {
+        var dressed: Dressed = undefined;
+        try dressed.init(.{ .skirts = &.{cape} });
+        defer dressed.deinit();
+        dressed.hang = .{ 0, 0.36, -0.2 };
+        dressed.running = 4;
+        dressed.runs_where_it_faces = true;
+        _ = try dressed.stand(start / 60, 0);
+        _ = try dressed.turn(0.5, ticks / 60);
+        _ = try dressed.stand(3, std.math.pi);
+        const low = dressed.lowest(dressed.garments()[0]);
+        errdefer std.debug.print("in {d} ticks after {d}: down to {d} m, an edge {d} times its length\n", .{ ticks, start, low, dressed.longestEdge() });
+        // Over the shoulder it ends at 0.1 m.
+        try std.testing.expect(low < -0.3);
+        try std.testing.expect(dressed.longestEdge() < 1.6);
+    };
+}

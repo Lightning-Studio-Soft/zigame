@@ -21,8 +21,13 @@ pub const Dressed = struct {
     cloths: cloth.Cloths,
     parts: [6]world_mod.Entity = undefined,
     worn: usize = 0,
-    /// How fast the figure runs, in m/s, swinging its legs; the way it goes does not turn with it.
+    /// Where the garments hang, seen from the middle of the waist.
+    hang: Vec3 = math3.zero,
+    /// How fast the figure runs, in m/s, swinging its legs; whether it runs where it faces, or straight on
+    /// as it turns; and where it has got to.
     running: f32 = 0,
+    runs_where_it_faces: bool = false,
+    way: Vec3 = math3.zero,
     seconds: f32 = 0,
 
     pub const Told = struct {
@@ -73,11 +78,14 @@ pub const Dressed = struct {
     /// One tick, turned by `yaw`.
     fn step(self: *Dressed, yaw: f32) !void {
         const facing = math.quatFromAxisAngle(math.vec3(0, 1, 0), yaw);
-        for (self.parts[0 .. 4 + self.worn]) |part| {
+        for (self.parts[0 .. 4 + self.worn], 0..) |part, index| {
             const place = self.world.getComponentMut(part, components.Transform).?;
             place.rotation = facing;
-            place.position[2] = self.running * self.seconds;
+            place.position = math.vec3(self.way[0], self.way[1], self.way[2]);
+            if (index >= 4) place.position += math.rotate(facing, math.vec3(self.hang[0], self.hang[1], self.hang[2]));
         }
+        const ahead = if (self.runs_where_it_faces) math.rotate(facing, math.vec3(0, 0, 1)) else math.vec3(0, 0, 1);
+        self.way = math3.addScaled(self.way, .{ ahead[0], ahead[1], ahead[2] }, self.running * tick_dt);
         if (self.running > 0) for (self.parts[2..4], [2]f32{ 1, -1 }) |leg, side| {
             const swing = 0.7 * side * @sin(1.5 * std.math.tau * self.seconds);
             self.world.getComponentMut(leg, components.Transform).?.rotation = math.qmul(math.quatFromAxisAngle(math.vec3(1, 0, 0), swing), facing);
@@ -212,13 +220,14 @@ test "cloth layers: in a game of 1.0 such a push stops at the limit" {
     try std.testing.expectApproxEqAbs(most, try movedFreeCorner(0.012, false), 1e-3);
 }
 
-/// How many of a hundred points of `outer` that are within 8 cm of `inner` lie more than a millimetre
-/// on the side that `inner` faces away from, after a second and a half of standing.
-fn pointsInside(dressed: *Dressed, turned_around: bool, at: math.Vec) !f32 {
+/// How many of a hundred points of `outer` that are within 8 cm of `inner` lie more than a millimetre on the
+/// side that `inner` faces away from, or that it faces where it is turned around, after a second and a half of standing.
+fn pointsInside(dressed: *Dressed, turned_around: [2]bool, at: math.Vec) !f32 {
     const inner, const outer = dressed.garments()[0..2].*;
-    const place = dressed.world.getComponentMut(outer, components.Transform).?;
-    place.position = at;
-    if (turned_around) place.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), std.math.pi);
+    dressed.world.getComponentMut(outer, components.Transform).?.position = at;
+    for ([2]world_mod.Entity{ inner, outer }, turned_around) |part, is_turned| {
+        if (is_turned) dressed.world.getComponentMut(part, components.Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), std.math.pi);
+    }
     for (0..90) |_| try dressed.cloths.tick(&dressed.world, null, tick_dt);
     const under = &dressed.cloths.instanceOf(inner).?.sim;
     var near: f32 = 0;
@@ -236,7 +245,7 @@ fn pointsInside(dressed: *Dressed, turned_around: bool, at: math.Vec) !f32 {
         }
         if (nearest == 0.08) continue;
         near += 1;
-        if (side < -0.001) inside += 1;
+        if ((if (turned_around[0]) -side else side) < -0.001) inside += 1;
     }
     try std.testing.expect(near > 20);
     return 100 * inside / near;
@@ -250,16 +259,16 @@ test "cloth layers: a cape stays outside a skirt and a lining behind its curtain
     var lining = curtain;
     lining.layer = 1;
     lining.wind = math.vec3(0, 0, 0);
-    const cases = [_]struct { worn: [2]components.Cloth, at: math.Vec }{
-        .{ .worn = .{ skirt, cape }, .at = math.vec3(0, 0.36, -0.2) },
-        .{ .worn = .{ curtain, lining }, .at = math.vec3(0, 0, 0.03) },
+    const cases = [_]struct { worn: [2]components.Cloth, at: math.Vec, turned: []const [2]bool }{
+        .{ .worn = .{ skirt, cape }, .at = math.vec3(0, 0.36, -0.2), .turned = &.{ .{ false, false }, .{ false, true } } },
+        .{ .worn = .{ curtain, lining }, .at = math.vec3(0, 0, 0.03), .turned = &.{ .{ false, false }, .{ false, true }, .{ true, false }, .{ true, true } } },
     };
-    for (cases, 0..) |case, index| for ([_]bool{ false, true }) |turned_around| {
+    for (cases, 0..) |case, index| for (case.turned) |turned_around| {
         var dressed: Dressed = undefined;
         try dressed.init(.{ .skirts = &case.worn });
         defer dressed.deinit();
         const inside = try pointsInside(&dressed, turned_around, case.at);
-        errdefer std.debug.print("case {d}, turned around {}: {d} of a hundred points inside\n", .{ index, turned_around, inside });
+        errdefer std.debug.print("case {d}, the two turned around {any}: {d} of a hundred points inside\n", .{ index, turned_around, inside });
         // One of a lining's eighty may lie on the very edge.
         try std.testing.expect(inside < 3);
     };
@@ -289,6 +298,38 @@ test "cloth layers: a hem that is rolled over does not say which way a mesh face
         try std.testing.expect(scratch.tri_pairs.items.len > 0);
         try std.testing.expectEqual(facing, scratch.facing);
     }
+}
+
+test "cloth layers: a cloth of no triangles has no side" {
+    var inner = try sheet(0);
+    defer inner.deinit();
+    var outer = try sheet(1);
+    defer outer.deinit();
+    const triangles = inner.topology.sim_triangles;
+    defer inner.topology.sim_triangles = triangles;
+    inner.topology.sim_triangles = triangles[0..0];
+    var scratch: solver.CrossScratch = .{};
+    defer scratch.deinit(allocator);
+    try inner.rebuildSpatialHashes(0.022);
+    try solver.gatherLayerPair(allocator, &outer, &inner, 0.022, &scratch);
+    try std.testing.expectEqual(1, scratch.side);
+}
+
+test "cloth layers: a narrow sheet hangs still under a skirt, whichever way its mesh faces" {
+    const narrow: components.Cloth = .{ .preset = .sheet, .width = 0.14, .height = 0.45 };
+    for ([_]f32{ 0.4, 0.65 }) |hem| for ([_]bool{ false, true }) |turned_around| {
+        const skirt: components.Cloth = .{ .preset = .skirt, .layer = 1, .top_radius = 0.178, .bottom_radius = hem, .height = 0.55 };
+        var dressed: Dressed = undefined;
+        try dressed.init(.{ .skirts = &.{ narrow, skirt } });
+        defer dressed.deinit();
+        const place = dressed.world.getComponentMut(dressed.garments()[0], components.Transform).?;
+        place.position = math.vec3(0, 0, -0.14);
+        if (turned_around) place.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), std.math.pi);
+        for (0..200) |_| try dressed.cloths.tick(&dressed.world, null, tick_dt);
+        errdefer std.debug.print("hem {d}, turned around {}: an edge {d} times its length, {d} m/s\n", .{ hem, turned_around, dressed.longestEdge(), dressed.meanSpeed() });
+        try std.testing.expect(dressed.longestEdge() < 1.3);
+        try std.testing.expect(dressed.meanSpeed() < 0.05);
+    };
 }
 
 test "cloth layers: thick skirts over each other stay on a figure that stands" {
@@ -332,7 +373,7 @@ test "cloth settles: a fast turn has the same bits on every machine" {
     defer dressed.deinit();
     _ = try dressed.stand(0.5, 0);
     for (1..45) |tick| try dressed.step(Dressed.yawAt(tick, 12));
-    try std.testing.expectEqual(@as(u64, 4030478964089811584), dressed.cloths.digest());
+    try std.testing.expectEqual(@as(u64, 661307960667476920), dressed.cloths.digest());
 }
 
 test "cloth settles: skirts on a figure that stands come to rest" {
