@@ -28,6 +28,7 @@ const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const meanwhile = @import("meanwhile.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const whole_file = @import("../util/whole_file.zig");
 const shader_files = @import("shader_files.zig");
 
 /// The kinds of object the share keeps.
@@ -361,7 +362,7 @@ fn writeText(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDe
         if (module != null) wgpu.wgpuShaderModuleRelease(module);
         if (!taken) return;
     }
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
+    try whole_file.replace(io, path, text, .{});
 }
 
 /// `wgpuDeviceCreateShaderModule`, kept per device by its source.

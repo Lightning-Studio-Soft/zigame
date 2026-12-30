@@ -36,14 +36,18 @@ state() {
     while read -r id event status link; do
         [ -n "$id" ] || continue
         jobs="$("$gh" api --paginate "repos/$repo/actions/runs/$id/jobs?per_page=100" -q '.jobs[] | "\(.name)\t\(.conclusion // "going")"')" || return 1
-        said="$(awk -F'\t' '
+        # An ordinary run on main skips the shaders' job by its full name, so that alone says nothing.
+        said="$(awk -F'\t' -v status="$status" '
+            $1 == "gpu ubuntu shaders" { shaders = $2; if ($2 == "skipped") next }
             $1 ~ /^gpu ubuntu [0-9]+\/[0-9]+$/ { split($1, words, " "); split(words[3], part, "/"); of = part[2]; seen[part[1]] = 1 }
-            $1 ~ /^gpu (ubuntu|windows) [a-z0-9\/]+$/ && $2 != "skipped" { jobs++; if ($2 == "going") going = 1; else if ($2 != "success") bad = 1 }
+            $1 ~ /^gpu (ubuntu|windows) [a-z0-9\/]+$/ { jobs++; if ($2 == "going") going = 1; else if ($2 != "success") bad = 1 }
             END {
                 if (jobs == 0) { print "none"; exit }
                 if (bad) { print "failed"; exit }
                 if (going) { print "going"; exit }
                 for (i = 1; i <= of; i++) if (!(i in seen)) { print "failed"; exit }
+                # GitHub lists it only once the parts it waits for are over.
+                if (of > 0 && shaders != "success") { print (status == "completed") ? "failed" : "going"; exit }
                 print (of > 0) ? "passed" : "none"
             }' <<< "$jobs")"
         # One that has only begun has not listed its GPU jobs yet.

@@ -146,7 +146,7 @@ export async function launchChrome({ chrome, width = 800, height = 600, scale = 
   ], { stdio: ["ignore", "ignore", "pipe"] });
   const close = async () => {
     child.kill();
-    await new Promise((resolve) => (child.exitCode !== null ? resolve() : child.on("exit", resolve)));
+    await new Promise((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : child.on("exit", resolve)));
     // Chrome's helpers write into the profile for a moment longer. `rmSync` tries again only for the
     // outermost folder, and one that stays in the temporary folder fails no check.
     for (let tries = 20; tries; tries--) {

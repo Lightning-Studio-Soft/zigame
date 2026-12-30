@@ -588,7 +588,8 @@ jobs:
           pattern: shaders-*
           path: ${{ runner.temp }}/shaders
           merge-multiple: true
-      - run: node tools/web/shader_check.mjs "$RUNNER_TEMP/shaders" --every
+      # A part that failed leaves out what only its tests draw with.
+      - run: node tools/web/shader_check.mjs "$RUNNER_TEMP/shaders" ${{ needs.gpu-linux.result == 'success' && '--every' || '' }}
 
   # WARP draws about eight times slower than lavapipe, so on Windows a run by hand runs one job of
   # the tier's tests whose code is Windows' own (tools/ci/gpu-windows-own.txt), in Windows' own
