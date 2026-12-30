@@ -97,6 +97,7 @@ pub const Target = struct {
     whose: Whose = .nobody,
     /// The list of a GPU-driven draw's casters (`forward.indirect_shadow_lists`).
     list: u32,
+    depth: forward.MapDepth = .whole,
 };
 
 pub const Fill = enum { nothing, far, restore };
@@ -110,7 +111,9 @@ pub const Piece = struct {
     at: [2]u32 = .{ 0, 0 },
     fill: Fill,
     /// What is drawn there.
-    layer: enum { none, still, moving },
+    /// `things`: what moves, without the coats (the sun's map as the hair asks it).
+    /// `undercoats`: nothing but those.
+    layer: enum { none, still, moving, things, undercoats },
 };
 
 pub const Pass = struct {
@@ -198,10 +201,13 @@ pub const Drawer = struct {
     back_layout: wgpu.WGPUBindGroupLayout,
     /// The shadow passes' own group 0, the pipeline's.
     light_layout: wgpu.WGPUBindGroupLayout,
-    plain: wgpu.WGPURenderPipeline,
-    cutout: wgpu.WGPURenderPipeline,
+    /// The material of a caster with holes.
+    material_layout: wgpu.WGPUBindGroupLayout,
     fill: wgpu.WGPURenderPipeline,
-    restore: wgpu.WGPURenderPipeline,
+    /// For the lights' maps.
+    kept: KeptPipelines,
+    /// For the maps a hair asks, made with the first of them.
+    short_kept: ?KeptPipelines = null,
 
     casters: Growing = .{},
     runs: Growing = .{},
@@ -255,8 +261,6 @@ pub const Drawer = struct {
         defer pipeline_share.releasePipelineLayout(cull_pipeline_layout);
         const kept_module = moduleOf(device, "shadow_kept", kept_source);
         defer pipeline_share.releaseShaderModule(kept_module);
-        const restore_module = moduleOf(device, "shadow_restore", restore_source);
-        defer pipeline_share.releaseShaderModule(restore_module);
         return .{
             .device = device,
             .queue = queue,
@@ -264,16 +268,15 @@ pub const Drawer = struct {
             .rows_layout = rows_layout,
             .back_layout = back_layout,
             .light_layout = light_layout,
+            .material_layout = material_layout,
             .cull = pipeline_share.computePipeline(device, &.{
                 .nextInChain = null,
                 .label = label("shadow_cull"),
                 .layout = cull_pipeline_layout,
                 .compute = .{ .nextInChain = null, .module = cull_module, .entryPoint = label("cull"), .constantCount = 0, .constants = null },
             }),
-            .plain = depthPipeline(device, "shadow_kept", &.{ light_layout, rows_layout }, kept_module, "vs_shadow_kept", null, true, false),
-            .cutout = depthPipeline(device, "shadow_kept_cutout", &.{ light_layout, rows_layout, material_layout }, kept_module, "vs_shadow_kept", "fs_shadow_cutout", true, false),
-            .fill = depthPipeline(device, "shadow_fill", &.{}, kept_module, "vs_fill", null, false, true),
-            .restore = depthPipeline(device, "shadow_restore", &.{back_layout}, restore_module, "vs_restore", "fs_restore", false, true),
+            .fill = depthPipeline(device, "shadow_fill", &.{}, kept_module, "vs_fill", null, false, true, .whole),
+            .kept = .of(device, light_layout, rows_layout, back_layout, material_layout, .whole),
         };
     }
 
@@ -283,7 +286,9 @@ pub const Drawer = struct {
         self.lots.deinit(allocator);
         self.groups.deinit(allocator);
         pipeline_share.releaseComputePipeline(self.cull);
-        inline for (.{ self.plain, self.cutout, self.fill, self.restore }) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        pipeline_share.releaseRenderPipeline(self.fill);
+        self.kept.release();
+        if (self.short_kept) |*kept| kept.release();
         inline for (.{ self.cull_layout, self.rows_layout, self.back_layout }) |layout| pipeline_share.releaseBindGroupLayout(layout);
         self.* = undefined;
     }
@@ -388,7 +393,7 @@ pub const Drawer = struct {
     fn rangesOf(self: *const Drawer, arena: Allocator, piece: *const Piece) Allocator.Error![]const Range {
         const section = self.sectionOf(piece) orelse return &.{};
         // Those that move are few, and elsewhere every frame.
-        if (piece.layer == .moving) return arena.dupe(Range, &.{.{ .first = 0, .count = section.count }});
+        if (piece.layer != .still) return arena.dupe(Range, &.{.{ .first = 0, .count = section.count }});
         const planes = shadow_keep.volumeOf(piece.matrix, piece.rect, piece.side);
         var ranges: std.ArrayList(Range) = .empty;
         for (self.groups.items, 0..) |*group, index| {
@@ -410,9 +415,9 @@ pub const Drawer = struct {
     fn sectionOf(self: *const Drawer, piece: *const Piece) ?*const Section {
         const section = &self.sections[
             switch (piece.layer) {
-                .none => return null,
+                .none, .undercoats => return null,
                 .still => 0,
-                .moving => 1,
+                .moving, .things => 1,
             }
         ];
         return if (section.count > 0) section else null;
@@ -595,6 +600,11 @@ pub const Drawer = struct {
             .timestampWrites = null,
         });
         defer passes.endRender(pass);
+        const kept = self.keptFor(planned.target.depth);
+        // Only the sun's own maps are filled with nothing: a pass of a hair's maps clears them whole.
+        std.debug.assert(planned.target.depth == .whole or for (pieces) |*piece| {
+            if (piece.fill == .far) break false;
+        } else true);
         var back_group: wgpu.WGPUBindGroup = null;
         defer if (back_group != null) wgpu.wgpuBindGroupRelease(back_group);
         // Every part is filled before anything is drawn: one's casters may not
@@ -602,7 +612,7 @@ pub const Drawer = struct {
         for (pieces) |*piece| {
             if (piece.fill == .nothing) continue;
             setWindow(pass, piece);
-            wgpu.wgpuRenderPassEncoderSetPipeline(pass, if (piece.fill == .far) self.fill else self.restore);
+            wgpu.wgpuRenderPassEncoderSetPipeline(pass, if (piece.fill == .far) self.fill else kept.restore);
             if (piece.fill == .restore) {
                 if (back_group == null) {
                     var entry = std.mem.zeroes(wgpu.WGPUBindGroupEntry);
@@ -618,24 +628,34 @@ pub const Drawer = struct {
             setWindow(pass, piece);
             var offset = place.slot * slot_stride;
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.lights_group, 1, &offset);
-            if (place.ranges.len > 0) self.drawSection(pass, self.sectionOf(piece).?, place, rows_group, pipeline, planned.from_above);
+            if (place.ranges.len > 0) self.drawSection(pass, self.sectionOf(piece).?, place, rows_group, pipeline, kept, planned.from_above);
             var current: wgpu.WGPURenderPipeline = null;
             for (movers) |*mover| {
                 if (mover.still != (piece.layer == .still)) continue;
+                if (piece.layer == .things and mover.draw.fur) continue;
                 if (if (planned.from_above) !downfall.stopsRain(&mover.draw) else mover.draw.lets_light) continue;
                 if (mover.box) |box| if (shadow_keep.rectOf(box, piece.matrix, piece.side, piece.rect) == null) continue;
-                pipeline.encodeShadowDraw(pass, &mover.draw, planned.target.list, &current);
+                if (piece.layer == .undercoats) {
+                    if (mover.draw.fur and mover.draw.cast_shadows) pipeline.fur.encodeUndercoat(pipeline, pass, &mover.draw);
+                } else pipeline.encodeShadowDraw(pass, &mover.draw, planned.target.list, planned.target.depth, &current);
             }
         }
     }
 
-    fn drawSection(self: *Drawer, pass: wgpu.WGPURenderPassEncoder, section: *const Section, place: *const Laid, rows_group: wgpu.WGPUBindGroup, pipeline: *const forward.ForwardPipeline, from_above: bool) void {
+    /// What draws into maps of that kind.
+    pub fn keptFor(self: *Drawer, depth: forward.MapDepth) *const KeptPipelines {
+        if (depth == .whole) return &self.kept;
+        if (self.short_kept == null) self.short_kept = .of(self.device, self.light_layout, self.rows_layout, self.back_layout, self.material_layout, depth);
+        return &self.short_kept.?;
+    }
+
+    fn drawSection(self: *Drawer, pass: wgpu.WGPURenderPassEncoder, section: *const Section, place: *const Laid, rows_group: wgpu.WGPUBindGroup, pipeline: *const forward.ForwardPipeline, kept: *const KeptPipelines, from_above: bool) void {
         var current: wgpu.WGPURenderPipeline = null;
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, rows_group, 0, null);
         for (self.lots.items[section.first_run..][0..section.run_count], 0..) |*lot, index| {
             const draw = &lot.draw;
             if (draw.lets_light and !from_above) continue;
-            const wanted = if (draw.alpha_cutoff > 0) self.cutout else self.plain;
+            const wanted = if (draw.alpha_cutoff > 0) kept.cutout else kept.plain;
             if (wanted != current) wgpu.wgpuRenderPassEncoderSetPipeline(pass, wanted);
             current = wanted;
             if (draw.alpha_cutoff > 0) wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, draw.material_bind_group orelse pipeline.default_material_bind_group, 0, null);
@@ -693,9 +713,32 @@ fn moduleOf(device: wgpu.WGPUDevice, name: []const u8, source: []const u8) wgpu.
     return pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
 }
 
+/// What draws the casters that stand still into maps of one kind, and what stands in the back of a map.
+const KeptPipelines = struct {
+    plain: wgpu.WGPURenderPipeline,
+    cutout: wgpu.WGPURenderPipeline,
+    restore: wgpu.WGPURenderPipeline,
+
+    fn of(device: wgpu.WGPUDevice, light: wgpu.WGPUBindGroupLayout, rows: wgpu.WGPUBindGroupLayout, back: wgpu.WGPUBindGroupLayout, material: wgpu.WGPUBindGroupLayout, map: forward.MapDepth) KeptPipelines {
+        const module = moduleOf(device, "shadow_kept", kept_source);
+        defer pipeline_share.releaseShaderModule(module);
+        const back_module = moduleOf(device, "shadow_restore", restore_source);
+        defer pipeline_share.releaseShaderModule(back_module);
+        return .{
+            .plain = depthPipeline(device, "shadow_kept", &.{ light, rows }, module, "vs_shadow_kept", null, true, false, map),
+            .cutout = depthPipeline(device, "shadow_kept_cutout", &.{ light, rows, material }, module, "vs_shadow_kept", "fs_shadow_cutout", true, false, map),
+            .restore = depthPipeline(device, "shadow_restore", &.{back}, back_module, "vs_restore", "fs_restore", false, true, map),
+        };
+    }
+
+    fn release(self: *const KeptPipelines) void {
+        inline for (.{ self.plain, self.cutout, self.restore }) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+    }
+};
+
 /// A depth-only pipeline: `meshes` draws a mesh with one row's number an
 /// instance, else there are no vertex buffers. `always` writes whatever was there.
-fn depthPipeline(device: wgpu.WGPUDevice, name: []const u8, layouts: []const wgpu.WGPUBindGroupLayout, module: wgpu.WGPUShaderModule, vertex: []const u8, fragment: ?[]const u8, meshes: bool, always: bool) wgpu.WGPURenderPipeline {
+fn depthPipeline(device: wgpu.WGPUDevice, name: []const u8, layouts: []const wgpu.WGPUBindGroupLayout, module: wgpu.WGPUShaderModule, vertex: []const u8, fragment: ?[]const u8, meshes: bool, always: bool, map: forward.MapDepth) wgpu.WGPURenderPipeline {
     const layout = pipelineLayoutOf(device, name, layouts);
     defer pipeline_share.releasePipelineLayout(layout);
     const vertex_attributes = [_]wgpu.WGPUVertexAttribute{
@@ -711,7 +754,7 @@ fn depthPipeline(device: wgpu.WGPUDevice, name: []const u8, layouts: []const wgp
     const face = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
     const depth = wgpu.WGPUDepthStencilState{
         .nextInChain = null,
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .format = map.format(),
         .depthWriteEnabled = @intFromBool(true),
         .depthCompare = if (always) wgpu.WGPUCompareFunction_Always else wgpu.WGPUCompareFunction_Less,
         .stencilFront = face,

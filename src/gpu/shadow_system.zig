@@ -78,7 +78,7 @@ pub const SunShadow = struct {
     /// The texel of the light's plane the middle of a window around `center` is.
     pub fn texelOf(self: *const SunShadow, center: Vec) [2]f32 {
         const place = zm.mul(math.vec4(center[0], center[1], center[2], 1.0), self.view);
-        return .{ @floor(place[0] / self.texel_world), @floor(place[1] / self.texel_world) };
+        return gridAt(place, self.texel_world);
     }
 
     /// A cascade that shadows nothing (used when the scene has no directional light).
@@ -251,7 +251,7 @@ pub fn buildSunShadowWith(light_dir: Vec, sphere: BoundingSphere, map_size: u32,
     view[3][0] = 0;
     view[3][1] = 0;
     const center_ls = zm.mul(math.vec4(sphere.center[0], sphere.center[1], sphere.center[2], 1.0), view);
-    const grid = [2]f32{ @floor(center_ls[0] / texel_world), @floor(center_ls[1] / texel_world) };
+    const grid = gridAt(center_ls, texel_world);
 
     // Right-handed light space looks down its own -Z, so near and far are positive
     // distances in front of the eye. Feeding the raw (negative) view-space z bounds
@@ -272,6 +272,15 @@ pub fn buildSunShadowWith(light_dir: Vec, sphere: BoundingSphere, map_size: u32,
         .center = sphere.center,
         .along = math.dot3(eye, direction)[0],
     };
+}
+
+/// The texel of the light's plane next to `place`, every second one alone: a map
+/// of the same window with half as many texels (the undercoats' in
+/// `ForwardPipeline.CoatMaps`) has its own on the same places too, wherever the
+/// window is. ⚠ With an odd texel here they lie half a texel off, and a shadow on
+/// fur took another shape when the camera went away and came back.
+fn gridAt(place: Vec, texel_world: f32) [2]f32 {
+    return .{ 2 * @round(place[0] / (2 * texel_world)), 2 * @round(place[1] / (2 * texel_world)) };
 }
 
 /// The projection of the window whose middle is the texel `grid` of the light's

@@ -1785,6 +1785,7 @@ pub const WorldRenderer = struct {
         try self.collectStrips(arena, world, camera.position());
         const translucent_plan = try self.planTranslucent(arena);
         errdefer self.shadow_maps.forget();
+        self.fur_cache.bind(self, &frame, .{ camera.position()[0], camera.position()[1], camera.position()[2] });
         try self.planShadowMaps(arena, &frame, if (environment) |value| value.shadow_memory else components.environment_mod.default_shadow_memory);
         self.pipeline.planSunBlocks(&frame, if (self.shadow_maps.work) |*work| &work.sun else null);
         world_air.drewSun(self, &frame);
@@ -2697,6 +2698,7 @@ test {
     _ = @import("toon_render_tests.zig");
     _ = @import("outline_render_tests.zig");
     _ = @import("fur_render_tests.zig");
+    _ = @import("fur_own_shadow_tests.zig");
     _ = @import("face_shading_render_tests.zig");
     _ = @import("stylized_post_render_tests.zig");
     // The art styles, each rendered and told apart (docs/RENDERING.md -> "Art styles").

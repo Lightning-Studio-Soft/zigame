@@ -5983,8 +5983,9 @@ held to.
   into the map. At most six rectangles a map; more are joined.
 - **A light's own change** is another matrix, and that is another map. Lights are ranked by how much
   they matter to the camera, and keep the slot their map is in while the ranks change.
-- **Cascades scroll.** A cascade's window moves by whole texels, and a texel of the light's plane keeps
-  its place in the layer, at its number modulo the map's side: the shader looks it up through a sampler
+- **Cascades scroll.** A cascade's window moves by two whole texels at a time (`gridAt`: a map half as wide,
+  such as that of the undercoats, keeps its texels too), and a texel of the light's plane keeps its place in the layer, at its number modulo the
+  map's side: the shader looks it up through a sampler
   that repeats (`shadow_wrap_sampler`, binding 15, `ShadowData.cascade_offsets`), and only the strips
   that came in are drawn. A window that goes along the light more than its depth holds is drawn anew,
   32 m deeper at both ends, so that the next one is far off. A caster more than 50 m above the shadowed
@@ -7720,6 +7721,69 @@ incident edges, bends with the comb, gravity and wind, and uses the skin's joint
 The fragment tests its own length at the original UV. The light follows the
 same bends, trims and bare spots. The cheaper shadows use continuous surfaces
 at 55% and (with two layers) 28% of the length. The coat obeys the mesh's shadow switches.
+A coat has the shadow of what lies on it, and none of its own strands: how dark it is deep in the coat
+`strand_deep` says.
+
+The body stands before every light itself (`turned` in `fur_light.wgsl`). Seen from the side the light fades from 37
+degrees above the skin's horizon to as far below it as the hair is high: 20 degrees for a centimetre. So it runs out no
+more abruptly than on bare skin, and the underside of a jaw is dark. Where the camera looks against the light, it comes
+through the hair, and so the rim of a thin tail shines; within 18 to 37 degrees of the light itself the fade goes away
+and the maps alone decide. ⚠ The lower rim of a tail under a sun behind it lies in the tail's own shadow, so it is darker
+than the upper one.
+
+**Under the sun** a hair asks two maps of its own, beside the one that everything else asks. `sun_things` has
+all but the coats, and the hair asks it from where it is, so a hand that lies on the coat throws its shadow.
+Skin that is turned away from the sun would be asked from up to 10 cm further out, past the jaw over a neck, so such hair
+asks as if its skin stood along the light. On a coarse map it asks nearer to its skin, as bare skin does.
+`sun_undercoats` is half as wide and has the coats' undercoats alone. An undercoat is one closed surface over
+the skin (`src/fur/undercoat.zig`): 55% of the shortest hair of the triangles around, and beside shorter hair it
+rises by no more than half a metre a metre. So it is smooth however uneven the hair is, and the hair asks from
+just over it: what stands higher toward the sun is another part of the coat or of the body, such as the long
+hair of a jaw over a neck that is cut short. Under a sun lower than 20 degrees over the skin the hair asks from
+further out (`FUR_GRAZED`). Where one cascade ends the next one shows through before, in some of the pixels. Under a sun with
+a size the edge is as wide as what throws it is far off, by sixteen reads on a spiral that every pixel turns another
+way. A stroke of a tool works out the
+undercoat only where the hair changed. ⚠ A crest of long hair that is narrower than it is high has no undercoat of its
+length, and throws less shadow on short hair beside it than it would.
+
+The maps are there as long as the scene has a coat, seen or not, and are let go four seconds after its last one is gone
+(`ensureCoatMaps`): to make them takes 10 to 40 ms where the processor and the card share their memory. A picture draws
+only the cascades that a coat in view reaches (`coat_reach`). Their depth has 16 bits (`MapDepth.short`), so a cascade takes
+2.5 MB at `low`, 10 at `medium` and 40 at `high`. So a scene with a coat holds 10, 40 or 160 MB for them under a sun with four
+cascades, whether the coat is in view or not, and one without a coat holds nothing. One step of that depth is 2 mm
+and a sixteenth of a texel at most, and the hair asks from two steps off at least (`FUR_DEPTH`). A pipeline draws into maps of one
+kind, so what throws shadows has a second one for these maps, made while a scene with a coat loads (`warmCoatShadows`). ⚠ With 32 bits and
+`sun_things` half as wide, light shone in between a thin post and its shadow on the fur. `zigame perf` names the passes `sun_things` and `sun_undercoats`.
+
+**A coat is made ready before it is seen** (`dressWaiting` in `gpu/world_instances.zig`), or the picture in which it comes in view would
+stutter: the table of its mesh's places takes 5 ms for 30,000 corners, once a mesh, and its undercoat 1 to 2 ms. Coats out
+of view take turns, the nearest first: in a scene's first picture for 60 ms, so that Play starts as fast as before, and then
+one a picture. Only when a coat's buffers are made hangs on the clock, never what a picture shows. ⚠ A coat with painted maps
+or brush strokes gets only its mesh's table ahead: its files are read when it comes in view, for reading them would hold up
+a picture for a coat that nobody sees. ⚠ A turn does all parts of a model at once, so one with far more corners than that
+holds up a picture, once. ⚠ One that stands in view in the picture in which it comes is made ready there and then, and that
+picture takes so much longer.
+
+⚠ One map over 40 m, a sun's defaults, is coarse for the shadow that the hair of a jaw throws on the neck under it: a hair
+asks several centimetres further out there. For a furry figure that is seen from close by, set three maps
+(`shadow_cascades`) or a shorter `shadow_distance`. With three maps over 40 m the lower part of that shadow is still
+missing, about a quarter of it; a shorter `shadow_distance` brings most of it back.
+
+**Under a lamp** there is one map, with the coat's shells in it. A hair asks it from where the light on its way
+to it meets the outermost shell (`fur_outside` in `fur_light.wgsl`). A hand on the coat is between that place
+and the light. `skin.w` says how high that shell stands: combed hair comes down again, and rises a third of its
+length. The shells go straight from corner to corner of the mesh, so over short hair beside long they stand
+higher than the length map says: `height.y` is the length they are drawn for, and `fur_climb` how that climbs
+toward the light. The longest hair near the place counts, and a spot still leaves a few narrow dark places.
+The levels under the length map on the card hold the longest of their texels, each stroke renews those above
+it, and a coat without a map has none (`src/fur/longest.zig`).
+
+⚠ Asked from its own depth in a map with the shells, all that is under the 55% lay in full shade, and a pale
+coat had dark blotches. ⚠ Asked from straight above, by the hair's length, a hand on combed or wet hair threw no
+shadow. ⚠ From the shells in one map nobody can tell longer hair from a low thing beside it, nor the hair of
+another part of the body from the hair around: every rule by height or by angle either lost the shadow of a jaw
+on the neck under it or left dark slits in an uneven coat.
+
 Each pixel and layer has its own coverage threshold. Temporal anti-aliasing
 moves the thresholds and shifts all layers by a fraction of a step each frame.
 Single shots and views without temporal smoothing hold both fixed. For
