@@ -8624,6 +8624,9 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   Windows with `ZIGAME_ADAPTER=software ZIGAME_BACKEND=d3d12`.
   What a function hands back as a structure from more than one place that compiler may lose, and give
   what nobody has set. `gpu/wgsl_tests.zig` holds all functions of the light to one way out.
+  And it may leave a branch out: in a large program it took it that a number held to 0 and 1 (`saturate`) is never quite 0 or 1, so with
+  `probe_within(…) < 1.0` as the question every place was past the last grid. No picture tells that, only a count of who came by, as in
+  `light_picture_tests.zig`. Ask the number that isn't held to them (`probe_left`).
 - ⚠ **Windows' software driver runs some large shaders wrongly** (WARP: where a computer has no graphics driver, and on GitHub's machines).
   `cs_probe_far` never came to its end there in about one of five starts of a program, and where it did, the picture could differ from
   start to start. With a limit on every loop of every shader the program hung more often, with that pass left out too: that came from the
