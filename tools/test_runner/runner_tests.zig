@@ -310,13 +310,13 @@ test "--times writes each test's wall time, and next to it what each cost: CPU t
     defer allocator.free(result.stderr);
 
     // The weights' shape, unchanged: `<nanoseconds>\t<name>`, a line a test
-    // (and a `# started` line before each, which the next test reads).
+    // (and `#` lines between them, which the next tests read).
     const times = try rig.tmp.dir.readFileAlloc(io, "times/all-1-of-1.tsv", allocator, .limited(1 << 20));
     defer allocator.free(times);
     var timed: usize = 0;
     var time_lines = std.mem.tokenizeScalar(u8, times, '\n');
     while (time_lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "# started ")) continue;
+        if (line[0] == '#') continue;
         var fields = std.mem.splitScalar(u8, line, '\t');
         _ = try std.fmt.parseUnsigned(u64, fields.first(), 10);
         try expect(std.mem.indexOf(u8, fields.rest(), "test.fixture ") != null);
@@ -397,6 +397,7 @@ test "a times file names each test as it starts, so a run cut short names the te
             started += 1;
             continue;
         }
+        if (std.mem.startsWith(u8, line, "# passed ") or std.mem.startsWith(u8, line, "# of ")) continue;
         const tab = std.mem.indexOfScalar(u8, line, '\t') orelse return error.MalformedTimesLine;
         try testing.expectEqualStrings(open orelse return error.TimeBeforeStart, line[tab + 1 ..]);
         open = null;
@@ -407,6 +408,73 @@ test "a times file names each test as it starts, so a run cut short names the te
     var weights = try Weights.parse(allocator, bytes);
     defer weights.deinit(allocator);
     try expectEqual(@as(u32, fixture_test_count), weights.map.count());
+}
+
+/// The rest of each line of a times file that begins with `start`, one a line. Caller frees.
+fn linesWith(bytes: []const u8, start: []const u8) ![]u8 {
+    var found: std.ArrayList(u8) = .empty;
+    errdefer found.deinit(allocator);
+    var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
+    while (lines.next()) |line| if (std.mem.startsWith(u8, line, start)) try found.print(allocator, "{s}\n", .{line[start.len..]});
+    return found.toOwnedSlice(allocator);
+}
+
+test "--leave leaves out what passed in another run, not what was skipped or failed there, and the times files account for every test" {
+    for ([_][]const []const u8{ &.{"--listen=-"}, &.{} }) |way| {
+        const served = way.len > 0;
+        errdefer std.debug.print("over the protocol: {}\n", .{served});
+        var rig = try Rig.init();
+        defer rig.deinit();
+        var said: [2][]u8 = undefined;
+        var done: usize = 0;
+        defer for (said[0..done]) |bytes| allocator.free(bytes);
+        const leave_path = try std.fs.path.join(allocator, &.{ rig.root, "leave.txt" });
+        defer allocator.free(leave_path);
+        const leave_arg = try std.fmt.allocPrint(allocator, "--leave={s}", .{leave_path});
+        defer allocator.free(leave_arg);
+        for ([_][]const u8{ "first", "second" }, &said) |name, *bytes| {
+            const times_path = try std.fs.path.join(allocator, &.{ rig.root, name });
+            defer allocator.free(times_path);
+            const times_arg = try std.fmt.allocPrint(allocator, "--times={s}.tsv", .{times_path});
+            defer allocator.free(times_arg);
+            const options: []const []const u8 = if (done == 0) &.{times_arg} else &.{ times_arg, leave_arg };
+            if (served) {
+                var ran = try serve(&rig, null, name, options);
+                ran.deinit();
+            } else {
+                const world_arg = try rig.worldArg(name);
+                defer allocator.free(world_arg);
+                const argv = try std.mem.concat(allocator, []const u8, &.{ &.{ runner_paths.fixture_exe, world_arg }, options });
+                defer allocator.free(argv);
+                const result = try std.process.run(allocator, io, .{ .argv = argv, .environ_map = &rig.environ });
+                allocator.free(result.stdout);
+                allocator.free(result.stderr);
+            }
+            var file_buffer: [32]u8 = undefined;
+            bytes.* = try rig.tmp.dir.readFileAlloc(io, try std.fmt.bufPrint(&file_buffer, "{s}.tsv", .{name}), allocator, .limited(1 << 20));
+            done += 1;
+            if (done == 1) {
+                const passed = try linesWith(bytes.*, "# passed ");
+                defer allocator.free(passed);
+                try rig.tmp.dir.writeFile(io, .{ .sub_path = "leave.txt", .data = passed });
+            }
+        }
+        const passed = try linesWith(said[0], "# passed ");
+        defer allocator.free(passed);
+        const elsewhere = try linesWith(said[1], "# elsewhere ");
+        defer allocator.free(elsewhere);
+        const started = try linesWith(said[1], "# started ");
+        defer allocator.free(started);
+        const again = try linesWith(said[1], "# passed ");
+        defer allocator.free(again);
+        try expectEqual(@as(usize, fixture_test_count - 1 - fixture_skips), std.mem.count(u8, passed, "\n"));
+        try testing.expectEqualStrings(passed, elsewhere);
+        try expectEqual(@as(usize, 1 + fixture_skips), std.mem.count(u8, started, "\n"));
+        try testing.expectEqualStrings("", again);
+        try expect(std.mem.indexOf(u8, started, "fixture fails\n") != null and std.mem.indexOf(u8, started, "fixture skips\n") != null);
+        var of_buffer: [32]u8 = undefined;
+        for (said) |bytes| try expect(std.mem.startsWith(u8, bytes, try std.fmt.bufPrint(&of_buffer, "# of {d}\n", .{fixture_test_count})));
+    }
 }
 
 /// The fixture's tests in the order `--first` asks for below: the file of the

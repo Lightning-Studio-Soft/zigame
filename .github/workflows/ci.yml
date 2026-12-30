@@ -505,8 +505,10 @@ jobs:
   # runners pull requests wait for.
   gpu-linux:
     name: gpu ubuntu ${{ matrix.part }}
-    needs: changes
-    if: needs.changes.outputs.gpu == 'true'
+    # It waits for the core tier, whose times say what this leaves out at night; without them it runs all.
+    # `gpu_only` has no core tier to wait for, so the run before a release starts here at once.
+    needs: [changes, core-linux]
+    if: ${{ !cancelled() && needs.changes.outputs.gpu == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 65
     strategy:
@@ -536,6 +538,28 @@ jobs:
       - id: zig
         uses: ./.github/actions/zig-setup
 
+      # At night a test of the core tier runs once: what passed in this night's core jobs is left out of
+      # the whole program, which has the same tests (tools/ci/ran_once.sh). `ubuntu-latest` counts
+      # afterwards that none ran in neither. A run by hand, as before a release, runs them in both.
+      - name: The core tier's times of this run
+        if: ${{ github.event_name == 'schedule' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: core-test-times-linux-*
+          path: ${{ runner.temp }}/core-times
+      - name: What passed there
+        if: ${{ github.event_name == 'schedule' }}
+        shell: bash
+        run: |
+          if [ -d "$RUNNER_TEMP/core-times" ]; then bash tools/ci/ran_once.sh passed "$RUNNER_TEMP/core-times" > "$RUNNER_TEMP/leave.txt"; fi
+          if [ -s "$RUNNER_TEMP/leave.txt" ]; then
+            echo "LEAVE=-Dtest-leave=$RUNNER_TEMP/leave.txt" | sed 's|\\|/|g' >> "$GITHUB_ENV"
+            echo "$(wc -l < "$RUNNER_TEMP/leave.txt") tests passed in the core program"
+          else
+            echo "::warning::no times of the core tier, so every test of it runs again here"
+          fi
+
       # The shards are dealt by what each file costs on lavapipe, not on a GPU machine
       # (tools/test_runner/slow-tests-lavapipe.tsv).
       - name: GPU tests, part ${{ matrix.part }}
@@ -543,7 +567,7 @@ jobs:
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=24 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=24 -Dtest-part="$PART" ${LEAVE:+"$LEAVE"} -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       # Every test's time, and the test a shard was in if it was stopped (tools/ci/test_times.sh).
       - name: Test times
@@ -568,8 +592,10 @@ jobs:
   # longest job takes about two hours with its compiling, and the time limit is twice that.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
-    needs: changes
-    if: needs.changes.outputs.gpu == 'true'
+    # It waits for the core tier, whose times say what this leaves out at night; without them it runs all.
+    # `gpu_only` has no core tier to wait for, so the run before a release starts here at once.
+    needs: [changes, core-windows]
+    if: ${{ !cancelled() && needs.changes.outputs.gpu == 'true' }}
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.part == 'own' && 45 || 290 }}
     strategy:
@@ -601,6 +627,28 @@ jobs:
       - id: zig
         uses: ./.github/actions/zig-setup
 
+      # At night a test of the core tier runs once: what passed in this night's core jobs is left out of
+      # the whole program, which has the same tests (tools/ci/ran_once.sh). `windows-latest` counts
+      # afterwards that none ran in neither. A run by hand, as before a release, runs them in both.
+      - name: The core tier's times of this run
+        if: ${{ github.event_name == 'schedule' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: core-test-times-windows-*
+          path: ${{ runner.temp }}/core-times
+      - name: What passed there
+        if: ${{ github.event_name == 'schedule' }}
+        shell: bash
+        run: |
+          if [ -d "$RUNNER_TEMP/core-times" ]; then bash tools/ci/ran_once.sh passed "$RUNNER_TEMP/core-times" > "$RUNNER_TEMP/leave.txt"; fi
+          if [ -s "$RUNNER_TEMP/leave.txt" ]; then
+            echo "LEAVE=-Dtest-leave=$RUNNER_TEMP/leave.txt" | sed 's|\\|/|g' >> "$GITHUB_ENV"
+            echo "$(wc -l < "$RUNNER_TEMP/leave.txt") tests passed in the core program"
+          else
+            echo "::warning::no times of the core tier, so every test of it runs again here"
+          fi
+
       - name: GPU tests, ${{ matrix.part == 'own' && 'Windows'' own code' || format('part {0}', matrix.part) }}
         timeout-minutes: ${{ matrix.part == 'own' && 35 || 275 }}
         shell: bash
@@ -614,7 +662,7 @@ jobs:
             hang=1800
           else
             export SDL_VIDEO_DRIVER=offscreen
-            set -- -j3 -Dtest-jobs=30 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-warp.tsv
+            set -- -j3 -Dtest-jobs=30 -Dtest-part="$PART" ${LEAVE:+"$LEAVE"} -Dtest-weights=tools/test_runner/slow-tests-warp.tsv
             hang=16200
           fi
           bash tools/ci/retry.sh --hang-after "$hang" zig build "$STEP" --summary new "$@" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
@@ -792,10 +840,26 @@ jobs:
           echo "changes: $CHANGES, and every job this one waits for: $RESULTS"
           [ "$CHANGES" = success ] && ! tr ' ' '\n' <<< "$RESULTS" | grep -vxE 'success|skipped'
 
-      # A release workflow that names an action which is not allowed here starts no job, so it can't say so
-      # itself, and nothing else on a pull request shows it. It is asked last: the trial has begun by then.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !cancelled() }}
+
+      # What ran at night, counted: every test of the whole program ran in it or passed in the core one.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        with:
+          pattern: core-test-times-linux-*
+          path: ${{ runner.temp }}/core
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        with:
+          pattern: gpu-test-times-linux-*
+          path: ${{ runner.temp }}/whole
+      - name: Every test ran in one program or in both
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        run: bash tools/ci/ran_once.sh count "$RUNNER_TEMP/core" "$RUNNER_TEMP/whole"
+
+      # A release workflow that names an action which is not allowed here starts no job, so it can't say so
+      # itself, and nothing else on a pull request shows it. It is asked last: the trial has begun by then.
       - name: GitHub did not refuse the release workflow
         if: ${{ !cancelled() }}
         env:
@@ -817,6 +881,23 @@ jobs:
         run: |
           echo "changes: $CHANGES, and every job this one waits for: $RESULTS"
           [ "$CHANGES" = success ] && ! tr ' ' '\n' <<< "$RESULTS" | grep -vxE 'success|skipped'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+      # What ran at night, counted: every test of the whole program ran in it or passed in the core one.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        with:
+          pattern: core-test-times-windows-*
+          path: ${{ runner.temp }}/core
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        with:
+          pattern: gpu-test-times-windows-*
+          path: ${{ runner.temp }}/whole
+      - name: Every test ran in one program or in both
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        run: bash tools/ci/ran_once.sh count "$RUNNER_TEMP/core" "$RUNNER_TEMP/whole"
 
   macos-latest:
     name: macos-latest

@@ -2772,6 +2772,12 @@ run before every file, each dealt to a process by itself: a file runs in its own
 test in it can leave the ones below no time. They have a time of their own, `-Dtest-own-seconds=<n>`,
 and the others' begins when they are done.
 
+**Without what ran elsewhere:** `-Dtest-leave=<file>` leaves out the tests that file names, one whole
+name a line; a name the binary doesn't have changes nothing. The shards are dealt before, so each keeps
+its share. The times files say it all in `#` lines: `# of <n>` is how many tests the binary has,
+`# elsewhere <name>` one that was left out, `# passed <name>` one that passed. It is how the night runs
+the core tier once ("CI" below).
+
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
 program's it started), `<programs started>` (Windows only; 0 elsewhere), `<cleanup ns>` (the
@@ -3383,8 +3389,8 @@ few minutes, and the night runs everything (`tools/ci/modes.sh`, `bash tools/ci/
 **A change that may break a test far from it** (the renderer, a component, the editor's frame, the
 build) gets everything before its merge by hand: `gh workflow run ci.yml --ref <branch>`. **What fails
 at night** is fixed, or the change that brought it taken back, before anything else merges, and no
-release is built from a commit whose whole GPU tier did not pass (`tools/ci/release_gate.sh`:
-docs/PACKAGING.md → "The engine's release"). The nightly run is scheduled for 01:17 UTC and starts
+release is built from a commit whose whole GPU tier did not pass in a run by hand
+(`tools/ci/release_gate.sh`: docs/PACKAGING.md → "The engine's release"). The nightly run is scheduled for 01:17 UTC and starts
 hours later, whenever GitHub gets to it. Its GPU jobs run three at a time on each system, so a whole
 run never holds all twenty of the runners that pull requests wait for.
 
@@ -3471,6 +3477,15 @@ runs one fewer than the cores, and the last shard would begin only when another 
 `--summary new` prints each step it built or ran and how long that took; each test's time is in the
 job's `core-test-times` artifact, and the `Test times` step names the test a job that ran out of time
 was in.
+
+**At night a test of the core tier runs once.** The whole engine's binary has every one of them too. So
+the GPU jobs of a system wait for its core jobs, and leave out what passed there
+(`tools/ci/ran_once.sh passed`, `-Dtest-leave`). What was skipped or failed there runs in both, and so
+does everything when the core jobs sent no times. The system's closing job then counts
+(`tools/ci/ran_once.sh count`): it fails when a test that was left out did not pass in the core binary,
+or when the whole one's tests are not all accounted for. "Re-run failed jobs" after a core test failed
+runs that system's GPU jobs again as well. A run by hand leaves nothing out, so it is the one a release
+is built on; with `gpu_only` it has no core jobs to wait for.
 
 **The checks of each system.** `linux checks` builds zigame and runs **`zigame test`** for every
 template and example, the Phase 13 gate and a determinism check that replays the platformer twice and

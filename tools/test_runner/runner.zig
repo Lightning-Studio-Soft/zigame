@@ -17,13 +17,18 @@
 //!                     in a new folder of a random name under <dir>, removed
 //!                     at the end, so no two processes share one; settings
 //!                     paths from outside are dropped
+//!   --leave=<file>    tests' whole names, one a line: leave these out, as another
+//!                     program of this run ran them and they passed there.
+//!                     `--times` names each as `# elsewhere <name>`
 //!   --words=<file>    run nothing: say which of these words, one a line, no test of
 //!                     this binary has in its name, and end with 1 for any
 //!   --left=<file>     write those there instead, for the next binary's --words
 //!   --times=<file>    append `# started <name>` as each test starts and
 //!                     `<nanoseconds>\t<name>` when it ends, so a process
 //!                     killed mid-test leaves the name of the test it was in,
+//!                     `# passed <name>` after one that passed,
 //!                     `# left <name>` for a test `--seconds` left no time for,
+//!                     `# of <n>` first of all, how many tests this binary has,
 //!                     and to `<file>.cpu` what each cost besides its wall
 //!                     time (CPU, programs, memory: `recordUsage`), then a
 //!                     line for the whole process
@@ -113,6 +118,8 @@ const StartTime = struct {
 var own_time: StartTime = .{};
 var others_time: StartTime = .{};
 var own_count: usize = 0;
+/// This shard's tests that `--leave` leaves out.
+var elsewhere: []const u32 = &.{};
 /// When this process began its tests, and what it had spent by then.
 var process_started: Io.Clock.Timestamp = undefined;
 var process_usage: usage.Sample = .{};
@@ -153,6 +160,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     var times_path: ?[]const u8 = null;
     var words_path: ?[]const u8 = null;
     var left_path: ?[]const u8 = null;
+    var leave_path: ?[]const u8 = null;
 
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--listen=-")) {
@@ -187,6 +195,8 @@ pub fn main(init: std.process.Init.Minimal) void {
             words_path = arg["--words=".len..];
         } else if (std.mem.startsWith(u8, arg, "--left=")) {
             left_path = arg["--left=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--leave=")) {
+            leave_path = arg["--leave=".len..];
         } else {
             panic("unrecognized command line argument: {s}", .{arg});
         }
@@ -199,6 +209,7 @@ pub fn main(init: std.process.Init.Minimal) void {
 
     if (words_path) |path| return lookFor(path, left_path);
     selection = selectTests(weights_path, own_path, first_path);
+    if (leave_path) |path| leaveOut(path);
     if (builtin.os.tag == .windows) leftovers.dieWithThisProcess();
     test_environ = if (world_path) |path| world.enter(init.environ, path) else init.environ;
     if (times_path) |path| openTimes(path);
@@ -268,12 +279,37 @@ fn selectTests(weights_path: ?[]const u8, own_path: ?[]const u8, first_path: ?[]
     return picked;
 }
 
+/// `--leave`: takes the tests the file `path` names out of `selection`. The shards are dealt before, so one process that
+/// is given another list than the rest still runs the same share.
+fn leaveOut(path: []const u8) void {
+    const gpa = std.heap.page_allocator;
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    defer names.deinit(gpa);
+    var lines = linesOf(gpa, "--leave", path);
+    defer lines.deinit(gpa);
+    for (lines.items) |name| names.put(gpa, name, {}) catch @panic("OOM");
+    var stay: std.ArrayList(u32) = .empty;
+    var out: std.ArrayList(u32) = .empty;
+    var own_stay: usize = 0;
+    for (selection, 0..) |index, place| {
+        if (names.contains(builtin.test_functions[index].name)) {
+            out.append(gpa, index) catch @panic("OOM");
+        } else {
+            stay.append(gpa, index) catch @panic("OOM");
+            if (place < own_count) own_stay += 1;
+        }
+    }
+    selection = stay.items;
+    elsewhere = out.items;
+    own_count = own_stay;
+}
+
 /// The lines of the file `flag` names, none without one. They point into its
 /// bytes, which live as long as the process.
 fn linesOf(gpa: std.mem.Allocator, flag: []const u8, named: ?[]const u8) std.ArrayList([]const u8) {
     var list: std.ArrayList([]const u8) = .empty;
     const path = named orelse return list;
-    const bytes = Io.Dir.cwd().readFileAlloc(runner_threaded_io, path, gpa, .limited(1 << 20)) catch |err|
+    const bytes = Io.Dir.cwd().readFileAlloc(runner_threaded_io, path, gpa, .limited(16 << 20)) catch |err|
         fatal("{s}={s}: {t}", .{ flag, path, err });
     var lines = std.mem.tokenizeAny(u8, bytes, "\r\n");
     while (lines.next()) |line| list.append(gpa, line) catch @panic("OOM");
@@ -301,6 +337,10 @@ fn openTimes(path: []const u8) void {
     // process's lines.
     times_offset = file.length(runner_threaded_io) catch |err| fatal("--times={s}: {t}", .{ path, err });
     times_file = file;
+    if (times_offset == 0) {
+        recordLine("# of {d}\n", .{builtin.test_functions.len});
+        for (elsewhere) |index| recordLine("# elsewhere {s}\n", .{builtin.test_functions[index].name});
+    }
 
     var name_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const usage_path = std.fmt.bufPrint(&name_buffer, "{s}.cpu", .{path}) catch fatal("--times={s}: too long", .{path});
@@ -313,16 +353,22 @@ fn openTimes(path: []const u8) void {
 /// Names the test about to run (a `#` line, which weights skip), so a
 /// process killed mid-test, as a CI time-out does, says which test it was in.
 fn recordStart(name: []const u8) void {
-    var line_buffer: [1024]u8 = undefined;
-    const line = std.fmt.bufPrint(&line_buffer, "# started {s}\n", .{name}) catch return;
-    appendTimes(line);
+    recordLine("# started {s}\n", .{name});
 }
 
 /// Names a test no time was left for (a `#` line too).
 fn recordLeft(name: []const u8) void {
+    recordLine("# left {s}\n", .{name});
+}
+
+/// Names a test that passed (a `#` line too): not one that was skipped, failed, leaked or logged an error.
+fn recordPassed(name: []const u8) void {
+    recordLine("# passed {s}\n", .{name});
+}
+
+fn recordLine(comptime format: []const u8, args: anytype) void {
     var line_buffer: [1024]u8 = undefined;
-    const line = std.fmt.bufPrint(&line_buffer, "# left {s}\n", .{name}) catch return;
-    appendTimes(line);
+    appendTimes(std.fmt.bufPrint(&line_buffer, format, args) catch return);
 }
 
 fn recordTime(name: []const u8, nanoseconds: u64) void {
@@ -936,6 +982,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 const ended = now();
                 testing.io_instance.deinit();
                 const leak_count = testing.allocator_instance.deinit();
+                if (status == .pass and leak_count == 0 and log_err_count == 0) recordPassed(test_fn.name);
                 if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), elapsedSince(ended), memory.read());
                 try server.serveTestResults(.{
                     .index = index,
@@ -1072,9 +1119,11 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
             .argv0 = .init(init.args),
             .environ = test_environ,
         });
+        var passed = false;
+        const errors_before = log_err_count;
         defer {
             testing.io_instance.deinit();
-            if (testing.allocator_instance.deinit() != 0) leaks += 1;
+            if (testing.allocator_instance.deinit() != 0) leaks += 1 else if (passed and log_err_count == errors_before) recordPassed(test_fn.name);
         }
         testing.log_level = .warn;
         testing.environ = test_environ;
@@ -1093,6 +1142,7 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
         // The cleanup runs in the `defer` above, after this line: 0 here.
         if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), 0, memory.read());
         if (outcome) |_| {
+            passed = true;
             ok_count += 1;
             test_node.end();
             if (!have_tty) std.debug.print("OK\n", .{});

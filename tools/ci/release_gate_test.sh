@@ -75,7 +75,7 @@ check() { # <name> <wanted exit code> <words the output has>
 url=https://github.com/example/zigame/actions/runs
 
 clear_all
-printf '1 push completed %s/1\n2 schedule completed %s/2\n' $url $url > "$scratch/runs-$mid"
+printf '1 push completed %s/1\n2 workflow_dispatch completed %s/2\n' $url $url > "$scratch/runs-$mid"
 near > "$scratch/jobs-1"
 gpu success > "$scratch/jobs-2"
 gate "$mid"
@@ -83,6 +83,11 @@ check "every part of the tier passed: the release goes on" 0 "the whole GPU tier
 
 gate "$tip"
 check "a commit no test of the engine reads is answered for by the one before it" 0 "the whole GPU tier passed on $mid"
+
+printf '1 push completed %s/1\n2 schedule completed %s/2\n' $url $url > "$scratch/runs-$mid"
+gate "$mid"
+check "the nightly run left the core tier's tests out of it" 1 "only the nightly run passed on $mid"
+check "and the refusal says how to run it whole" 1 "gh workflow run ci.yml --repo example/zigame --ref <the tag> -f gpu_only=true"
 
 rm "$scratch/runs-$mid"
 printf '1 push completed %s/1\n' $url > "$scratch/runs-$mid"
