@@ -6468,6 +6468,11 @@ SUPER while AMD and Apple drew it right. Use a plain `if`.
 `gpu/shader_write_scan_tests.zig` fails on such a line on any machine; and a change to the lit
 shader is run on the NVIDIA PC before a release.
 
+⚠ **Never round a number by packing and unpacking it** (`unpack2x16float(pack2x16float(x))`): the same driver gives `x` back
+as it was. The bound of a shadow map's block was held against a slope that no pixel reads, and something in it lay before that
+bound by up to 0.000012 of the map's depth. Reflections had a coarser depth, and a far one ended a
+few pixels off. Round the bits (`kept_halves` in `sun_blocks.wgsl`); the same scan finds such a line.
+
 The main pass is the dearest after the full-screen effects, and at 4K what its shader is
 made of matters more than how many draws there are. Three things make a shader dear without
 changing a pixel:
