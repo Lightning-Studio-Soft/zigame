@@ -667,8 +667,13 @@ pub const LightPicture = struct {
     /// What asks for every texel: with the plain looks alone (`PROBE_PLAIN`), as the light is made, or with all of them at
     /// once, which finds the same and takes longer.
     pub fn askPipeline(self: *const LightPicture, plain: bool, apart: bool) wgpu.WGPUComputePipeline {
-        const constants = [_]trace_pass.Constant{ .{ .name = "PROBE_LIT", .value = 1 }, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_PLAIN", .value = @floatFromInt(@intFromBool(plain)) }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(apart)) } };
+        const constants = [_]trace_pass.Constant{ .{ .name = "PROBE_LIT", .value = 1 }, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_PLAIN", .value = @floatFromInt(@intFromBool(plain)) }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(apart)) }, self.farRaysAnswer() };
         return trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_asks", &.{ self.probes_layout, self.asks_layout }, &constants);
+    }
+
+    /// Whether what asks the probes may leave the light past the last of them to rays. Where none go out the sky would have it, in a closed hall as well.
+    fn farRaysAnswer(self: *const LightPicture) trace_pass.Constant {
+        return .{ .name = "PROBE_FAR_RAYS", .value = @floatFromInt(@intFromBool(self.finds_far)) };
     }
 
     /// Make the one at `place`, on whatever thread.
@@ -680,7 +685,7 @@ pub const LightPicture = struct {
             .keeps => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_picture", &.{ self.told_layout, self.keeps_layout }, &.{}),
             .asks, .asks_apart => self.askPipeline(true, step == .asks_apart),
             .groups => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few_groups", &.{ self.told_layout, self.groups_layout }, &.{}),
-            .few, .few_apart => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few", &.{ self.probes_layout, self.few_layout }, &.{ lit, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(step == .few_apart)) } }),
+            .few, .few_apart => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few", &.{ self.probes_layout, self.few_layout }, &.{ lit, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(step == .few_apart)) }, self.farRaysAnswer() }),
             .far_test => trace_pass.pipeline(self.device, "light_far", far_source, "cs_probe_far_test", &.{ self.sky_layout, self.rays_layout, self.far_test_layout }, &.{}),
             .far_pick => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_far_pick", &.{ self.told_layout, self.far_pick_layout }, &.{}),
             .far_groups => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_far_groups", &.{ self.told_layout, self.far_groups_layout }, &.{}),
