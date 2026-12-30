@@ -79,8 +79,10 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     world_downfall.choose(self, world, environment != null, settings);
     // And one whose sun has a size.
     const sun = world_lighting.castingSun(world);
-    self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
-    if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
+    // A lower picture quality draws it as a point, and what is made for a wide one would draw on.
+    const has_size = sun.penumbraPerMetre() > 0;
+    self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
+    if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
     if (!seen) self.pipeline.new_scene = true;
 
     // All of it is asked for before any of it is waited for.

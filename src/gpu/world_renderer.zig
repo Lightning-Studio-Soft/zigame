@@ -1323,8 +1323,9 @@ pub const WorldRenderer = struct {
         self.follows_all = settings.resolution != null or self.assets.prepare.scatter;
         world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
         const sun = world_lighting.castingSun(world);
-        self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
-        if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
+        const has_size = sun.penumbraPerMetre() > 0;
+        self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
+        if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
         self.warmUp();
     }
 

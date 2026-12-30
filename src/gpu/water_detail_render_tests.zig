@@ -32,6 +32,8 @@ test "water detail: where a look can meet the surface only once, it is found whe
     const length = try folder.dir.realPath(testing.io, &buffer);
     stage.renderer.setAssetRoot(buffer[0..length]);
     stage.renderer.setInstance(stage.device.instance);
+    // A driver that has much else to do compiles for longer than a picture waits: flat water would be compared.
+    stage.renderer.water_shaders.whole_picture_ms = 300_000;
 
     try fixture.slope(&stage, 0.15, fixture.sand);
     const lake = try fixture.water(&stage, 0, .{ .size = .{ 400, 400, 0, 0 }, .resolution = 2, .clarity = 3, .foam = 0.4, .chop = 0, .caustics = 0, .wetness = 0 });
@@ -298,4 +300,28 @@ fn isBlue(window: *first_use.Window) !bool {
     const middle = shot.pixels[(side / 2 * side + side / 2) * 4 ..][0..3];
     if (support.printMode()) std.debug.print("\n[water detail] the middle is {any}\n", .{middle.*});
     return middle[2] > 60 and middle[2] > 2 * @as(u32, middle[0]);
+}
+
+test "water detail: a window draws it for the sun of its picture quality, however wide the scene's own is" {
+    for ([_]rendering_settings.Resolution.Quality{ .standard, .balanced, .low }) |quality| {
+        var window: first_use.Window = undefined;
+        try window.initOn(false);
+        defer window.deinit();
+        const owner = &window.slab.renderer.pipeline;
+        try fixture.needsAll(owner);
+        try flood(&window);
+        const world = &window.slab.world;
+        const suns = world.entitiesWith(components.LightComponent);
+        try testing.expect(suns.len > 0);
+        for (suns) |sun| world.getComponentMut(sun, components.LightComponent).?.shadow_softness = 3;
+        window.settings.resolution = .{ .quality = quality };
+        try window.settle();
+        try testing.expect(try isBlue(&window));
+        try testing.expectEqual(quality == .standard, owner.soft_sun);
+        // The one for a wide sun would draw a hard one as well, and for good: more of a shader for the same picture.
+        const waters = &owner.water;
+        const hdr = !waters.has(owner, .over, false);
+        try testing.expect(waters.slotOf(owner, .over, hdr).pipeline != null);
+        try testing.expectEqual(waters.slotOf(owner, .over, hdr).pipeline, waters.own(owner, .over, hdr));
+    }
 }
