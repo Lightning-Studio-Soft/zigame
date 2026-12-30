@@ -167,6 +167,10 @@ const Setup = struct {
     deaths: u32 = 0,
     /// How the draws are laid out.
     way: kept_tests.Way = .here,
+    /// How far off from the middle of the world all of it is.
+    off: math.Vec = math.vec3(0, 0, 0),
+    /// The thing wears a coat of fur.
+    coat: bool = false,
 };
 
 /// Draw `mover` on two frames, the pictures and the vectors apart.
@@ -182,12 +186,17 @@ fn follow(mover: scenes.Mover, setup: Setup) !Reading {
     if (setup.from_rest) for ([_]*scenes.Scene{ &pictures, &motion }) |scene| {
         scene.world.getComponentMut(scene.thing, components.Morph).?.weights[0] = 0;
     };
+    for ([_]*scenes.Scene{ &pictures, &motion }) |scene| {
+        if (setup.coat) try scene.world.setComponent(scene.thing, components.Fur, .{ .length = 0.1 });
+        scene.carryOff(setup.off);
+    }
     var plain = pictures.renderer(device);
     defer plain.deinit();
     var renderer = motion.renderer(device);
     defer renderer.deinit();
     setup.way.take(&renderer);
-    const second = pictures.camera();
+    var second = pictures.camera();
+    second.pos += setup.off;
     var first = second;
     first.pos[0] -= setup.camera_step;
     const before = try pictures.draw(&plain, device, first);
@@ -310,6 +319,19 @@ test "motion vectors of a crowd are the same where a wall hides some of it, and 
         errdefer std.debug.print("\n[{t} behind a wall] none of it is hidden: it proves nothing\n", .{mover});
         try std.testing.expect(most_hidden > 0);
     }
+}
+
+test "motion vectors far out in a world are of every pixel too" {
+    // A place has no digits left there for less than a millimetre, so the two passes have to round it the same way.
+    var lost: usize = 0;
+    for ([_]scenes.Mover{ .body, .limb, .crowd, .crowd_walk, .crowd_card, .outline, .body }, [_]bool{ false, false, false, false, false, false, true }) |mover, coat| {
+        const reading = try follow(mover, .{ .off = math.vec3(9000, 0, 9000), .coat = coat });
+        if (reading.covered > 400 and reading.missed * 50 < reading.covered) continue;
+        lost += 1;
+        std.debug.print("\nnot followed far out, a coat {}: ", .{coat});
+        reading.print(mover);
+    }
+    try std.testing.expectEqual(@as(usize, 0), lost);
 }
 
 test "motion vectors hold under a moving camera, and with a reflection probe drawing in between" {

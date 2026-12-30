@@ -32,7 +32,7 @@ const HEAVY_BEND: f32 = 1.3;
 fn fur_heavy(state: vec2<f32>) -> f32 { return max(smoothstep(0.0, 0.6, state.x), 0.45 * state.y); }
 
 struct Shell {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
