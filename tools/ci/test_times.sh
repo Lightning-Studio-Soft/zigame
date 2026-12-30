@@ -2,10 +2,11 @@
 # Says what the files `-Dtest-times=<dir>` wrote tell (docs/TESTING.md -> "Shards"): for each
 # shard, whether it finished, and if not, the test it was in when it stopped; each test that
 # ended its process (a crash the build runner restarted after); then how many tests of each file
-# `-Dtest-seconds` left no time for; then the slowest tests; then the most memory each shard held,
+# `-Dtest-seconds` left no time for; a warning on the run's page with the change's own tests
+# (`-Dtest-own`) that did not start; then the slowest tests; then the most memory each shard held,
 # and the tests that added to it or raised its peak the most.
 #
-#   tools/ci/test_times.sh <dir> [how many slowest and memory, default 25]
+#   tools/ci/test_times.sh <dir> [how many slowest and memory, default 25] [the file of own tests]
 #
 # A times file has `# started <name>` as each test starts, `<nanoseconds>\t<name>` when it ends and
 # `# left <name>` for one left out; next to it `<shard>.tsv.cpu` has a line a test, its fifth and
@@ -13,8 +14,9 @@
 # after their tests, even after a time-out, and upload the files.
 set -uo pipefail
 
-dir="${1:?usage: tools/ci/test_times.sh <dir> [how many slowest]}"
+dir="${1:?usage: tools/ci/test_times.sh <dir> [how many slowest] [own tests]}"
 slowest="${2:-25}"
+own="${3:-}"
 shopt -s nullglob
 files=("$dir"/*.tsv)
 if [ ${#files[@]} = 0 ]; then
@@ -42,6 +44,18 @@ left="$(grep -h '^# left ' "${files[@]}" | cut -c8- || true)"
 if [ -n "$left" ]; then
     echo "$(wc -l <<< "$left" | tr -d ' ') tests had no time left here (-Dtest-seconds); the nightly run has them:"
     sed -E 's/\.(test|decltest)\..*//' <<< "$left" | sort | uniq -c | sort -k1,1nr -k2 | awk '{ printf "  %d  %s\n", $1, $2 }'
+fi
+
+# A green run says nothing of these, so it names them where one looks. A `%` in a name would be
+# read as an escape.
+if [ -n "$own" ] && [ -s "$own" ]; then
+    grep . "$own" | grep -vxFf <(grep -h '^# started ' "${files[@]}" | cut -c11-) | sed 's/%/%25/g' |
+        awk -v of="$(grep -c . "$own")" '
+            { if (NR <= 20) names = names (NR > 1 ? " | " : "") $0 }
+            END {
+                if (NR > 20) names = names " | and " NR - 20 " more"
+                if (NR > 0) print "::warning title=New or changed tests that did not run::" NR " of " of ", for want of time or because Linux does not build them: " names
+            }'
 fi
 
 echo "the slowest $slowest:"

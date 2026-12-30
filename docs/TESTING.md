@@ -2766,6 +2766,10 @@ that run's ratio to it in the file's module.
 tests for that long, and the files are dealt and run in the order of the `-Dtest-filter` words that
 pick them, so what is left out is what the last words name. A test left out counts as skipped, and
 its line in the times file is `# left <name>`. It is how CI runs the tests nearest a change ("CI" below).
+With `-Dtest-own=<file>` the tests that file names, one whole name a line as the runner prints them,
+run before every file, each dealt to a process by itself: a file runs in its own order, so a slow
+test in it can leave the ones below no time. They have a time of their own, `-Dtest-own-seconds=<n>`,
+and the others' begins when they are done.
 
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
@@ -3399,14 +3403,23 @@ than the two minutes goes in only when its tests are short (15 seconds on averag
 the change's own family or imports a changed file. What was left out is the night's: the `changes`
 job's log names the files the plan had no time for, and the job's last step the files whose tests did
 not start.
+
+**A change's own tests run before all of these:** the ones it adds, then the ones it edits, each by
+itself (`-Dtest-own`). `tools/ci/own_tests.sh` reads their names from the diff, and the plan takes a
+changed test file in whether it fits or not. None of them starts after four minutes, and the two
+minutes of the others begin when they are done: slow new tests take no time from the tests that always
+run. One that did not start, because the ones before it took too long or because Linux does not build
+it, is named in a warning on the run's page: the job is green all the same, and says nothing about that
+test. Run it by hand:
+`tools/zig build test:engine -Dtest-filter=<its file>`.
 `tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). For any change under `src/`
 it adds the tests that hold a budget or a whole list over one of the engine's tables (recipes, features,
 components, settings, tools, commands), because a row added anywhere can break one of them, and the tests
 that read all of `src/`, which a line in any file can break: `tools/ci/plan.sh --tables` prints them all.
-They run first and count as no change (`--also`), so the tests named like them stay as far away as they
-are. A new test of either kind goes in that list, in a file that takes a second or two. The recorded picture
-of the features sheet comes with a change to `src/project/features.zig` alone. To see what a
-change would run by its imports alone:
+They come before the changed files and count as no change (`--also`), so the tests named like them stay
+as far away as they are. A new test of either kind goes in that list, in a file that takes a second or
+two. The recorded picture of the features sheet comes with a change to `src/project/features.zig` alone.
+To see what a change would run by its imports alone:
 
 ```bash
 tools/graph plan --tier all --shards 1 --procs 4 --budget 120 \

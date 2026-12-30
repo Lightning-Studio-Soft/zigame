@@ -63,6 +63,8 @@ jobs:
       near: ${{ steps.plan.outputs.near || 'false' }}
       near_tests: ${{ steps.plan.outputs.near_tests }}
       near_filters: ${{ steps.plan.outputs.near_filters }}
+      # The names of the tests the change adds or edits, one a line.
+      near_own: ${{ steps.pick.outputs.near_own }}
       # The `linux checks` job, and what it runs.
       checks: ${{ steps.modes.outputs.checks }}
       binary: ${{ steps.modes.outputs.binary }}
@@ -96,13 +98,19 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           : > changed.txt
+          before=
           case "$EVENT" in
-            pull_request) git diff --no-renames --name-only HEAD^1 HEAD > changed.txt ;;
+            pull_request) before=HEAD^1 ;;
             push)
-              if git fetch -q --depth=1 origin "$BEFORE"; then git diff --no-renames --name-only "$BEFORE" HEAD > changed.txt
+              if git fetch -q --depth=1 origin "$BEFORE"; then before="$BEFORE"
               else echo "no commit '$BEFORE' to compare with, so everything runs"; fi
               ;;
           esac
+          if [ -n "$before" ]; then
+            git diff --no-renames --name-only "$before" HEAD > changed.txt
+            git diff -M -U0 "$before" HEAD -- 'src/*.zig' | bash tools/ci/own_tests.sh > own.txt
+            { echo 'near_own<<end of the own tests'; cat own.txt; echo 'end of the own tests'; } >> "$GITHUB_OUTPUT"
+          fi
           bash tools/ci/changes.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
 
       # The scripts' own tests take half a minute, which every job waits for: they run when a script
@@ -187,9 +195,11 @@ jobs:
         continue-on-error: true
 
   # The tests nearest the change, of both tiers in one binary (`test:engine`), on Mesa's software
-  # Vulkan driver, lavapipe: the changed files' own tests first, then the files that import one, as
-  # `changes` planned them. No test starts after two minutes (`-Dtest-seconds`), as one nobody has
-  # timed may be slow; the last step says which files had tests left, for the nightly run.
+  # Vulkan driver, lavapipe: the tests the change adds or edits first, each by itself
+  # (`-Dtest-own`), then the changed files' other tests and the files that import one, as `changes`
+  # planned them. None of the first starts after four minutes, and none of the others after two more
+  # (`-Dtest-seconds`), as a test nobody has timed may be slow; the last step says which files had
+  # tests left, for the nightly run, and warns on the run's page of the change's own that did not start.
   # ZIGAME_ADAPTER=software takes lavapipe and fails a GPU test when there is none, where it would
   # skip; SDL's offscreen video gives the HUD and the editor's panes the window they draw through.
   near:
@@ -197,7 +207,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.near == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: vulkan
@@ -218,18 +228,21 @@ jobs:
         uses: ./.github/actions/zig-setup
 
       # `-j4` runs the four processes at once: unasked, zig build runs one step fewer than the cores.
-      # retry.sh stops a run that goes silent after 20 minutes, and prints every process still alive.
+      # retry.sh stops the run 25 minutes after its start, and prints every process still alive: two or
+      # so to compile, four and two in which tests start, and the last of each may take seven.
       - name: The ${{ needs.changes.outputs.near_tests }} tests nearest the change
-        timeout-minutes: 22
+        timeout-minutes: 27
         env:
           FILTERS: ${{ needs.changes.outputs.near_filters }}
+          OWN: ${{ needs.changes.outputs.near_own }}
         run: |
+          printf '%s\n' "$OWN" > "$RUNNER_TEMP/own.txt"
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1200 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-own="$RUNNER_TEMP/own.txt" -Dtest-own-seconds=240 -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
-        run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times"
+        run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times" 25 "$RUNNER_TEMP/own.txt"
 
   # Everything else a change can need, on Linux, what fails most often first. It saves Linux's build
   # cache, so on the runs that save it (tools/ci/modes.sh) it builds all of this.

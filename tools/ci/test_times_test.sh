@@ -106,6 +106,20 @@ expect "each file once" "  1  e.chat_tests"
 bash tools/ci/test_times.sh "$scratch/times" > "$scratch/out" 2>&1
 refuse "a run with none left says nothing of it" "no time left"
 
+# Of the change's own tests one ran, one was left and one is not in the binary.
+printf 'e.chat_tests.test.one\ne.chat_tests.test.two\nw.pipe_tests.test.100%% of it, "whole"\n' > "$scratch/own"
+bash tools/ci/test_times.sh "$scratch/left" 25 "$scratch/own" > "$scratch/out" 2>&1
+expect "the change's own tests that did not run are a warning" '::warning title=New or changed tests that did not run::2 of 3, for want of time or because Linux does not build them: e.chat_tests.test.two | w.pipe_tests.test.100%25 of it, "whole"'
+printf 'e.chat_tests.test.one\ng.one\n' > "$scratch/own"
+bash tools/ci/test_times.sh "$scratch/left" 25 "$scratch/own" > "$scratch/out" 2>&1
+refuse "none when all of them ran" "::warning"
+printf '\n' > "$scratch/own"
+bash tools/ci/test_times.sh "$scratch/left" 25 "$scratch/own" > "$scratch/out" 2>&1
+refuse "none for a change with no test" "::warning"
+for i in $(seq 23); do echo "e.chat_tests.test.number $i"; done > "$scratch/own"
+bash tools/ci/test_times.sh "$scratch/left" 25 "$scratch/own" > "$scratch/out" 2>&1
+if grep -q '^::warning .*::23 of 23, .*number 20 | and 3 more$' "$scratch/out"; then passed=$((passed + 1)); else echo "FAIL a long list is cut"; cat "$scratch/out"; failed=$((failed + 1)); fi
+
 # A whole tier's times, more than a pipe holds, and a short list: the list stops early, and the
 # summary still exits 0 (a `sort | head` under pipefail exits 141 when head stops reading).
 mkdir -p "$scratch/many"

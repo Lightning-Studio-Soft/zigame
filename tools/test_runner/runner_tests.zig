@@ -430,12 +430,54 @@ test "--seconds starts no test once its time is up, and --first says which run b
         for (nearest_first, served.names.items) |wanted, name| try expect(std.mem.indexOf(u8, name, wanted) != null);
         try expectEqual(fixture_skips, countOf(served.statuses.items, .skip));
         try expectEqual(@as(usize, 1), countOf(served.statuses.items, .fail));
+
+        // Two that `--own` names come before all of them, and the others stay in that order.
+        const last = served.names.items[nearest_first.len - 1];
+        const fifth = served.names.items[4];
+        const own = try std.fmt.allocPrint(allocator, "{s}\n{s}\n", .{ last, fifth });
+        defer allocator.free(own);
+        try rig.tmp.dir.writeFile(io, .{ .sub_path = "own.txt", .data = own });
+        const own_arg = try std.fmt.allocPrint(allocator, "--own={s}{c}own.txt", .{ rig.root, std.fs.path.sep });
+        defer allocator.free(own_arg);
+        var changed = try serve(&rig, null, "own-first", &.{ own_arg, first_arg, "--seconds=3600" });
+        defer changed.deinit();
+        try expectEqual(nearest_first.len, changed.names.items.len);
+        try testing.expectEqualStrings(last, changed.names.items[0]);
+        try testing.expectEqualStrings(fifth, changed.names.items[1]);
+        try testing.expectEqualStrings(served.names.items[0], changed.names.items[2]);
+        try testing.expectEqualStrings(served.names.items[5], changed.names.items[6]);
     }
 
     // The third takes longer than the second they all have (on a machine so busy
     // that the ones before it do, fewer run): every one after it is left, the
     // failing one too.
     try rig.environ.put("FIXTURE_HOLD_MS", "1100");
+    {
+        // The slow one and the next are the change's own, with a second for them: the next is
+        // left, and the others still have all of their time.
+        var all = try serve(&rig, null, "names", &.{first_arg});
+        defer all.deinit();
+        const slow = all.names.items[2];
+        const next = all.names.items[3];
+        const own = try std.fmt.allocPrint(allocator, "{s}\n{s}\n", .{ slow, next });
+        defer allocator.free(own);
+        try rig.tmp.dir.writeFile(io, .{ .sub_path = "slow.txt", .data = own });
+        const own_arg = try std.fmt.allocPrint(allocator, "--own={s}{c}slow.txt", .{ rig.root, std.fs.path.sep });
+        defer allocator.free(own_arg);
+        var changed = try serve(&rig, null, "own-second", &.{ own_arg, "--own-seconds=1", first_arg, "--seconds=3600" });
+        defer changed.deinit();
+        try testing.expectEqualStrings(slow, changed.names.items[0]);
+        try expectEqual(Status.pass, changed.statuses.items[0]);
+        try testing.expectEqualStrings(next, changed.names.items[1]);
+        try expectEqual(Status.skip, changed.statuses.items[1]);
+        try expectEqual(fixture_skips + 1, countOf(changed.statuses.items, .skip));
+        try expectEqual(@as(usize, 1), countOf(changed.statuses.items, .fail));
+
+        // The others' second begins when the own ones are done, the slow one of more than a second too.
+        var after = try serve(&rig, null, "others-second", &.{ own_arg, first_arg, "--seconds=1" });
+        defer after.deinit();
+        for (after.statuses.items[0..3]) |status| try expectEqual(Status.pass, status);
+    }
     var served = try serve(&rig, null, "a-second", &.{ first_arg, "--seconds=1", times_arg });
     defer served.deinit();
     try expectEqual(nearest_first.len, served.names.items.len);

@@ -7,6 +7,10 @@
 //!   --weights=<file>  what the heaviest files (or tests) cost, dealt out first
 //!   --first=<file>    words, one a line: the files are dealt, and run, in the
 //!                     order of the first word their tests' names hold
+//!   --own=<file>      tests' whole names, one a line: each is dealt by itself
+//!                     and run before every file, and the others' --seconds
+//!                     begin after them
+//!   --own-seconds=<n> start none of those once the first one started n seconds ago
 //!   --seconds=<n>     start no test once the first one started n seconds ago:
 //!                     each one left counts as skipped, and `--times` names it
 //!   --world=<dir>     this process's own temp folder, home, app-data and XDG
@@ -96,10 +100,16 @@ var times_offset: u64 = 0;
 /// Where `--times` puts each test's cost (`recordUsage`), and how far it has written.
 var usage_file: ?Io.File = null;
 var usage_offset: u64 = 0;
-/// `--seconds`: how long after its first test started this process still starts
-/// one, and when that was.
-var starts_within_ns: ?u64 = null;
-var first_test_started: ?Io.Clock.Timestamp = null;
+/// How long after its first test started this process still starts one, and when
+/// that was. The tests `--own` names, the first `own_count` of `selection`, have a
+/// time of their own (`--own-seconds`), and the others' (`--seconds`) begins after it.
+const StartTime = struct {
+    within_ns: ?u64 = null,
+    first: ?Io.Clock.Timestamp = null,
+};
+var own_time: StartTime = .{};
+var others_time: StartTime = .{};
+var own_count: usize = 0;
 /// When this process began its tests, and what it had spent by then.
 var process_started: Io.Clock.Timestamp = undefined;
 var process_usage: usage.Sample = .{};
@@ -135,6 +145,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     var opt_cache_dir: ?[]const u8 = null;
     var weights_path: ?[]const u8 = null;
     var first_path: ?[]const u8 = null;
+    var own_path: ?[]const u8 = null;
     var world_path: ?[]const u8 = null;
     var times_path: ?[]const u8 = null;
 
@@ -153,10 +164,16 @@ pub fn main(init: std.process.Init.Minimal) void {
             weights_path = arg["--weights=".len..];
         } else if (std.mem.startsWith(u8, arg, "--first=")) {
             first_path = arg["--first=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--own=")) {
+            own_path = arg["--own=".len..];
         } else if (std.mem.startsWith(u8, arg, "--seconds=")) {
             const seconds = std.fmt.parseUnsigned(u32, arg["--seconds=".len..], 10) catch
                 fatal("{s}: not a number of seconds", .{arg});
-            starts_within_ns = @as(u64, seconds) * std.time.ns_per_s;
+            others_time.within_ns = @as(u64, seconds) * std.time.ns_per_s;
+        } else if (std.mem.startsWith(u8, arg, "--own-seconds=")) {
+            const seconds = std.fmt.parseUnsigned(u32, arg["--own-seconds=".len..], 10) catch
+                fatal("{s}: not a number of seconds", .{arg});
+            own_time.within_ns = @as(u64, seconds) * std.time.ns_per_s;
         } else if (std.mem.startsWith(u8, arg, "--world=")) {
             world_path = arg["--world=".len..];
         } else if (std.mem.startsWith(u8, arg, "--times=")) {
@@ -171,7 +188,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         fuzz_abi.fuzzer_init(.fromSlice(cache_dir));
     }
 
-    selection = selectTests(weights_path, first_path);
+    selection = selectTests(weights_path, own_path, first_path);
     if (builtin.os.tag == .windows) leftovers.dieWithThisProcess();
     test_environ = if (world_path) |path| world.enter(init.environ, path) else init.environ;
     if (times_path) |path| openTimes(path);
@@ -186,7 +203,7 @@ pub fn main(init: std.process.Init.Minimal) void {
 }
 
 /// This shard's tests: `shard.zig`'s split of the whole binary.
-fn selectTests(weights_path: ?[]const u8, first_path: ?[]const u8) []const u32 {
+fn selectTests(weights_path: ?[]const u8, own_path: ?[]const u8, first_path: ?[]const u8) []const u32 {
     const gpa = std.heap.page_allocator;
     const test_fns = builtin.test_functions;
     const names = gpa.alloc([]const u8, test_fns.len) catch @panic("OOM");
@@ -202,24 +219,40 @@ fn selectTests(weights_path: ?[]const u8, first_path: ?[]const u8) []const u32 {
             fatal("--weights={s}: {t} (each line is <nanoseconds>, a tab, a test's name)", .{ path, err });
     }
     defer if (weights) |*list| list.deinit(gpa);
-    // The words point into the file's bytes, which live as long too.
-    var first: std.ArrayList([]const u8) = .empty;
+    var own = linesOf(gpa, "--own", own_path);
+    defer own.deinit(gpa);
+    var first = linesOf(gpa, "--first", first_path);
     defer first.deinit(gpa);
-    if (first_path) |path| {
-        const bytes = Io.Dir.cwd().readFileAlloc(runner_threaded_io, path, gpa, .limited(1 << 20)) catch |err|
-            fatal("--first={s}: {t}", .{ path, err });
-        var words = std.mem.tokenizeAny(u8, bytes, "\r\n");
-        while (words.next()) |word| first.append(gpa, word) catch @panic("OOM");
+    const picked = shard_mod.select(gpa, names, shard, if (weights) |*list| list else null, .{ .own = own.items, .first = first.items }) catch @panic("OOM");
+    for (picked) |index| {
+        const own_one = for (own.items) |name| {
+            if (std.mem.eql(u8, name, names[index])) break true;
+        } else false;
+        if (!own_one) break;
+        own_count += 1;
     }
-    return shard_mod.select(gpa, names, shard, if (weights) |*list| list else null, first.items) catch @panic("OOM");
+    return picked;
 }
 
-/// Whether `--seconds` have gone since this process's first test started: then
-/// no more start. The first always runs, however slow the machine is to get here.
-fn timeIsUp() bool {
-    const within = starts_within_ns orelse return false;
-    const since = first_test_started orelse {
-        first_test_started = now();
+/// The lines of the file `flag` names, none without one. They point into its
+/// bytes, which live as long as the process.
+fn linesOf(gpa: std.mem.Allocator, flag: []const u8, named: ?[]const u8) std.ArrayList([]const u8) {
+    var list: std.ArrayList([]const u8) = .empty;
+    const path = named orelse return list;
+    const bytes = Io.Dir.cwd().readFileAlloc(runner_threaded_io, path, gpa, .limited(1 << 20)) catch |err|
+        fatal("{s}={s}: {t}", .{ flag, path, err });
+    var lines = std.mem.tokenizeAny(u8, bytes, "\r\n");
+    while (lines.next()) |line| list.append(gpa, line) catch @panic("OOM");
+    return list;
+}
+
+/// Whether the time to start the test at `place` of `selection` is over. The first
+/// one always runs, however slow the machine is to get here.
+fn timeIsUp(place: usize) bool {
+    const time = if (place < own_count) &own_time else &others_time;
+    const within = time.within_ns orelse return false;
+    const since = time.first orelse {
+        time.first = now();
         return false;
     };
     return elapsedSince(since) >= within;
@@ -824,7 +857,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 const index = try server.receiveBody_u32();
                 if (index >= selection.len) panic("run_test {d}: this shard has {d} tests", .{ index, selection.len });
                 const test_fn = builtin.test_functions[selection[index]];
-                if (timeIsUp()) {
+                if (timeIsUp(index)) {
                     try server.serveStringMessage(.test_started, &.{});
                     recordLeft(test_fn.name);
                     try server.serveTestResults(.{
@@ -989,13 +1022,13 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
     if (sharded) std.debug.print("shard {d}/{d}: {d} of {d} tests\n", .{ shard.number, shard.count, selection.len, test_fn_list.len });
 
     var leaks: usize = 0;
+    var left_count: usize = 0;
     for (selection, 0..) |test_index, place| {
         const test_fn = test_fn_list[test_index];
-        if (timeIsUp()) {
-            for (selection[place..]) |left| recordLeft(test_fn_list[left].name);
-            skip_count += selection.len - place;
-            std.debug.print("{d} tests had no time left: they did not run\n", .{selection.len - place});
-            break;
+        if (timeIsUp(place)) {
+            recordLeft(test_fn.name);
+            left_count += 1;
+            continue;
         }
         testing.allocator_instance = .init(std.heap.page_allocator, .{
             .canary = 0xc3a701ba,
@@ -1060,6 +1093,8 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
     root_node.end();
     world.leave();
     if (sharded) std.debug.print("shard {d}/{d}: ", .{ shard.number, shard.count });
+    if (left_count > 0) std.debug.print("{d} tests had no time left: they did not run\n", .{left_count});
+    skip_count += left_count;
     if (ok_count == selection.len) {
         std.debug.print("All {d} tests passed.\n", .{ok_count});
     } else {
