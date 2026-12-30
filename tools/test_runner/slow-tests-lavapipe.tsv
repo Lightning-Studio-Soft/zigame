@@ -74,6 +74,7 @@
 71966464637	editor.publish_sheet_tests
 71818965365	editor.gate13_tests
 70593781273	procgen.terrain_window_tests
+70126908674	editor.checkpoint_pictures_ui_tests
 68720209681	editor.type_scale_tests
 66149680470	gpu.bounced_light_tests
 66098086704	editor.gate12_tests
@@ -307,7 +308,6 @@
 12153600153	ops.film_fall_tests
 12143620300	procgen.chunk_world_tests
 11974524407	editor.errors_for_humans_tests
-11831862707	editor.checkpoint_pictures_ui_tests
 11822551611	ops.ground_chunks_tests
 11782372933	gpu.effects_small_tests
 11781060783	ops.moving_platform_tests
