@@ -15,6 +15,7 @@ const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/world.zig").Entity;
 const support = @import("trace_test_support.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const gltf = @import("../assets/gltf.zig");
@@ -1456,15 +1457,33 @@ test "light_picture: a dull floor under a window has no light of the sky behind 
 
 /// A closed hall ninety metres long with four lamp panels in the half that is close.
 fn longHall(world: *World) !void {
+    _ = try hallOf(world, true);
+}
+
+/// Its end wall is `closed`, or stands far behind the hall. That wall.
+fn hallOf(world: *World, closed: bool) !Entity {
     const wall = components.MaterialComponent{ .base_color = .{ 0.95, 0.95, 0.95, 1 }, .roughness = 1 };
     try stand(world, "cube", .{ 0, -0.15, -40 }, .{ 8.6, 0.3, 90 }, 0, wall);
     try stand(world, "cube", .{ 0, 5.15, -40 }, .{ 8.6, 0.3, 90 }, 0, wall);
     for ([_]f32{ -4.15, 4.15 }) |x| try stand(world, "cube", .{ x, 2.5, -40 }, .{ 0.3, 5, 90 }, 0, wall);
-    for ([_]f32{ -85.15, 5.15 }) |z| try stand(world, "cube", .{ 0, 2.5, z }, .{ 8.6, 5.6, 0.3 }, 0, wall);
+    try stand(world, "cube", .{ 0, 2.5, 5.15 }, .{ 8.6, 5.6, 0.3 }, 0, wall);
     var shines = wall;
     shines.emissive = .{ 1, 1, 1, 1 };
     shines.emissive_strength = 3;
     for (0..4) |panel| try stand(world, "cube", .{ 0, 4.97, -3 - 15 * @as(f32, @floatFromInt(panel)) }, .{ 2, 0.04, 2 }, 0, shines);
+    const end = try world.createEntity();
+    try world.setComponent(end, Transform, endOf(closed));
+    var shape = components.MeshRenderer{};
+    shape.setMesh("cube");
+    try world.setComponent(end, components.MeshRenderer, shape);
+    try world.setComponent(end, components.MaterialComponent, wall);
+    const dark = try world.createEntity();
+    try world.setComponent(dark, components.LightComponent, .{ .kind = .directional, .intensity = 0 });
+    return end;
+}
+
+fn endOf(closed: bool) Transform {
+    return .{ .position = math.vec3(0, 2.5, if (closed) -85.15 else -185), .scale = math.vec3(8.6, 5.6, 0.3) };
 }
 
 // ⚠ A still picture of this hall sent all of its rays in one go, nine times 64 after each other from every texel: more than a
@@ -1479,14 +1498,9 @@ test "light_picture: a still picture's far rays go out a few at a time, and how 
         var world = World.init(allocator);
         defer world.deinit();
         try longHall(&world);
-        const dark = try world.createEntity();
-        try world.setComponent(dark, components.LightComponent, .{ .kind = .directional, .intensity = 0 });
         const sky = try world.createEntity();
         try world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 1, 1, 1, 1 }, .bounced_light = quality });
         const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 2.8, 0), math.vec3(0, 2.8, -65));
-        // The first one that a renderer draws may be a step of 255 off here and there: it has none before it whose places beside
-        // those with rays still say what the probes have there.
-        allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), screen[0], screen[1], 0, null));
         const picture = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), screen[0], screen[1], 0, null);
         defer allocator.free(picture);
         const made = &renderer.light_picture.?;
@@ -1512,6 +1526,43 @@ test "light_picture: a still picture's far rays go out a few at a time, and how 
     }
 }
 
+// ⚠ Rays read the pictures of a probe that had learned nothing yet, and those had its light of the still before: at `high` a step of 255 here and there,
+// and other ones after every still.
+test "light_picture: a still picture has nothing of the one before it, whose hall was open where this one is closed" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const screen = [2]u32{ 96, 64 };
+    const device = try headless.sharedDevice();
+    // The hall as it was, open at its end, the same one closed, and then what a renderer shows of that one that has drawn nothing before.
+    var pictures: [3][]u8 = undefined;
+    var drawn: usize = 0;
+    defer for (pictures[0..drawn]) |picture| allocator.free(picture);
+    for ([_][]const bool{ &.{ false, true }, &.{true} }) |stills| {
+        var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        var world = World.init(allocator);
+        defer world.deinit();
+        const end = try hallOf(&world, stills[0]);
+        const sky = try world.createEntity();
+        try world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 1, 1, 1, 1 }, .bounced_light = .high });
+        const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 2.8, 0), math.vec3(0, 2.8, -65));
+        for (stills) |closed| {
+            try world.setComponent(end, Transform, endOf(closed));
+            pictures[drawn] = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), screen[0], screen[1], 0, null);
+            drawn += 1;
+        }
+    }
+    var changed: usize = 0;
+    var off: usize = 0;
+    for (0..screen[0] * screen[1]) |pixel| {
+        const at = pixel * 4;
+        changed += @intFromBool(!std.mem.eql(u8, pictures[0][at..][0..3], pictures[2][at..][0..3]));
+        off += @intFromBool(!std.mem.eql(u8, pictures[1][at..][0..3], pictures[2][at..][0..3]));
+    }
+    errdefer std.debug.print("closing the hall changes {d} pixels; after a picture of the open one {d} are other than without\n", .{ changed, off });
+    try testing.expect(changed > screen[0] * screen[1] / 20);
+    try testing.expectEqual(0, off);
+}
+
 // ⚠ To the shaders a window's first picture is one that stands alone, as a still picture is, but it has no room for what its texels
 // have found between two parts.
 test "light_picture: a window's first picture of a hall is the same however its far rays are cut" {
@@ -1520,8 +1571,6 @@ test "light_picture: a window's first picture of a hall is the same however its 
     const now = try live_tests.Live.init();
     defer now.deinit();
     try longHall(&now.world);
-    const dark = try now.world.createEntity();
-    try now.world.setComponent(dark, components.LightComponent, .{ .kind = .directional, .intensity = 0 });
     const sky = try now.world.createEntity();
     try now.world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 1, 1, 1, 1 }, .bounced_light = .low });
     now.from = .lookingAt(math.vec3(0, 2.8, 0), math.vec3(0, 2.8, -65));
