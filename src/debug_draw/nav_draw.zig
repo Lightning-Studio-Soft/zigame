@@ -4,6 +4,9 @@
 //!
 //! It draws the mesh that is there and builds nothing: `ops/nav_ops.zig`
 //! `show` has it built, and says which one through the hidden `Shown`.
+//!
+//! To follow a hill takes thousands of looks at the ground. So it is kept as it
+//! was drawn, and drawn anew when it is another one or is seen from elsewhere.
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const mesh_mod = @import("../nav/mesh.zig");
@@ -18,7 +21,9 @@ const components = @import("../components/mod.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const Shown = @import("../nav/shown.zig").Shown;
 const Lay = @import("../nav/lay.zig").Lay;
+const Settings = @import("../nav/settings.zig").Settings;
 const World = @import("../ecs/world.zig").World;
+const overlay_batch = @import("../gpu/overlay_batch.zig");
 const pen_mod = @import("pen.zig");
 
 const Mesh = mesh_mod.Mesh;
@@ -63,8 +68,52 @@ const Near = struct {
     }
 };
 
+/// All that decides how the ground comes out. `Mesh.digest` stands for what its
+/// tiles are made of, `Mesh.revision` for the order they are drawn in.
+const Look = struct {
+    view: pen_mod.View,
+    lay: Lay,
+    settings: Settings,
+    digest: u64,
+    revision: u64,
+};
+
+/// The ground as it was last drawn, for the next picture of the same.
+pub const Kept = struct {
+    allocator: std.mem.Allocator,
+    look: ?Look = null,
+    lines: std.ArrayList(overlay_batch.Vertex) = .empty,
+    triangles: std.ArrayList(overlay_batch.Vertex) = .empty,
+    shapes: u32 = 0,
+    /// Vertices the pen could still draw before it, and whether those were too few.
+    budget: usize = 0,
+    truncated: bool = false,
+    /// How often the ground was drawn anew.
+    drawn: u32 = 0,
+
+    pub fn init(allocator: std.mem.Allocator) Kept {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Kept) void {
+        self.lines.deinit(self.allocator);
+        self.triangles.deinit(self.allocator);
+    }
+
+    fn count(self: *const Kept) usize {
+        return self.lines.items.len + self.triangles.items.len;
+    }
+
+    /// Whether a pen with `budget` left would draw just this.
+    fn is(self: *const Kept, look: *const Look, budget: usize) bool {
+        const own = &(self.look orelse return false);
+        if (!std.meta.eql(own.*, look.*)) return false;
+        return budget == self.budget or (!self.truncated and budget > self.count() + kept_back);
+    }
+};
+
 /// Draw it, the ground nearest to the eye first. Answers the shapes drawn.
-pub fn draw(pen: *Pen, world: *const World) !u32 {
+pub fn draw(pen: *Pen, world: *const World, kept: *Kept) !u32 {
     const carriers = world.entitiesWith(Shown);
     if (carriers.len == 0) return 0;
     const shown = world.getComponent(carriers[0], Shown).?.*;
@@ -74,7 +123,7 @@ pub fn draw(pen: *Pen, world: *const World) !u32 {
         .mesh = &shown.navigation.grounds.at(shown.ground).mesh,
         .lay = shown.lay,
     };
-    try drawing.ground();
+    try drawing.groundOnce(kept);
     try drawing.links();
     try drawing.placed(world);
     if (shown.plays) try drawing.agents(&shown);
@@ -116,6 +165,38 @@ const Drawing = struct {
     }
 
     // ─── The ground ──────────────────────────────────────────────────────────
+
+    /// The ground, from `kept` when it would come out the same.
+    fn groundOnce(self: *Drawing, kept: *Kept) !void {
+        const pen = self.pen;
+        const batch = pen.batch;
+        const look: Look = .{ .view = pen.view, .lay = self.lay, .settings = self.mesh.settings, .digest = self.mesh.digest, .revision = self.mesh.revision };
+        if (kept.is(&look, pen.budget)) {
+            try batch.lines.appendSlice(batch.allocator, kept.lines.items);
+            try batch.triangles.appendSlice(batch.allocator, kept.triangles.items);
+            pen.budget -= kept.count();
+            pen.truncated = pen.truncated or kept.truncated;
+            self.shapes += kept.shapes;
+            return;
+        }
+        kept.look = null;
+        kept.budget = pen.budget;
+        const lines = batch.lines.items.len;
+        const triangles = batch.triangles.items.len;
+        const shapes = self.shapes;
+        const truncated = pen.truncated;
+        pen.truncated = false;
+        defer pen.truncated = pen.truncated or truncated;
+        try self.ground();
+        kept.drawn += 1;
+        kept.truncated = pen.truncated;
+        kept.shapes = self.shapes - shapes;
+        kept.lines.clearRetainingCapacity();
+        kept.triangles.clearRetainingCapacity();
+        try kept.lines.appendSlice(kept.allocator, batch.lines.items[lines..]);
+        try kept.triangles.appendSlice(kept.allocator, batch.triangles.items[triangles..]);
+        kept.look = look;
+    }
 
     fn ground(self: *Drawing) !void {
         const side = self.mesh.settings.tileSize();

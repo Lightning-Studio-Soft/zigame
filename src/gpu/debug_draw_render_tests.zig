@@ -319,6 +319,14 @@ test "the debug draw is cheap next to the frame it draws over, and allocates not
     const delta_ms = debug_ms - baseline_ms;
     std.debug.print("debug draw: {d} vertices; {d:.3} ms/frame baseline, {d:.3} with it (delta {d:.3}); build {d:.3} ms\n", .{ vertices, baseline_ms, debug_ms, delta_ms, build_ms });
 
+    // Nothing moved, so the walkable ground was looked for and drawn once.
+    const viewer = fixture.session.nav_asking.viewer.?;
+    const looked_for = viewer.grounds.looked_for;
+    _ = overlay.prepare(fixture.session, debug_draw.Toggles.all, camera.camera(), width, height, 2);
+    try std.testing.expect(looked_for > 0);
+    try std.testing.expectEqual(looked_for, viewer.grounds.looked_for);
+    try std.testing.expectEqual(1, overlay.builder.ground.drawn);
+
     // The build allocates nothing once warm (what makes it safe per frame).
     var counting: CountingAllocator = .{ .inner = allocator };
     var warm = @import("debug_overlay.zig").DebugOverlay.init(counting.interface());

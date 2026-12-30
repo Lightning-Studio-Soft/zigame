@@ -62,6 +62,19 @@ const Due = struct {
     ahead: bool = false,
 };
 
+/// The first tile of a square and its last, x and z.
+pub const Square = [4]i32;
+
+/// The square of tiles somebody who looks on last asked for, all of it built.
+/// They ask before every picture, and mostly nothing has changed since.
+pub const Round = struct {
+    square: Square = @splat(0),
+    /// What `Mesh.revision` was then; null for no square.
+    revision: ?u64 = null,
+    /// Where its tiles are.
+    slots: std.ArrayList(u32) = .empty,
+};
+
 /// One mesh, with the tiles it still has to build.
 pub const Ground = struct {
     size: AgentSize,
@@ -74,8 +87,31 @@ pub const Ground = struct {
     used_at: u64,
     /// No other mesh of the level has this one, nor had it.
     serial: u32,
+    round: Round = .{},
+
+    /// Whether the tiles of `square` are the ones `round` has, with none to build.
+    pub fn hasRound(self: *const Ground, square: Square) bool {
+        const revision = self.round.revision orelse return false;
+        return revision == self.mesh.revision and std.meta.eql(square, self.round.square) and self.due.count() == 0 and !self.mesh.any_stale;
+    }
+
+    /// Note that all of `square` was asked for, so that the next who asks for it
+    /// need not look for its tiles. Where some are missing nothing is noted.
+    pub fn noteRound(self: *Ground, allocator: Allocator, square: Square) Allocator.Error!void {
+        self.round.revision = null;
+        self.round.slots.clearRetainingCapacity();
+        var z = square[1];
+        while (z <= square[3]) : (z += 1) {
+            if (!self.mesh.settings.hasGround(z)) continue;
+            var x = square[0];
+            while (x <= square[2]) : (x += 1) try self.round.slots.append(allocator, self.mesh.slotAt(x, z) orelse return);
+        }
+        self.round.square = square;
+        self.round.revision = self.mesh.revision;
+    }
 
     fn destroy(self: *Ground, allocator: Allocator) void {
+        self.round.slots.deinit(allocator);
         self.mesh.deinit();
         self.due.deinit(allocator);
         allocator.destroy(self);
@@ -114,6 +150,8 @@ pub const Grounds = struct {
     made: u32 = 0,
     built: u64 = 0,
     built_at: u64 = 0,
+    /// Tiles looked for by their place, for whoever asked, since the level was loaded.
+    looked_for: u64 = 0,
     warned: bool = false,
     warned_ahead: bool = false,
     warned_overfull: bool = false,
@@ -144,6 +182,7 @@ pub const Grounds = struct {
         self.made = 0;
         self.built = 0;
         self.built_at = 0;
+        self.looked_for = 0;
         self.warned = false;
         self.warned_ahead = false;
         self.warned_overfull = false;
@@ -467,6 +506,7 @@ pub const Grounds = struct {
         const ground = self.at(number);
         var works: std.ArrayList(Work) = .empty;
         defer works.deinit(self.allocator);
+        self.looked_for += places.len;
         for (places) |place| {
             if (!ground.mesh.settings.hasGround(place[1])) continue;
             if (ground.mesh.has(place[0], place[1])) {

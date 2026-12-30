@@ -391,6 +391,47 @@ test "navmesh question: somebody who looks on sees the level as it is now" {
     try testing.expectApproxEqAbs(@as(f32, 8), (try again.route(&.{}, from, to, 1, &turns)).metres, 0.05);
 }
 
+test "navmesh question: the ground round somebody who looks on is looked for once, until something changes" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    try house(&stage);
+    const world = &stage.fixture.world;
+    var own: system.Navigation = .init(testing.allocator, testing.allocator);
+    defer own.deinit();
+    const Look = struct {
+        /// Tiles looked for and tiles built for one picture from `eye`.
+        fn at(on: *Stage, navigation: *system.Navigation, eye: [3]f32) ![2]u64 {
+            const before = [2]u64{ navigation.grounds.looked_for, navigation.grounds.built };
+            var ask: Questions = try .ofOnlooker(navigation, &on.fixture.world, &reader, &on.pool);
+            const view = try ask.viewFor(&.{});
+            try ask.coverRound(&view, eye);
+            // What it is asked for is there, and nobody lets go of it.
+            const settings = &view.mesh.settings;
+            for ([_][2]f32{ .{ -15, -11 }, .{ 15, 11 }, .{ 4.6, 0 } }) |place| {
+                const slot = view.mesh.slotAt(settings.tileOf(place[0]), settings.tileOf(place[1])) orelse return error.TileMissing;
+                try testing.expectEqual(navigation.now, view.mesh.slots.items[slot].wanted_at);
+            }
+            return .{ navigation.grounds.looked_for - before[0], navigation.grounds.built - before[1] };
+        }
+    };
+    const first = try Look.at(&stage, &own, .{ 0, 2, 0 });
+    try testing.expect(first[0] > 12 and first[1] == first[0]);
+    // Wherever they go: it is the same square.
+    for ([_]f32{ 0, 0, 3, 9 }) |x| try testing.expectEqual([2]u64{ 0, 0 }, try Look.at(&stage, &own, .{ x, 2, 1 }));
+    // A box is put down: only the ground round it is made anew.
+    const crate = try stage.box(.{ 9, 0, 5 }, .{ 10, 1, 6 });
+    const changed = try Look.at(&stage, &own, .{ 0, 2, 0 });
+    try testing.expect(changed[0] == first[0] and changed[1] > 0 and changed[1] < first[1]);
+    try testing.expectEqual([2]u64{ 0, 0 }, try Look.at(&stage, &own, .{ 0, 2, 0 }));
+    world.destroyEntity(crate);
+    try testing.expectEqual(changed, try Look.at(&stage, &own, .{ 0, 2, 0 }));
+    // The level grows past the square.
+    _ = try stage.box(.{ 16, -1, -12 }, .{ 40, 0, 12 });
+    const grown = try Look.at(&stage, &own, .{ 0, 2, 0 });
+    try testing.expect(grown[0] > first[0] and grown[1] > 0);
+    try testing.expectEqual([2]u64{ 0, 0 }, try Look.at(&stage, &own, .{ 0, 2, 0 }));
+}
+
 test "navmesh question: somebody who looks on is answered for the size they name, however many they named before" {
     var stage = try Stage.init(1);
     defer stage.deinit();
