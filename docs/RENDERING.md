@@ -4488,7 +4488,8 @@ bounced_light.learn, once a picture, before anything is drawn
   distances as well. Whatever changes meanwhile goes first, as fast as ever. A film begins with a still's
   light and has no such rounds.
 - **A still is all but the same whichever rays its probes had first**, or two screenshots of one scene would show a
-  change where there is none. From the 48th on all rounds of a still's probe count alike
+  change where there is none. Of the still before it, in the same world or another, it has nothing at all.
+  From the 48th on all rounds of a still's probe count alike
   (`PROBE_ALIKE_STILL`). A new probe has 16 rounds to get clear of what it begins in (`opening_moves`). And
   what its rays met is seen from the wall behind it only as far as it is sure how far off that is (`blend_light`):
   beside a window's edge some of its rays go on past the wall, and halfway between the two, in the wall, all

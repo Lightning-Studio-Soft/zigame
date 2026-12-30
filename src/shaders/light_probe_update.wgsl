@@ -367,6 +367,11 @@ fn forget_probes(@builtin(global_invocation_id) id: vec3<u32>) {
     probe_places[id.x] = ProbePlace(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec4<f32>(0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec4<f32>(0.0), vec3<f32>(0.0), 0.0);
     textureStore(probe_texture, vec2<i32>(probe_state_texel(slot, level)), vec4<f32>(0.0));
     textureStore(probe_learns, probe_known_mean(slot, level), vec4<f32>(0.0));
+    // Its pictures too: rays read them before it has learned anything, and in a still they had its light of the still before.
+    for (var texel = 0; texel < 98; texel++) {
+        let below = vec2<i32>(texel % 7, texel / 7 % 7 + texel / 49 * i32(probe_shine_below()));
+        textureStore(probe_learns, probe_known_corner(slot, level) + below, vec4<f32>(0.0));
+    }
     for (var word = 0u; word < PROBE_SQUARES / 2u; word++) {
         probe_guides[id.x * (PROBE_SQUARES / 2u) + word] = 0u;
     }
