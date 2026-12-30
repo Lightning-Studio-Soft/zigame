@@ -239,9 +239,8 @@ fn frameWorld(world: *World) !void {
     ball_mesh.setMaterial("white");
     try world.setComponent(ball, components.MeshRenderer, ball_mesh);
     try world.setComponent(ball, components.Outline, .{});
-    const pond = try world.createNamedEntity("Pond");
-    try world.setComponent(pond, Transform, Transform.ident.translate(math.vec3(3, 0.2, 2)));
-    try world.setComponent(pond, components.Water, .{ .size = .{ 2, 2, 0, 0 }, .resolution = 2, .clarity = 2 });
+    // No water one sees into: Windows' software driver never ends a frame with it. The test builds its
+    // shaders on their own.
     const swarm = try world.createNamedEntity("Swarm");
     try world.setComponent(swarm, Transform, .{ .position = math.vec3(-3, 0, 0) });
     var settings = components.Crowd{ .capacity = 256, .spawn_at_start = 32, .spawn_radius = 2, .region_size = 40, .radius = 0.4, .unit_height = 1 };
