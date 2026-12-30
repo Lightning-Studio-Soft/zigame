@@ -482,6 +482,7 @@ pub fn hush(world: *World, entity: Entity, replicated: bool) void {
 
 test {
     _ = @import("state_sync_tests.zig");
+    _ = @import("scene_clock_tests.zig");
     _ = @import("state_sync_part.zig");
     _ = @import("story_share.zig");
     _ = @import("story_match_tests.zig");
