@@ -34,6 +34,7 @@ const world_instances = @import("world_instances.zig");
 const world_lighting = @import("world_lighting.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
+const world_shadows = @import("world_shadows.zig");
 const world_surface = @import("world_surface.zig");
 const world_water = @import("world_water.zig");
 
@@ -271,6 +272,7 @@ const Walk = struct {
         for (world.entitiesWith(components.Fur)) |entity| {
             const coat = world.getComponent(entity, components.Fur).?;
             const mesh = world.getComponent(entity, components.MeshRenderer) orelse continue;
+            world_shadows.warmCoatShadows(renderer);
             const shadows = if (mesh.cast_shadows) coat.sampling(0, false).shadows else 0;
             const poses = asset_path.isAssetRef(mesh.getMesh()) and
                 (world.getComponent(entity, components.Animator) != null or world.getComponent(entity, components.AnimationLayers) != null or

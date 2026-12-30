@@ -604,7 +604,7 @@ fn drawFromAbove(encoder: wgpu.WGPUCommandEncoder, view: wgpu.WGPUTextureView, g
     for (lists) |draws| for (draws) |*draw| {
         if (!stopsRain(draw)) continue;
         const cutout = draw.alpha_cutoff > 0;
-        const pipeline = if (cutout) scene.cutout_shadow_pipeline else scene.shadow_pipeline;
+        const pipeline = scene.shadow_pipelines[0][@intFromBool(cutout)];
         if (current == null or current.? != pipeline) {
             wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
             current = pipeline;

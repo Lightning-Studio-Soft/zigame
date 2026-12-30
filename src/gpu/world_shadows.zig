@@ -464,6 +464,12 @@ pub fn warmShadowMaps(self: *WorldRenderer) void {
     if (self.kept.gather == null) self.kept.gather = .init(self.device, self.queue);
 }
 
+/// Make what draws the maps that a hair asks, for a scene that has a coat: the frame that first sees it would wait for it.
+pub fn warmCoatShadows(self: *WorldRenderer) void {
+    self.pipeline.ensureShortShadows();
+    if (self.keep_draws and self.keep_shadow_maps) _ = drawerOf(self).keptFor(.short);
+}
+
 /// Work out what of the maps this frame draws. The frame's draws are collected;
 /// its instances are not on the GPU yet, and those of the casters that move are
 /// put behind them. The maps' second pictures may take `memory` megabytes.
@@ -495,7 +501,7 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
     if (frame.under) |*under| try planUnder(self, arena, &work, moving, under);
     if (frame.has_directional) for (0..@min(frame.cascade_count, self.pipeline.sun_shadow_layers)) |index| {
         const sun = &maps.suns[index].?;
-        try planMap(self, arena, &work, moving, &.{
+        const wanted = Wanted{
             .map = @intCast(index),
             .view_proj = sun.anchor.view_proj,
             .sun = &sun.anchor,
@@ -504,7 +510,11 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
             .list = @intCast(index),
             .name = "sun_shadow",
             .whose = .sun,
-        });
+        };
+        try planMap(self, arena, &work, moving, &wanted);
+        if (self.pipeline.coat_maps.coats * 2 != wanted.side or index >= self.pipeline.coat_maps.layers) continue;
+        try planThings(self, arena, &work, &wanted);
+        try planUndercoats(self, arena, &work, &wanted, frame.cascades[index].view_proj);
     };
     for (frame.local_shadows[0..frame.local_shadow_count], 0..) |*local, light| {
         for (local.face_view_projs[0..local.face_count], 0..) |*matrix, face| try planMap(self, arena, &work, moving, &.{
@@ -558,7 +568,7 @@ fn trianglesByMesh(arena: Allocator, work: *const shadow_cull.Work) !std.AutoHas
                 const side: f64 = @floatFromInt(piece.side);
                 still += @as(f64, @floatFromInt(piece.rect.area())) / (side * side);
             },
-            .moving => if (last_at == null or !std.meta.eql(last_at.?, piece.at)) {
+            .moving, .things, .undercoats => if (last_at == null or !std.meta.eql(last_at.?, piece.at)) {
                 moved_in += 1;
                 last_at = piece.at;
             },
@@ -929,6 +939,58 @@ fn planMap(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, movi
         .whose = wanted.whose,
         .list = wanted.list,
     }, &plan.front, if (plan.backed) .restore else .far, &plan.movers);
+}
+
+/// Where the coats in view are in the sun's map, and `margin` texels more. None: no hair asks this map.
+fn coatsIn(self: *const WorldRenderer, view_proj: Mat, side: u32, window: Rect, margin: i32) Region {
+    var where = Region.none;
+    for (self.fur_draws.items) |*draw| {
+        if (draw.shadow_only) continue;
+        const box = draw.shadow_box orelse {
+            where.add(window);
+            continue;
+        };
+        const rect = shadow_keep.rectOf(box, view_proj, side, window) orelse continue;
+        where.add((Rect{ .x0 = rect.x0 - margin, .y0 = rect.y0 - margin, .x1 = rect.x1 + margin, .y1 = rect.y1 + margin }).within(window));
+    }
+    return where;
+}
+
+/// The sun's map with only the things in it, where coats are. Drawn anew every frame.
+fn planThings(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, wanted: *const Wanted) !void {
+    // A soft sun reads as far around (`PCSS_MAX_TEXELS`), and its reads take their neighbours.
+    const where = coatsIn(self, wanted.view_proj, wanted.side, wanted.window, 64 + 8);
+    if (where.isEmpty()) return;
+    const first = work.pieces.items.len;
+    // What stands still may be there already (`planMap`).
+    const kept = self.shadow_maps.backs[wanted.map];
+    for (where.slice()) |rect| {
+        try addPieces(arena, work, wanted, rect, if (kept == null) .nothing else .restore, if (kept == null) .still else .none);
+        try addPieces(arena, work, wanted, rect, .nothing, .things);
+    }
+    try work.passes.append(arena, .{
+        .target = .{ .view = try self.shadowLayer(self.pipeline.things_texture, wanted.map), .back = if (kept) |*made| made.view else null, .name = "sun_things", .whose = wanted.whose, .list = wanted.list, .depth = .short },
+        .clear = true,
+        .first = @intCast(first),
+        .count = @intCast(work.pieces.items.len - first),
+    });
+}
+
+/// The undercoats alone, half as fine. They are few and have no holes to look up, so they are drawn anew every frame, and the map is where the
+/// cascade is: it needs no kept part, and so none that wraps around. Also when none throws a shadow, for a hair looks here all the same.
+fn planUndercoats(self: *WorldRenderer, arena: Allocator, work: *shadow_cull.Work, wanted: *const Wanted, view_proj: Mat) !void {
+    const side = self.pipeline.coat_maps.coats;
+    const all = Rect.square(side);
+    const where = coatsIn(self, view_proj, side, all, 4);
+    if (where.isEmpty()) return;
+    const first = work.pieces.items.len;
+    for (where.slice()) |rect| try work.pieces.append(arena, .{ .matrix = view_proj, .rect = rect, .side = side, .fill = .nothing, .layer = .undercoats });
+    try work.passes.append(arena, .{
+        .target = .{ .view = try self.shadowLayer(self.pipeline.coats_texture, wanted.map), .name = "sun_undercoats", .whose = wanted.whose, .list = wanted.list, .depth = .short },
+        .clear = true,
+        .first = @intCast(first),
+        .count = @intCast(work.pieces.items.len - first),
+    });
 }
 
 fn addPass(arena: Allocator, work: *shadow_cull.Work, wanted: *const Wanted, target: shadow_cull.Target, still: *const Region, fill: shadow_cull.Fill, movers: *const Region) !void {

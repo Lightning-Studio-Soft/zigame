@@ -222,7 +222,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.sees_through = false;
     self.outline_draws.clearRetainingCapacity();
     self.fur_draws.clearRetainingCapacity();
-    self.fur_cache.begin(world, self.assets.generation);
+    self.fur_cache.begin(self.allocator, world, self.assets.generation);
     const stores = Stores.of(world);
     self.surfaces.begin(world);
     self.decal_marks.clear();
@@ -1193,9 +1193,20 @@ const FurPart = struct {
     visibility: culling.Visibility,
 };
 
+/// How long a unit is in the space `matrix` leads to.
+fn basis(matrix: Mat) f32 {
+    return (math.length3(matrix[0])[0] + math.length3(matrix[1])[0] + math.length3(matrix[2])[0]) / 3;
+}
+
 fn pushFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, entity: Entity, mesh: *const forward.MeshBuffer, model: Mat, previous: Mat, coat: *const components.Fur, skin: ?wgpu.WGPUBuffer, joint: u32, flags: InstanceData.Flags, part: FurPart) !void {
     const normals = mesh.outline_normal_buffer orelse return;
     const maps = try self.fur_cache.pictures(self, world, entity, coat) orelse return;
+    var scale = basis(model);
+    if (skin != null) for (self.joint_uploads.items) |*upload| if (upload.offset == joint and upload.joints.len > 0) {
+        scale *= basis(upload.joints[0]);
+        break;
+    };
+    try self.fur_cache.undercoat(self, arena, entity, maps, .{ .hull = normals, .primitive = part.primitive, .mesh = part.mesh }, coat.length, scale);
     const edges = try self.fur_cache.neighbours(self, arena, normals, part.primitive, part.mesh);
     const bounds = if (part.box) |local| culling.transformBox(local, model) else null;
     const metre = if (bounds) |box| blk: {
@@ -1237,7 +1248,8 @@ fn pushFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, 
         .cast_shadows = part.casts,
         .shadow_only = part.visibility == .shadow_only,
         .shadow_box = bounds,
-        .material_bind_group = maps,
+        // `fur_maps.Cache.bind` gives it its groups.
+        .material_bind_group = null,
         // The optional colour slot carries four UV taps for this pipeline.
         .color_buffer = edges,
         .vertex_buffer = mesh.vertex_buffer,

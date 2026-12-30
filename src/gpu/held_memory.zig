@@ -137,7 +137,7 @@ const Block = struct { side: u32, bytes: u32 };
 fn blockOf(format: wgpu.WGPUTextureFormat) ?Block {
     return switch (format) {
         wgpu.WGPUTextureFormat_R8Unorm => .{ .side = 1, .bytes = 1 },
-        wgpu.WGPUTextureFormat_R16Float => .{ .side = 1, .bytes = 2 },
+        wgpu.WGPUTextureFormat_R16Float, wgpu.WGPUTextureFormat_Depth16Unorm => .{ .side = 1, .bytes = 2 },
         wgpu.WGPUTextureFormat_RGBA16Float, wgpu.WGPUTextureFormat_RG32Uint => .{ .side = 1, .bytes = 8 },
         wgpu.WGPUTextureFormat_RGBA32Float, wgpu.WGPUTextureFormat_RGBA32Uint => .{ .side = 1, .bytes = 16 },
         wgpu.WGPUTextureFormat_BC4RUnorm => .{ .side = 4, .bytes = 8 },
@@ -331,6 +331,13 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     const pipeline = &renderer.pipeline;
     const post = &renderer.post;
     try list.useTexture("the sun's shadows", pipeline.csm_texture);
+    try list.use("the sun's shadows on fur", .{ pipeline.things_texture, pipeline.coats_texture });
+    const fur = &renderer.fur_cache;
+    var coats = fur.coats.valueIterator();
+    while (coats.next()) |coat| if (coat.maps) |*maps| try list.use("the coats of fur", .{ maps.shape, maps.color, maps.state });
+    var edges = fur.edges.valueIterator();
+    while (edges.next()) |edge| try list.use("the coats of fur", .{edge.handle});
+    for (fur.undercoats.values()) |*undercoat| try list.use("the coats of fur", .{undercoat.heights.handle});
     try list.use("the lamps' shadows", .{ pipeline.point_shadow_texture, pipeline.spot_shadow_texture });
     try list.use("the shadows of what stands still, a second time", &renderer.shadow_maps.backs);
     if (renderer.shadow_maps.drawer) |*drawer| try list.use("what the kept shadows are drawn from", .{

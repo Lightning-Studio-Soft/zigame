@@ -252,7 +252,7 @@ fn sample_cascade(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: 
             return sun_meets_again(index, world_pos, own_normal, tent);
         }
     }
-    let params = shadow_data.cascade_params[index];
+    let params = cascade_params(index);
     let texel_world = params.x;
     // Push the sample point off the surface along its normal before projecting: the
     // cheapest cure for the self-shadowing stripes a raked light produces.
@@ -1669,7 +1669,7 @@ fn light_shadow_texel(light: GpuLight, light_idx: u32, world_pos: vec3<f32>) -> 
                 break;
             }
         }
-        return shadow_data.cascade_params[index].x;
+        return cascade_params(index).x;
     }
     let entry = shadow_atlas_entry(light_idx);
     if (entry >= 0) {

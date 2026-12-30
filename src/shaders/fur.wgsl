@@ -4,6 +4,8 @@
 @group(1) @binding(9) var fur_color: texture_2d<f32>;
 @group(1) @binding(10) var fur_state: texture_2d<f32>;
 @group(1) @binding(11) var fur_sampler: sampler;
+// How high the undercoat stands over every corner of the mesh, in metres (`fur/undercoat.zig`).
+@group(1) @binding(13) var<storage, read> fur_undercoat: array<f32>;
 @group(2) @binding(0) var<storage, read> fur_joints: array<mat4x4<f32>>;
 
 struct FurIn {
@@ -22,6 +24,7 @@ struct FurIn {
     @location(12) tip: vec4<f32>,
     @location(13) taps: vec4<u32>,
     @builtin(instance_index) layer: u32,
+    @builtin(vertex_index) corner: u32,
 };
 
 // How much of its fluff the hair has lost to water, or half of it to mud; all of it well before it is soaked through. Heavy hair lies on the skin,
@@ -30,6 +33,9 @@ const HEAVY_FLAT = vec2<f32>(0.55, 0.76);   // of a hair a centimetre long, and 
 const HEAVY_HANG: f32 = 2.2;
 const HEAVY_BEND: f32 = 1.3;
 fn fur_heavy(state: vec2<f32>) -> f32 { return max(smoothstep(0.0, 0.6, state.x), 0.45 * state.y); }
+
+// The outermost shell in a shadow map stands at this share of the hair, but for a full coat, which has them all there.
+const FUR_THROWS: f32 = 0.55;
 
 struct Shell {
     @builtin(position) @invariant clip: vec4<f32>,
@@ -42,10 +48,13 @@ struct Shell {
     @location(6) @interpolate(flat) root: vec3<f32>,
     @location(7) @interpolate(flat) tip: vec3<f32>,
     @location(8) tangent: vec3<f32>,
-    @location(9) height: f32,
+    // How high off the skin this shell is, and the length the shells of this triangle are drawn for.
+    @location(9) height: vec2<f32>,
     @location(10) @interpolate(flat) sample_info: vec2<f32>,
-    // Where the skin is that this hair grows from.
-    @location(11) skin: vec3<f32>,
+    // Where the skin is that this hair grows from, and how high off it the coat's own shadow begins, as a share of the hair's length.
+    @location(11) skin: vec4<f32>,
+    // How high the undercoat is there, in metres.
+    @location(12) under: f32,
 };
 
 fn fur_tap(packed_uv: u32) -> f32 {
@@ -124,9 +133,14 @@ fn shell_vertex(v: FurIn, m: mat4x4<f32>) -> Shell {
     var o: Shell;
     o.normal = normal;
     o.tangent = tangent;
-    o.height = height;
+    o.height = vec2<f32>(height, reach * v.size.x);
     o.world = world;
-    o.skin = skin;
+    o.under = fur_undercoat[v.corner];
+    let top = select(FUR_THROWS, 1.0, v.controls.z == 0.0);
+    let rise = dot(up, normal);
+    let fall = 0.72 * dot(along, normal);
+    // Hair that is combed flat rises, turns and comes down again: it is highest where it turns.
+    o.skin = vec4<f32>(skin, select(top * (rise + fall * top), -0.25 * rise * rise / min(fall, -1e-6), 2.0 * top * fall < -rise));
     o.clip = fur_clip(world);
     o.uv = v.uv;
     o.size = v.size;
@@ -138,6 +152,21 @@ fn shell_vertex(v: FurIn, m: mat4x4<f32>) -> Shell {
     o.tip = v.tip.rgb;
     o.sample_info = vec2<f32>(f32(v.layer),v.root.w);
     return o;
+}
+
+// The undercoat, for the map that has nothing else in it.
+fn undercoat_vertex(v: FurIn, m: mat4x4<f32>) -> vec4<f32> {
+    let cof = mat3x3<f32>(cross(m[1].xyz,m[2].xyz),cross(m[2].xyz,m[0].xyz),cross(m[0].xyz,m[1].xyz));
+    let normal = fur_unit(cof*v.normal*select(-1.0, 1.0, dot(m[0].xyz,cof[0]) >= 0.0));
+    return fur_clip((m * vec4<f32>(v.position,1.0)).xyz + normal * fur_undercoat[v.corner]);
+}
+
+@vertex fn vs_fur_undercoat(v: FurIn) -> @builtin(position) vec4<f32> {
+    return undercoat_vertex(v, mat4x4<f32>(v.c0,v.c1,v.c2,v.c3));
+}
+
+@vertex fn vs_fur_undercoat_skin(v: FurIn, @location(14) j: vec4<u32>, @location(15) w: vec4<f32>) -> @builtin(position) vec4<f32> {
+    return undercoat_vertex(v, mat4x4<f32>(v.c0,v.c1,v.c2,v.c3) * (fur_joints[j.x]*w.x + fur_joints[j.y]*w.y + fur_joints[j.z]*w.z + fur_joints[j.w]*w.w));
 }
 
 @vertex fn vs_fur(v: FurIn) -> Shell {
@@ -158,7 +187,7 @@ fn fur_sample(s: Shell, frame: f32) -> Strand {
     let shells = select(s.controls.w, fur_count(s.controls.z,local_length), s.controls.z > 0.0);
     let spacing = s.controls.w / shells;
     let strand = strand_at(StrandAt(s.uv, dpdx(s.uv), dpdy(s.uv), dpdx(s.world), dpdy(s.world), normalize(s.tangent),
-                                   s.height, local_length, state, s.size.yzw, s.comb.xy, noise, spacing, local_length / shells));
+                                   s.height.x, local_length, state, s.size.yzw, s.comb.xy, noise, spacing, local_length / shells));
     if (!strand.covered) { discard; }
     return strand;
 }

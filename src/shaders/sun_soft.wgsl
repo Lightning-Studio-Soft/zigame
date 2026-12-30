@@ -169,7 +169,7 @@ fn sun_meets_alike(uv: vec2<f32>, layer: i32, depth: f32, spare: f32, slope: vec
     }
     // What stands no farther before the surface than this the wide reads take for the surface itself, which may bend. And what throws no
     // wide edge lets their rays through.
-    let clear = select(max(max(spare, SUN_MEETS_THICK / shadow_data.cascade_params[layer].y), SUN_MEETS_NARROW / per_depth), spare, narrow);
+    let clear = select(max(max(spare, SUN_MEETS_THICK / cascade_params(u32(layer)).y), SUN_MEETS_NARROW / per_depth), spare, narrow);
     return select(SUN_UNKNOWN, 0.0, known.z < depth - clear - (abs(slope.x) + abs(slope.y)) * far);
 }
 
@@ -206,7 +206,7 @@ fn sun_meets_look(index: u32, place: vec3<f32>, normal: vec3<f32>, tent: i32, ph
     if (at.inside) {
         look = SunMeetsLook(vec4<f32>(1.0, 0.0, 0.0, 0.0), -1.0, 1.0, at, vec2<f32>(0.0), 0.0);
         if (soft) {
-            look = sun_meets_soft(at, i32(index), sun_meets_slope(index, normal, at.deeper), shadow_data.cascade_params[index], phi, first, every);
+            look = sun_meets_soft(at, i32(index), sun_meets_slope(index, normal, at.deeper), cascade_params(index), phi, first, every);
         }
         if (look.hard < 0.0 && look.beside > 0.0) {
             // Beside a wide edge a tent in every quality. A hard sun's is one comparison where `shadow_quality` is low, as in
@@ -245,7 +245,7 @@ fn sun_under(place: vec3<f32>, normal: vec3<f32>, layer: i32) -> f32 {
     // A blocker that already casts a wide shadow in this cascade
     // was counted by the disc rays. Counting it again as a contact
     // shadow would turn the soft shadow of a thin rod nearly black.
-    let narrow = SUN_MEETS_NARROW * min(pitch, shadow_data.cascade_params[layer].x);
+    let narrow = SUN_MEETS_NARROW * min(pitch, cascade_params(u32(layer)).x);
     let gap = min(3.0, narrow / max(shadow_data.sun_penumbra, 1e-6));
     let light = textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, at, page, depth);
     let close = textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, at, page, depth - gap * unit);
@@ -457,7 +457,7 @@ fn sun_meets_out(uv: vec2<f32>, layer: i32, depth: f32, off: f32, slope: vec2<f3
             let dark = place.covers || place.past < -1.0;
             // Another surface may only cross the point's own, as a wall's outside does in a room's corner. And what stands before the
             // point's own surface ends where it comes down to that: no post throws a shadow below its foot.
-            let turned = abs(next.past - place.past) * SUN_MEETS_THICK * f32(textureDimensions(sun_shadow_map).x) > shadow_data.cascade_params[layer].z;
+            let turned = abs(next.past - place.past) * SUN_MEETS_THICK * f32(textureDimensions(sun_shadow_map).x) > cascade_params(u32(layer)).z;
             let crosses = place.past > 1.0 || ((abs(next.past) > 1.0 || turned) && next.high <= low);
             let lands = next.past < 0.0 && next.high <= low && place.past - step * 0.5 * (next.past - place.past) > 0.0;
             // And farther on: what is too narrow to reach the point throws no shadow on it.
@@ -489,7 +489,7 @@ fn sun_meets_place(uv: vec2<f32>, layer: i32, depth: f32, off: f32, slope: vec2<
     let high = select(0.0, min((depth - there) * per_depth, PCSS_MAX_TEXELS), there < depth + min(on, 0.0));
     // A surface that bends rises before itself, the less the nearer it is. And one that the sun looks along goes on, by its slope, right
     // through the wall it ends at: that wall's face lies behind it then, but before the point.
-    let thick = SUN_MEETS_THICK * per_depth / shadow_data.cascade_params[layer].y;
+    let thick = SUN_MEETS_THICK * per_depth / cascade_params(u32(layer)).y;
     let bends = SUN_MEETS_BEND * shadow_data.sun_penumbra * length(aside);
     let past = (there - depth - off - on) * per_depth / thick;
     return SunMeetsPlace(high, high > min(bends, thick) || (past > 1.0 && there < depth), past);
