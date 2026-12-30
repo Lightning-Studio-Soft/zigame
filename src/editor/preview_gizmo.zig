@@ -450,6 +450,7 @@ pub fn buildOverlay(self: *PreviewPane, rect: dvui.Rect.Physical) void {
 /// to a whole one, so a collider is the same weight at 175 % as at 100 %.
 pub fn buildDebugDraw(self: *PreviewPane, view: gizmo_mod.View) void {
     const session = self.scene.session;
+    if (!session.debug_draw.nav_mesh) self.scene.debug.builder.ground.letGo();
     if (!session.debug_draw.any()) return;
     const stroke = @max(1, @round(view.scale));
     const camera = debug_draw.View.init(view.view, view.proj, view.width, view.height).withStroke(stroke);
@@ -461,6 +462,7 @@ pub fn buildDebugDraw(self: *PreviewPane, view: gizmo_mod.View) void {
         .toggles = session.debug_draw,
         .view = camera,
         .net = session.netView(),
+        .ground_looks = debug_draw.ground_looks_a_frame,
     }) catch |err| log.err("debug draw: {s}", .{@errorName(err)});
 }
 

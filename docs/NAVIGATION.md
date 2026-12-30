@@ -317,7 +317,9 @@ other: set it, and the agent goes there.
 - **The `nav_mesh` debug layer** (`set_debug_draw`, `zigame screenshot --debug nav_mesh`, the editor's debug
   menu): the ground in blue, each `NavArea` in its own colour, a bright line where the ground ends, the links, and
   while the level plays each agent (green, amber while it waits, red when stuck) with the way it takes. Where the blue
-  stops without a line nobody has needed the ground yet, and it is not built.
+  stops without a line nobody has needed the ground yet and it is not built, or the picture has no room for more: the
+  nearest is drawn first. Ground that was built for an earlier look is drawn too. Over hills the editor draws it a little
+  at a time, so the far part can follow a moment later. A screenshot always waits for all of it.
 
 ## A level to copy
 

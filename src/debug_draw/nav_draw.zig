@@ -5,12 +5,12 @@
 //! It draws the mesh that is there and builds nothing: `ops/nav_ops.zig`
 //! `show` has it built, and says which one through the hidden `Shown`.
 //!
-//! To follow a hill takes thousands of looks at the ground. So it is kept as it
-//! was drawn, and drawn anew when it is another one or is seen from elsewhere.
+//! The ground is kept as it was drawn, for as long as it is the same and is seen
+//! from the same place. From elsewhere it is drawn anew, in the pieces that
+//! `nav_cuts.zig` keeps.
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const mesh_mod = @import("../nav/mesh.zig");
-const tile_mod = @import("../nav/tile.zig");
 const link_mod = @import("../nav/link.zig");
 const search = @import("../nav/search.zig");
 const map = @import("../nav/map.zig");
@@ -25,6 +25,7 @@ const Settings = @import("../nav/settings.zig").Settings;
 const World = @import("../ecs/world.zig").World;
 const overlay_batch = @import("../gpu/overlay_batch.zig");
 const pen_mod = @import("pen.zig");
+const nav_cuts = @import("nav_cuts.zig");
 
 const Mesh = mesh_mod.Mesh;
 const Ref = mesh_mod.Ref;
@@ -47,24 +48,26 @@ const lift: f32 = 0.08;
 /// Metres to the eye past which only where the ground ends is drawn, not how
 /// it is divided.
 const near_enough: f32 = 45;
-/// Metres the ground may leave a drawn piece by before the piece is cut.
-const smooth: f32 = 0.06;
 /// Metres to the eye past which both grow with the distance: there a pixel is more.
 const grows_from: f32 = 60;
-/// How often a piece of uneven ground is cut at most.
-const most_cuts = 5;
 /// Vertices kept for the layers drawn after this one.
 const kept_back = pen_mod.max_vertices / 4;
+/// Tiles drawn at most, the nearest to the eye. A mesh can have more: it keeps
+/// those of earlier looks for a while.
 const most_tiles = 2048;
 /// Corners of one way that are drawn.
 const most_corners = 64;
 
 const Near = struct {
     away: f32,
+    /// The tile's place in the grid. Its slot is a matter of what was built first.
+    place: [2]i32,
     slot: u32,
 
     fn before(_: void, left: Near, right: Near) bool {
-        return if (left.away != right.away) left.away < right.away else left.slot < right.slot;
+        if (left.away != right.away) return left.away < right.away;
+        if (left.place[1] != right.place[1]) return left.place[1] < right.place[1];
+        return left.place[0] < right.place[0];
     }
 };
 
@@ -81,6 +84,9 @@ const Look = struct {
 /// The ground as it was last drawn, for the next picture of the same.
 pub const Kept = struct {
     allocator: std.mem.Allocator,
+    cuts: nav_cuts.Cuts,
+    /// The tiles with ground, the nearest first. Kept for its memory alone.
+    near: std.ArrayList(Near) = .empty,
     look: ?Look = null,
     lines: std.ArrayList(overlay_batch.Vertex) = .empty,
     triangles: std.ArrayList(overlay_batch.Vertex) = .empty,
@@ -92,12 +98,21 @@ pub const Kept = struct {
     drawn: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator) Kept {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .cuts = .init(allocator) };
     }
 
     pub fn deinit(self: *Kept) void {
+        self.cuts.deinit();
+        self.near.deinit(self.allocator);
         self.lines.deinit(self.allocator);
         self.triangles.deinit(self.allocator);
+    }
+
+    /// Give the memory back: nobody looks at the ground any more.
+    pub fn letGo(self: *Kept) void {
+        if (self.look == null and self.cuts.list.items.len == 0) return;
+        self.deinit();
+        self.* = .init(self.allocator);
     }
 
     fn count(self: *const Kept) usize {
@@ -112,8 +127,9 @@ pub const Kept = struct {
     }
 };
 
-/// Draw it, the ground nearest to the eye first. Answers the shapes drawn.
-pub fn draw(pen: *Pen, world: *const World, kept: *Kept) !u32 {
+/// Draw it, the ground nearest to the eye first. Ground that `looks` looks do
+/// not suffice for is left out until a later picture. Answers the shapes drawn.
+pub fn draw(pen: *Pen, world: *const World, kept: *Kept, looks: usize) !u32 {
     const carriers = world.entitiesWith(Shown);
     if (carriers.len == 0) return 0;
     const shown = world.getComponent(carriers[0], Shown).?.*;
@@ -123,7 +139,7 @@ pub fn draw(pen: *Pen, world: *const World, kept: *Kept) !u32 {
         .mesh = &shown.navigation.grounds.at(shown.ground).mesh,
         .lay = shown.lay,
     };
-    try drawing.groundOnce(kept);
+    try drawing.groundOnce(kept, looks);
     try drawing.links();
     try drawing.placed(world);
     if (shown.plays) try drawing.agents(&shown);
@@ -167,7 +183,7 @@ const Drawing = struct {
     // ─── The ground ──────────────────────────────────────────────────────────
 
     /// The ground, from `kept` when it would come out the same.
-    fn groundOnce(self: *Drawing, kept: *Kept) !void {
+    fn groundOnce(self: *Drawing, kept: *Kept, looks: usize) !void {
         const pen = self.pen;
         const batch = pen.batch;
         const look: Look = .{ .view = pen.view, .lay = self.lay, .settings = self.mesh.settings, .digest = self.mesh.digest, .revision = self.mesh.revision };
@@ -187,8 +203,11 @@ const Drawing = struct {
         const truncated = pen.truncated;
         pen.truncated = false;
         defer pen.truncated = pen.truncated or truncated;
-        try self.ground();
+        try kept.cuts.begin(self.mesh, looks);
+        try self.ground(kept);
         kept.drawn += 1;
+        // There is more to come.
+        if (kept.cuts.behind) return;
         kept.truncated = pen.truncated;
         kept.shapes = self.shapes - shapes;
         kept.lines.clearRetainingCapacity();
@@ -198,120 +217,51 @@ const Drawing = struct {
         kept.look = look;
     }
 
-    fn ground(self: *Drawing) !void {
+    fn ground(self: *Drawing, kept: *Kept) !void {
+        const cuts = &kept.cuts;
         const side = self.mesh.settings.tileSize();
-        var buffer: [most_tiles]Near = undefined;
-        var count: usize = 0;
+        kept.near.clearRetainingCapacity();
         for (self.mesh.slots.items, 0..) |*slot, number| {
             if (!slot.used or slot.tile.polygons.len == 0) continue;
-            if (count == buffer.len) break;
             const middle = [3]f32{
                 (@as(f32, @floatFromInt(slot.tile.x)) + 0.5) * side,
                 slot.tile.polygons[0].heights[0],
                 (@as(f32, @floatFromInt(slot.tile.z)) + 0.5) * side,
             };
-            buffer[count] = .{ .away = self.away(middle), .slot = @intCast(number) };
-            count += 1;
+            try kept.near.append(kept.allocator, .{ .away = self.away(middle), .place = .{ slot.tile.x, slot.tile.z }, .slot = @intCast(number) });
         }
-        const list = buffer[0..count];
-        std.mem.sort(Near, list, {}, Near.before);
-        // Fills first: lines over them stay whole.
-        for ([2]bool{ true, false }) |fills| for (list) |*one| {
-            const slot = &self.mesh.slots.items[one.slot];
+        std.mem.sort(Near, kept.near.items, {}, Near.before);
+        const list = kept.near.items[0..@min(kept.near.items.len, most_tiles)];
+        for (list) |*one| cuts.want(one.slot, one.away);
+        const Tile = struct { cut: *const nav_cuts.Cut, polygons: u32, near: bool };
+        var tiles: [most_tiles]Tile = undefined;
+        var ready: usize = 0;
+        var room = self.pen.budget -| kept_back;
+        for (list) |*one| {
+            const cut = try cuts.of(self.mesh, one.slot) orelse continue;
             const near = one.away <= near_enough + side;
-            for (slot.tile.polygons, 0..) |*polygon, item| {
-                if (self.pen.budget <= kept_back) {
-                    self.pen.truncated = true;
-                    return;
-                }
-                const ref: Ref = .{ .item = @intCast(item), .slot = @intCast(one.slot), .salt = slot.salt };
-                if (fills) {
-                    try self.fill(ref, polygon.area);
-                    self.shapes += 1;
-                } else try self.outline(ref, near);
+            const inner = if (near) cut.lines.items.len - cut.ends else 0;
+            const vertices = cut.pieces.items.len * 3 + cut.ends * self.pen.lineVertices() + inner * 2;
+            if (vertices > room) {
+                self.pen.truncated = true;
+                break;
             }
-        };
-    }
-
-    fn fill(self: *Drawing, ref: Ref, area: u8) !void {
-        var buffer: [tile_mod.max_corners][3]f32 = undefined;
-        const corners = self.mesh.cornersOf(ref, &buffer);
-        if (corners.len < 3) return;
-        const color = faded(areaColor(area), ground_alpha);
-        const cuts: u32 = if (self.mesh.isLevel(ref)) 0 else most_cuts;
-        for (corners[1 .. corners.len - 1], corners[2..]) |one, other| try self.piece(ref, .{ corners[0], one, other }, color, cuts);
-    }
-
-    /// A triangle of the ground, cut where the ground leaves it. Whether a side
-    /// is cut is a matter of that side alone: pieces that share one always meet.
-    fn piece(self: *Drawing, ref: Ref, corners: [3][3]f32, color: Color, cuts: u32) error{OutOfMemory}!void {
-        var halves: [3]?[3]f32 = @splat(null);
-        if (cuts > 0) for (&halves, corners, [3][3]f32{ corners[1], corners[2], corners[0] }) |*half, from, to| {
-            half.* = self.bend(ref, from, to);
-        };
-        var cut: u32 = 0;
-        for (halves) |half| cut += @intFromBool(half != null);
-        // Turned so that the sides that are cut come first.
-        const turn: usize = switch (cut) {
-            1 => if (halves[0] != null) 0 else if (halves[1] != null) 1 else 2,
-            2 => if (halves[2] == null) 0 else if (halves[0] == null) 1 else 2,
-            else => 0,
-        };
-        const first = corners[turn];
-        const second = corners[(turn + 1) % 3];
-        const third = corners[(turn + 2) % 3];
-        const pieces: []const [3][3]f32 = switch (cut) {
-            0 => if (cuts == 0) &.{} else if (self.hump(ref, corners)) |middle| &.{ .{ first, second, middle }, .{ second, third, middle }, .{ third, first, middle } } else &.{},
-            1 => &.{ .{ first, halves[turn].?, third }, .{ halves[turn].?, second, third } },
-            2 => &.{ .{ halves[turn].?, second, halves[(turn + 1) % 3].? }, .{ first, halves[turn].?, halves[(turn + 1) % 3].? }, .{ first, halves[(turn + 1) % 3].?, third } },
-            else => &.{ .{ first, halves[0].?, halves[2].? }, .{ halves[0].?, second, halves[1].? }, .{ halves[2].?, halves[1].?, third }, .{ halves[0].?, halves[1].?, halves[2].? } },
-        };
-        if (pieces.len == 0) return self.pen.fill(self.at(first), self.at(second), self.at(third), color);
-        for (pieces) |smaller| try self.piece(ref, smaller, color, cuts - 1);
-    }
-
-    /// The ground halfway between two of its points, when it is not where a
-    /// straight line from one to the other has it.
-    fn bend(self: *const Drawing, ref: Ref, one: [3]f32, two: [3]f32) ?[3]f32 {
-        if (search.flatDistance(one, two) < self.mesh.settings.cell * 4) return null;
-        var middle: [3]f32 = undefined;
-        var leaves = false;
-        for ([3]f32{ 0.25, 0.75, 0.5 }) |share| {
-            var line: [3]f32 = undefined;
-            for (&line, one, two) |*to, from, other| to.* = from * (1 - share) + other * share;
-            middle = self.mesh.closestIn(ref, line) orelse return null;
-            if (@abs(middle[1] - line[1]) > smooth * self.growth(line)) leaves = true;
+            room -= vertices;
+            tiles[ready] = .{ .cut = cut, .polygons = @intCast(self.mesh.slots.items[one.slot].tile.polygons.len), .near = near };
+            ready += 1;
         }
-        return if (leaves) middle else null;
-    }
-
-    /// The ground in the middle of a triangle whose sides lie on it, when the middle does not.
-    fn hump(self: *const Drawing, ref: Ref, corners: [3][3]f32) ?[3]f32 {
-        if (search.flatDistance(corners[0], corners[1]) < self.mesh.settings.cell * 4) return null;
-        var line: [3]f32 = undefined;
-        for (&line, corners[0], corners[1], corners[2]) |*to, one, two, three| to.* = (one + two + three) / 3;
-        const middle = self.mesh.closestIn(ref, line) orelse return null;
-        return if (@abs(middle[1] - line[1]) > smooth * self.growth(line)) middle else null;
-    }
-
-    fn outline(self: *Drawing, ref: Ref, near: bool) !void {
-        var buffer: [tile_mod.max_corners][3]f32 = undefined;
-        const corners = self.mesh.cornersOf(ref, &buffer);
-        const cuts: u32 = if (self.mesh.isLevel(ref)) 0 else most_cuts;
-        for (corners, 0..) |corner, edge| {
-            const next = corners[if (edge + 1 == corners.len) 0 else edge + 1];
-            const ends = self.mesh.endsAt(ref, edge);
-            if (ends or near) try self.along(ref, corner, next, ends, cuts);
+        // Fills first: lines over them stay whole.
+        for (tiles[0..ready]) |*tile| {
+            for (tile.cut.pieces.items) |*piece| {
+                try self.pen.fill(self.at(piece.corners[0]), self.at(piece.corners[1]), self.at(piece.corners[2]), faded(areaColor(piece.area), ground_alpha));
+            }
+            self.shapes += tile.polygons;
         }
-    }
-
-    fn along(self: *Drawing, ref: Ref, one: [3]f32, two: [3]f32, ends: bool, cuts: u32) !void {
-        if (cuts > 0) if (self.bend(ref, one, two)) |middle| {
-            try self.along(ref, one, middle, ends, cuts - 1);
-            return self.along(ref, middle, two, ends, cuts - 1);
+        for (tiles[0..ready]) |*tile| for (tile.cut.lines.items) |*line| {
+            if (line.ends) {
+                try self.pen.line(self.at(line.from), self.at(line.to), edge_color, .solid);
+            } else if (tile.near) try self.pen.hairline(self.at(line.from), self.at(line.to), faded(ground_color, inner_alpha));
         };
-        if (ends) return self.pen.line(self.at(one), self.at(two), edge_color, .solid);
-        try self.pen.hairline(self.at(one), self.at(two), faded(ground_color, inner_alpha));
     }
 
     // ─── The links ───────────────────────────────────────────────────────────

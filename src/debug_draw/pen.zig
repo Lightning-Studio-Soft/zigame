@@ -170,6 +170,11 @@ pub const Pen = struct {
         try self.batch.addLine(self.view.pull(from), self.view.pull(to), color);
     }
 
+    /// The most vertices a solid line takes.
+    pub fn lineVertices(self: *const Pen) usize {
+        return if (self.view.stroke_px <= 1.01) 2 else 6;
+    }
+
     fn solid(self: *Pen, from: Vec, to: Vec, color: Color) !void {
         const a = self.view.pull(from);
         const b = self.view.pull(to);

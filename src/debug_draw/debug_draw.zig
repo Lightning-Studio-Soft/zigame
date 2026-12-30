@@ -26,6 +26,7 @@ pub const Builder = builder.Builder;
 pub const Input = builder.Input;
 pub const Stats = builder.Stats;
 pub const NetView = net_layers.NetView;
+pub const ground_looks_a_frame = @import("nav_cuts.zig").looks_a_frame;
 pub const Batch = @import("../gpu/overlay_batch.zig").Batch;
 
 test {
