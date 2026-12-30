@@ -930,12 +930,14 @@ pub const ForwardPipeline = struct {
     csm_texture: wgpu.WGPUTexture,
     csm_view: wgpu.WGPUTextureView,
     /// The sun's map with only the things in it, and one with only the undercoats (`fur/undercoat.zig`): what a hair asks (`ensureCoatMaps`).
-    /// There are none while no coat is in view.
+    /// There are none while the scene has no coat.
     things_texture: wgpu.WGPUTexture = null,
     things_view: wgpu.WGPUTextureView = null,
     coats_texture: wgpu.WGPUTexture = null,
     coats_view: wgpu.WGPUTextureView = null,
     coat_maps: CoatMaps = .none,
+    /// How many of the sun's cascades the coats in view reach: the others are not drawn.
+    coat_reach: u32 = 0,
     /// Counts the pairs made, and the frames in which a smaller one would have done.
     coat_maps_made: u32 = 0,
     coat_maps_rest: u32 = 0,
@@ -1429,8 +1431,8 @@ pub const ForwardPipeline = struct {
     /// Frames in which smaller maps for the coats would do, until they are let go.
     pub const coat_maps_keep = 240;
 
-    /// Have the maps a hair asks, for at least `wanted`. Larger ones stay for a while: the coat may turn round and come back, and a mirror
-    /// that sees more of it is drawn in the same frame.
+    /// Have the maps a hair asks, for at least `wanted`. Larger ones stay for a while: a sun may get its cascades back, and what throws its coat
+    /// off may put it on again.
     pub fn ensureCoatMaps(self: *ForwardPipeline, wanted: CoatMaps) void {
         self.coat_maps_rest = if (std.meta.eql(self.coat_maps, wanted)) 0 else self.coat_maps_rest +| 1;
         if (self.coat_maps.suits(wanted) and self.coat_maps_rest <= coat_maps_keep) return;
@@ -2040,7 +2042,7 @@ pub const ForwardPipeline = struct {
                 const layer_view = createArrayLayerView(self.csm_texture, @intCast(cascade), "csm_cascade");
                 defer wgpu.wgpuTextureViewRelease(layer_view);
                 self.renderShadowPass(encoder, slot, layer_view, "sun_shadow", draws, @intCast(cascade));
-                if (self.coat_maps.coats * 2 == self.sun_shadow_size and cascade < self.coat_maps.layers and hasCoat(draws)) {
+                if (self.coat_maps.coats * 2 == self.sun_shadow_size and cascade < self.coat_reach and hasCoat(draws)) {
                     const things_view = createArrayLayerView(self.things_texture, @intCast(cascade), "things_cascade");
                     defer wgpu.wgpuTextureViewRelease(things_view);
                     const coats_view = createArrayLayerView(self.coats_texture, @intCast(cascade), "coats_cascade");

@@ -90,6 +90,8 @@ const Entry = struct {
     source: Fur,
     born: u64,
     maps: ?Maps,
+    /// Whether what it needs of its meshes is there too.
+    ready: bool = false,
     generation: u64 = 0,
     revision: u64 = 0,
 
@@ -104,7 +106,7 @@ const Entry = struct {
     }
 };
 
-/// Owned by the world renderer. No mesh or map allocates anything until drawn.
+/// Owned by the world renderer. A coat has nothing here until it is drawn or, if nobody sees it yet, has its turn (`getsReady`).
 pub const Cache = struct {
     coats: std.AutoHashMapUnmanaged(Entity, Entry) = .empty,
     edges: std.AutoHashMapUnmanaged(usize, Buffer) = .empty,
@@ -112,6 +114,14 @@ pub const Cache = struct {
     undercoats: std.AutoArrayHashMapUnmanaged(Key, Undercoat) = .empty,
     /// Those of `WorldRenderer.fur_draws`, in its order.
     drawn: std.ArrayListUnmanaged(Key) = .empty,
+    /// The world the coats are of, and whether this is its first picture.
+    world: u64 = std.math.maxInt(u64),
+    first: bool = true,
+    /// Whether it has a coat, in view or not, on a mesh that is there or on one that still comes.
+    any: bool = false,
+    /// Of the coats that nobody sees and that are not ready: the one whose turn it is, and the nearest of the rest.
+    next: ?Entity = null,
+    nearest: ?struct { id: Entity, far: f32 } = null,
     generation: u32 = 0,
     texture_bytes: u64 = 0,
     /// Of the edges and of the undercoats' heights.
@@ -158,12 +168,30 @@ pub const Cache = struct {
         self.edge_bytes = 0;
     }
 
+    /// Whether a coat that nobody sees, `far` from the camera, is made ready in this picture, so that the one in which it comes in view doesn't wait
+    /// for it. In a world's first picture all are, then one a picture, the nearest first.
+    pub fn getsReady(self: *Cache, id: Entity, far: f32) bool {
+        if (self.coats.getPtr(id)) |coat| if (coat.ready) return false;
+        if (self.first or self.next == id) return true;
+        if (self.nearest == null or far < self.nearest.?.far) self.nearest = .{ .id = id, .far = far };
+        return false;
+    }
+
     /// Keep a coat even out of view. Drop it when its owner goes away.
     pub fn begin(self: *Cache, allocator: Allocator, world: *const World, generation: u32) void {
         self.drawn.clearRetainingCapacity();
+        self.first = self.world != world.write_revision >> 40;
+        self.world = world.write_revision >> 40;
+        self.any = for (world.entitiesWith(Fur)) |id| {
+            if (world.getComponent(id, Fur).?.active()) break true;
+        } else false;
+        self.next = if (self.nearest) |one| one.id else null;
+        self.nearest = null;
         if (self.generation != generation) {
             self.clearMeshes(allocator);
             self.generation = generation;
+            var coats = self.coats.valueIterator();
+            while (coats.next()) |coat| coat.ready = false;
         }
         var entries = self.coats.iterator();
         while (entries.next()) |slot| {
@@ -193,6 +221,8 @@ pub const Cache = struct {
 
     pub fn pictures(self: *Cache, owner: *WorldRenderer, world: *const World, id: Entity, coat: *const Fur) !?*Maps {
         const slot = try self.coats.getOrPut(owner.allocator, id);
+        // Also where it has no maps: it will not have them the next time.
+        defer slot.value_ptr.ready = true;
         const patch = if (world.fur_edits.by_entity.count() == 0) null else world.fur_edits.get(id, edits.source(world.getComponent(id, @import("../components/mesh_renderer.zig").MeshRenderer).?.getMesh(), coat));
         const generation = if (patch) |saved| saved.generation else 0;
         const replace = slot.found_existing and slot.value_ptr.generation != 0 and slot.value_ptr.generation != generation;
@@ -215,7 +245,7 @@ pub const Cache = struct {
         return maps;
     }
 
-    /// Have the coat's undercoat over one mesh, made anew where the hair is, for the next of `WorldRenderer.fur_draws`.
+    /// Have the coat's undercoat over one mesh, made anew where the hair is.
     pub fn undercoat(self: *Cache, owner: *WorldRenderer, arena: Allocator, id: Entity, maps: *Maps, part: Part, length: f32, scale: f32) !void {
         const hull = @intFromPtr(part.hull);
         const places = try self.places.getOrPut(owner.allocator, hull);
@@ -248,22 +278,23 @@ pub const Cache = struct {
             if (try one.live.change(arena, of, &hair, maps.changed)) try one.write(owner, arena, of);
         }
         one.turn = maps.turn;
-        try self.drawn.append(owner.allocator, slot.key_ptr.*);
     }
 
-    /// Give the coats in view the maps they ask (`ForwardPipeline.ensureCoatMaps`): as many of the sun's cascades as they reach.
+    /// Give the coats in view the maps they ask (`ForwardPipeline.ensureCoatMaps`), of which this frame draws as many as they reach. The maps are
+    /// there as long as the scene has a coat: they are large, and making them costs a picture.
     /// After the frame's draws are collected, before its shadows are planned.
     pub fn bind(self: *Cache, owner: *WorldRenderer, frame: *const ShadowFrameData, camera: [3]f32) void {
         const draws = owner.fur_draws.items;
         const pipeline = &owner.pipeline;
-        pipeline.ensureCoatMaps(wanted: {
-            if (draws.len == 0) break :wanted .none;
+        const sunny = frame.has_directional;
+        pipeline.ensureCoatMaps(if (!self.any) .none else .of(pipeline.sun_shadow_size, if (sunny) pipeline.sun_shadow_layers else 0));
+        pipeline.coat_reach = reach: {
             var layers: u32 = 0;
-            if (frame.has_directional) for (draws) |*draw| {
+            if (sunny) for (draws) |*draw| {
                 if (!draw.shadow_only) layers = @max(layers, @min(cascadesTo(frame, camera, draw.shadow_box), pipeline.sun_shadow_layers));
             };
-            break :wanted .of(pipeline.sun_shadow_size, layers);
-        });
+            break :reach layers;
+        };
         owner.crowd_draw.shadowsOnCoats(pipeline);
         const copies = owner.draws.items[owner.opaque_count - draws.len ..][0..draws.len];
         for (draws, copies, self.drawn.items) |*draw, *copy, key| {

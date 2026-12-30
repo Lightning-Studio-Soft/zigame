@@ -1073,9 +1073,11 @@ test "Fur that comes in view waits for no pipeline of its shadows where the scen
         scene.aside = 60;
         for (0..3) |_| allocator.free(try scene.draw());
         const pipeline = &scene.painter.pipeline;
-        try testing.expectEqual(0, pipeline.coat_maps.layers);
-        try testing.expectEqual(warm, pipeline.short_shadow_pipelines != null);
+        // The maps are there, and none of them is drawn.
+        try testing.expectEqual(pipeline.sun_shadow_layers, pipeline.coat_maps.layers);
+        try testing.expectEqual(0, pipeline.coat_reach);
         try testing.expectEqual(warm, scene.painter.shadow_maps.drawer.?.short_kept != null);
+        const made = pipeline.coat_maps_made;
         scene.aside = 0;
         for (0..3) |frame| {
             const waited = share.waitedNs();
@@ -1084,8 +1086,52 @@ test "Fur that comes in view waits for no pipeline of its shadows where the scen
             const took = from.untilNow(testing.io, .awake);
             if (@import("render_test_support.zig").printMode()) std.debug.print("Fur comes in view, warmed up {}: picture {d} took {d:.2} ms, {d:.2} of them for pipelines\n", .{ warm, frame, @as(f64, @floatFromInt(took.toNanoseconds())) / 1e6, @as(f64, @floatFromInt(share.waitedNs() - waited)) / 1e6 });
         }
-        try testing.expect(pipeline.coat_maps.layers > 0);
+        try testing.expect(pipeline.coat_reach > 0);
+        try testing.expectEqual(made, pipeline.coat_maps_made);
     }
+}
+
+test "A coat is ready before it comes in view: all in a scene's first picture, later ones one a picture, the nearest first" {
+    var scene: Scene = undefined;
+    try scene.init();
+    defer scene.deinit();
+    const cache = &scene.painter.fur_cache;
+    try scene.shine(.hard_sun, .{});
+    scene.aside = 60;
+    allocator.free(try scene.draw());
+    try testing.expectEqual(1, cache.undercoats.count());
+    try testing.expectEqual(0, cache.drawn.items.len);
+    // Four more come at once, the last one the nearest, each on a mesh of its own.
+    var coats: [4]Entity = undefined;
+    for (&coats, [_][]const u8{ "cube", "cylinder", "torus", "cone" }, 0..) |*coat, mesh, index| {
+        coat.* = try scene.world.createEntity();
+        const along: f32 = @floatFromInt(4 * index + 4);
+        try scene.world.setComponent(coat.*, components.Transform, .{ .position = math.vec3(along, 1, 0) });
+        scene.thing = mesh;
+        try scene.casts(coat.*, true);
+        try scene.world.setComponent(coat.*, components.Fur, .{ .length = hair });
+    }
+    allocator.free(try scene.draw());
+    for (0..coats.len) |done| {
+        try testing.expectEqual(1 + done, cache.undercoats.count());
+        for (coats, 0..) |coat, index| try testing.expectEqual(index >= coats.len - done, cache.coats.contains(coat));
+        allocator.free(try scene.draw());
+    }
+    try testing.expectEqual(5, cache.undercoats.count());
+    try testing.expectEqual(5, cache.places.count());
+    // What is there stays while other files land, and is what the picture with the coat takes.
+    const made = cache.places.get(cache.undercoats.keys()[0].hull).?.of.ptr;
+    const heights = cache.undercoats.values()[0].heights.handle;
+    scene.painter.assets.generation +%= 1;
+    scene.aside = 0;
+    allocator.free(try scene.draw());
+    try testing.expectEqual(1, cache.drawn.items.len);
+    try testing.expectEqual(made, cache.places.get(cache.undercoats.keys()[0].hull).?.of.ptr);
+    try testing.expectEqual(heights, cache.undercoats.values()[0].heights.handle);
+    // Another scene has nothing of them.
+    for (coats) |coat| scene.world.destroyEntity(coat);
+    allocator.free(try scene.draw());
+    try testing.expectEqual(1, cache.undercoats.count());
 }
 
 test "Fur has the shadow of a crowd over it, of its units and of the cards for those far off" {
@@ -1131,7 +1177,7 @@ test "The maps a hair asks take 10 MB at the most at low, 40 at medium and 160 a
     }
 }
 
-test "Fur has the maps of its undercoat while it is in view, for the cascades it reaches" {
+test "Fur has the maps of its undercoat while the scene has a coat, and draws the cascades it reaches" {
     var scene: Scene = undefined;
     try scene.init();
     defer scene.deinit();
@@ -1143,8 +1189,8 @@ test "Fur has the maps of its undercoat while it is in view, for the cascades it
         try scene.shine(.hard_sun, step.map);
         pipeline.coat_maps_rest = @TypeOf(pipeline.*).coat_maps_keep;
         allocator.free(try scene.draw());
-        try testing.expectEqual(step.layers, pipeline.coat_maps.layers);
-        try testing.expectEqual(CoatMaps.of(pipeline.sun_shadow_size, step.layers), pipeline.coat_maps);
+        try testing.expectEqual(step.layers, pipeline.coat_reach);
+        try testing.expectEqual(CoatMaps.of(pipeline.sun_shadow_size, pipeline.sun_shadow_layers), pipeline.coat_maps);
     }
     // The memory report names them.
     var arena: std.heap.ArenaAllocator = .init(allocator);
@@ -1161,6 +1207,7 @@ test "Fur has the maps of its undercoat while it is in view, for the cascades it
     try scene.shine(.spot, .{});
     allocator.free(try scene.draw());
     try testing.expect(pipeline.coat_maps.things > 1);
+    try testing.expectEqual(0, pipeline.coat_reach);
     pipeline.coat_maps_rest = @TypeOf(pipeline.*).coat_maps_keep;
     allocator.free(try scene.draw());
     try testing.expectEqual(CoatMaps.least, pipeline.coat_maps);

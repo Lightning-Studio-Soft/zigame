@@ -7716,12 +7716,19 @@ way. A stroke of a tool works out the
 undercoat only where the hair changed. ⚠ A crest of long hair that is narrower than it is high has no undercoat of its
 length, and throws less shadow on short hair beside it than it would.
 
-The maps are there while a coat is in view, for as many cascades as it reaches, and are let go four seconds
-after the last (`ensureCoatMaps`). Their depth has 16 bits (`MapDepth.short`), so a cascade takes
+The maps are there as long as the scene has a coat, seen or not, and are let go four seconds after its last one is gone
+(`ensureCoatMaps`): to make them takes 10 to 40 ms where the processor and the card share their memory. A picture draws
+only the cascades that a coat in view reaches (`coat_reach`). Their depth has 16 bits (`MapDepth.short`), so a cascade takes
 2.5 MB at `low`, 10 at `medium` and 40 at `high`: 160 MB with four cascades at `high`. One step of that depth is 2 mm
 and a sixteenth of a texel at most, and the hair asks from two steps off at least (`FUR_DEPTH`). A pipeline draws into maps of one
 kind, so what throws shadows has a second one for these maps, made while a scene with a coat loads (`warmCoatShadows`). ⚠ With 32 bits and
 `sun_things` half as wide, light shone in between a thin post and its shadow on the fur. `zigame perf` names the passes `sun_things` and `sun_undercoats`.
+
+**A coat is made ready before it is seen** (`getsReady` in `gpu/fur_maps.zig`), or the picture in which it comes in view would
+stutter: the table of its mesh's places takes 5 ms for 30,000 corners, once a mesh, its undercoat 1 to 2 ms, and its own maps
+are read from their files. In a scene's first picture all coats are made ready. Those that come later, by a script or with
+another part of a level, take turns, one a picture, the nearest first. ⚠ One that stands in view in the picture in which
+it comes is made ready there and then, and that picture takes so much longer.
 
 ⚠ One map over 40 m, a sun's defaults, is coarse for the shadow that the hair of a jaw throws on the neck under it: a hair
 asks several centimetres further out there. For a furry figure that is seen from close by, set three maps

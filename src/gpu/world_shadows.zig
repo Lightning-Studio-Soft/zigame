@@ -512,7 +512,7 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
             .whose = .sun,
         };
         try planMap(self, arena, &work, moving, &wanted);
-        if (self.pipeline.coat_maps.coats * 2 != wanted.side or index >= self.pipeline.coat_maps.layers) continue;
+        if (self.pipeline.coat_maps.coats * 2 != wanted.side or index >= self.pipeline.coat_reach) continue;
         try planThings(self, arena, &work, &wanted);
         try planUndercoats(self, arena, &work, &wanted, frame.cascades[index].view_proj);
     };
