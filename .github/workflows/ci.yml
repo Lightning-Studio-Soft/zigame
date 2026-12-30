@@ -563,14 +563,15 @@ jobs:
   # windows; the nightly run, and a run by hand with `windows_full`, run all of the tier in ten jobs
   # of three shards, dealt by what each file costs on WARP (tools/test_runner/slow-tests-warp.tsv),
   # with SDL's offscreen driver, as on Linux. Three shards, not four: four ran a runner out of
-  # memory. The slowest jobs are the ones with editor.gate16_tests and editor.chrome_tests, single
-  # files of nearly two hours there.
+  # memory. The slowest job is the one with gpu.d3d12_fxc_pipelines_tests, a single file that
+  # takes about two hours there with its compiling, and longer with every new shader: hence the time
+  # limit of four and a half hours.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
     if: needs.changes.outputs.gpu == 'true'
     runs-on: windows-latest
-    timeout-minutes: ${{ matrix.part == 'own' && 45 || 200 }}
+    timeout-minutes: ${{ matrix.part == 'own' && 45 || 290 }}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -601,7 +602,7 @@ jobs:
         uses: ./.github/actions/zig-setup
 
       - name: GPU tests, ${{ matrix.part == 'own' && 'Windows'' own code' || format('part {0}', matrix.part) }}
-        timeout-minutes: ${{ matrix.part == 'own' && 35 || 185 }}
+        timeout-minutes: ${{ matrix.part == 'own' && 35 || 275 }}
         shell: bash
         env:
           STEP: ${{ matrix.step }}
@@ -614,7 +615,7 @@ jobs:
           else
             export SDL_VIDEO_DRIVER=offscreen
             set -- -j3 -Dtest-jobs=30 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-warp.tsv
-            hang=10800
+            hang=16200
           fi
           bash tools/ci/retry.sh --hang-after "$hang" zig build "$STEP" --summary new "$@" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
