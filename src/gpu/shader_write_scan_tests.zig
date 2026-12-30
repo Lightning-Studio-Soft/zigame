@@ -275,7 +275,7 @@ fn roundTrip(source: []const u8) ?usize {
 /// The first line of `source` with two operators side by side that WGSL wants parentheses between, counted from 1, or null.
 fn unclearOrder(source: []const u8) ?usize {
     // What stands in the expression so far, for each parenthesis that is open.
-    const Seen = struct { bits: u8 = 0, other: bool = false, shift: bool = false, sum: bool = false, logic: u8 = 0 };
+    const Seen = struct { bits: u8 = 0, other: bool = false, compared: bool = false, shift: bool = false, sum: bool = false, logic: u8 = 0 };
     var open: [64]Seen = @splat(.{});
     var deep: usize = 0;
     // Whether something stands right before that an operator can have on its left. If not it is a sign or an address.
@@ -315,13 +315,13 @@ fn unclearOrder(source: []const u8) ?usize {
             left = false;
             if (at < source.len and source[at] == '=' and !compares) continue; // `+=`: what comes begins anew.
             if (twice and (byte == '&' or byte == '|')) {
-                if (seen.logic != 0 and seen.logic != byte) return lineOf(source, at);
+                if (seen.bits != 0 or (seen.logic != 0 and seen.logic != byte)) return lineOf(source, at);
                 seen.* = .{ .logic = byte };
             } else if (compares) {
-                if (seen.bits != 0) return lineOf(source, at);
-                seen.* = .{ .other = true, .logic = seen.logic };
+                if (seen.bits != 0 or seen.compared) return lineOf(source, at);
+                seen.* = .{ .other = true, .compared = true, .logic = seen.logic };
             } else if (byte == '&' or byte == '|' or byte == '^') {
-                if (seen.other or (seen.bits != 0 and seen.bits != byte)) return lineOf(source, at);
+                if (seen.other or seen.logic != 0 or (seen.bits != 0 and seen.bits != byte)) return lineOf(source, at);
                 seen.bits = byte;
             } else {
                 const shifts = byte == '<' or byte == '>';
@@ -564,6 +564,9 @@ test "the scan knows an order of operators that a browser refuses, and what is f
         "let word = first + second << 8u;",
         "let word = first << 8u + second;",
         "if (one && two || three) {",
+        "if (one < two == three) {",
+        "if (one & two && three) {",
+        "if (one || two | three) {",
     }) |refused| {
         errdefer std.debug.print("\"{s}\"\n", .{refused});
         try std.testing.expectEqual(@as(?usize, 1), unclearOrder(refused));
