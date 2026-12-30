@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 // ─── The engine's version ────────────────────────────────────
 // Written once, in src/version.zig, which every reader in the engine imports.
@@ -33,10 +34,12 @@ pub fn build(b: *std.Build) void {
     // Given more than once, a test runs when its name contains any of the words
     // (CI runs a shard of the core tier as one list: docs/TESTING.md -> "CI").
     const test_filters: []const []const u8 = b.option([]const []const u8, "test-filter", "Only build and run tests whose name contains this; give it again for more words (`test`, `test:core`, `test:all`)") orelse &.{};
-    // Zig compiles Debug code for Windows with LLVM; its own x86_64 backend compiles it
+    // Stock Zig compiles Debug code for Windows with LLVM. Its own x86_64 backend compiles it
     // faster, but only a Zig whose COFF linker writes unwind tables and debug info links our
-    // tree with it (docs/COMMANDS.md -> "Build, test and the toolchain").
-    const zig_backend = b.option(ZigBackend, "zig-backend", "What compiles a Windows Debug build's Zig code: `llvm` (the default) or `self`, Zig's own x86_64 backend, for a Zig that can link it (docs/COMMANDS.md)") orelse .llvm;
+    // tree with it: zigame-zig, which tools/zig takes for such a build when it is installed
+    // (docs/COMMANDS.md -> "Build, test and the toolchain").
+    const own_zig = std.mem.find(u8, builtin.zig_version_string, ".zigame.") != null;
+    const zig_backend = b.option(ZigBackend, "zig-backend", "What compiles a Windows Debug build's Zig code: `self`, Zig's own x86_64 backend, which needs zigame-zig (the default with it), or `llvm` (the default with stock Zig) (docs/COMMANDS.md)") orelse if (own_zig) ZigBackend.self else ZigBackend.llvm;
     const use_llvm: ?bool = if (zig_backend == .self and optimize == .debug and target.result.os.tag == .windows) false else null;
     // The core and full test binaries each run as several processes at once,
     // every one with a share of the tests and a world of its own
@@ -51,6 +54,9 @@ pub fn build(b: *std.Build) void {
     // What the release workflow builds (docs/PACKAGING.md -> "Engines kept side by side"):
     // a release starts the version a project names, a development build opens everything itself.
     const released = b.option(bool, "release", "This is a released zigame: it starts the version a project names (release.yml passes it; a build without it opens every project itself)") orelse false;
+    // What players get is stock Zig's work alone.
+    if (released and own_zig)
+        std.process.fatal("-Drelease=true is built with the Zig pinned in .zigversion, and this is zigame-zig {s}: run it through tools/zig", .{builtin.zig_version_string});
     // A release is for every PC of its kind, and a build with neither -Dtarget nor -Dcpu is for the
     // CPU it is built on: one made where there is AVX-512 stops at once where there is none.
     if (released and !std.Target.Cpu.baseline(target.result.cpu.arch, target.result.os).features.isSuperSetOf(target.result.cpu.features))
@@ -271,7 +277,10 @@ pub fn build(b: *std.Build) void {
     });
     // It runs in the editor, whose renderer `-Dgpu=false` leaves out: that build
     // installs `zigame-server` instead (`serverBuild`).
-    if (enable_gpu) b.installArtifact(game_exe);
+    if (enable_gpu) {
+        b.installArtifact(game_exe);
+        b.step("game-template", "Build the game template alone, the program a game's own code is compiled into").dependOn(&b.addInstallArtifact(game_exe, .{}).step);
+    }
 
     // ─── MCP stub server (dev / interop testing; owned by src/mcp) ─────────────
     // Serves the ops contract over a stub implementation so MCP clients (Claude
@@ -729,11 +738,24 @@ pub fn build(b: *std.Build) void {
         sharding.addRuns(full_tests, "all", &.{ full_test_step, engine_step });
         // The browser game compiles as part of "all": see `web_game_compile`.
         if (web_game_compile) |compile| full_test_step.dependOn(compile);
+
+        const libraries_step = b.step("libraries", "Build only what zigame and its tests link that is not Zig, and the translated C headers: what tools/warm.sh keeps for the next worktree");
+        for (full_tests.getCompileDependencies(false)) |compile| addForeignCode(compile, libraries_step);
+        if (zigame_artifact) |zigame| for (zigame.getCompileDependencies(false)) |compile| addForeignCode(compile, libraries_step);
     }
     if (!planned) lookForFilters(b, test_filters);
 }
 
+/// Makes `step` build `compile` when it is C or C++ code, and the C headers translated for it when it is Zig's.
+fn addForeignCode(compile: *std.Build.Step.Compile, step: *std.Build.Step) void {
+    if (compile.root_module.root_source_file == null) step.dependOn(&compile.step);
+    for (compile.root_module.getGraph().modules) |module| {
+        if (module.root_source_file) |source| source.addStepDependencies(step);
+    }
+}
+
 /// What compiles a Debug build's Zig code for Windows (`-Dzig-backend`).
+/// `self` needs zigame-zig (tools/zigame_zig.txt).
 const ZigBackend = enum { llvm, self };
 
 /// **The stand-in** (`tests/stand_in/main.zig`), as `stand_in.exe` to a test

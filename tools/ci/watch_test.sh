@@ -31,7 +31,7 @@ while (1) {
 }
 ZIG
 chmod +x "$repo/tools/zig"
-trap '"$repo/tools/watch.sh" stop 2>/dev/null; rm -rf "$repo"' EXIT
+trap 'for kind in "" program check; do "$repo/tools/watch.sh" stop $kind 2>/dev/null; done; rm -rf "$repo"' EXIT
 
 passed=0
 failed=0
@@ -68,7 +68,35 @@ expect "a compile error, with its place" 1 "src/a.zig:1:1: error" tools/watch.sh
 save "slow"
 expect "a build that takes longer than asked" 2 "still building" tools/watch.sh wait 2
 expect "and then its result" 0 "2/2 tests passed" tools/watch.sh wait 20
+sleep 0.4
+echo "x" > "$repo/src/b.zig"
+expect "a file that nothing it builds reads" 4 "before src/b.zig was saved, and no build came after it: nothing this watch builds reads" tools/watch.sh wait 20
+save "fails"
+expect "and then one it reads" 1 "expected 3, found 2" tools/watch.sh wait 20
+save "passes"
 expect "the filters reach the compiler" 0 "test:core -Dtest-filter=a -Dtest-filter=sum" cat args
+
+# The program's watch and the check's, beside the tests'.
+expect "a program takes no filter" 64 "tools/watch.sh start" tools/watch.sh start program a
+expect "no program's watch yet" 3 "tools/watch.sh start program" tools/watch.sh wait program 2
+tools/watch.sh start program > program.out 2>&1 &
+sleep 0.5
+expect "the program" 0 "3/3 steps succeeded" tools/watch.sh wait program 20
+expect "its steps reach the compiler" 0 "build zigame game-template -fincremental" cat args
+tools/watch.sh start check -Dtarget=x86_64-windows-gnu > check.out 2>&1 &
+sleep 0.5
+expect "the check" 0 "3/3 steps succeeded" tools/watch.sh wait check 20
+expect "its target reaches the compiler" 0 "build check -Dtarget=x86_64-windows-gnu -fincremental" cat args
+expect "one program's watch at a time" 1 "tools/watch.sh stop program ends it" tools/watch.sh start program
+save "typo"
+expect "a compile error in the program" 1 "src/a.zig:1:1: error" tools/watch.sh wait program 20
+expect "and in the check" 1 "src/a.zig:1:1: error" tools/watch.sh wait check 20
+expect "stop the program's watch" 0 "" tools/watch.sh stop program
+expect "stop the check's" 0 "" tools/watch.sh stop check
+expect "the program's watch is gone" 3 "no watch runs" tools/watch.sh wait program 2
+save "passes"
+expect "the tests' watch goes on" 0 "2/2 tests passed" tools/watch.sh wait 20
+
 # This watch's own processes: by its command line another one's would be found too.
 mapfile -t started < <(pgrep -P "$(cat .zig-cache/watch/pid)")
 expect "stop" 0 "" tools/watch.sh stop

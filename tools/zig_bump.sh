@@ -4,6 +4,8 @@
 #   tools/zig_bump.sh                # install whatever .zigversion says (no pin change)
 #   tools/zig_bump.sh master         # resolve current master, install it, update .zigversion
 #   tools/zig_bump.sh 0.17.0-dev.NNNN+hash
+#   tools/zig_bump.sh own [<archive>] # install zigame-zig, the pinned Zig with our fixes, beside it: from the
+#                                    # archive (built by zigame/build.sh in its tree), else its release
 #
 # It also puts FreeType's sources in zig-pkg/, where the build looks first: Zig
 # often cannot fetch them from their own site, above all on Windows.
@@ -28,6 +30,36 @@ case "$(uname -s)" in
   *) os=linux; ext=tar.xz; install_root="${ZIG_INSTALL_ROOT:-$HOME/.zig}" ;;
 esac
 arch="$(uname -m)"; [[ "$arch" == "arm64" ]] && arch=aarch64
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1 | tr -d '\\'; }
+
+# zigame-zig compiles the Windows Debug builds and the incremental ones (tools/zig). It is installed on
+# request alone, and only the archive whose SHA-256 tools/zigame_zig.txt lists is, wherever it came from.
+if [[ "$want" == own ]]; then
+  pin="$root/tools/zigame_zig.txt"
+  [[ -f "$pin" ]] || pin=/dev/null # no archive is out yet
+  version="$(awk '$1 == "version" { print $2 }' "$pin")"
+  asset="zigame-zig-$arch-$os-$version.tar.xz"
+  listed="$(awk -v asset="$asset" '$2 == asset { print $1 }' "$pin")"
+  [[ -n "$listed" ]] || { echo "there is no zigame-zig for $arch-$os: development builds use stock Zig here" >&2; exit 1; }
+  dest="$install_root/zigame-zig-$version"
+  if [[ -e "$dest" ]]; then echo "already installed: $dest"; exit 0; fi
+  mkdir -p "$install_root"
+  tmp="$(mktemp -d "$install_root/zigame-zig.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  archive="${2:-}"
+  if [[ -z "$archive" ]]; then
+    archive="$tmp/$asset"
+    from="https://github.com/Lightning-Studio-Soft/zigame-zig/releases/download/${version//+/-}/$asset"
+    echo "downloading $from"
+    curl -fL --retry 3 --connect-timeout 15 -o "$archive" "$from" || { echo "zigame-zig $version could not be downloaded" >&2; exit 1; }
+  fi
+  [[ "$(sha256 "$archive")" == "$listed" ]] || { echo "$archive is not the archive tools/zigame_zig.txt names" >&2; exit 1; }
+  mkdir "$tmp/unpacked"
+  tar -xf "$archive" -C "$tmp/unpacked" --strip-components=1
+  mv "$tmp/unpacked" "$dest"
+  echo "installed: $dest"
+  exit 0
+fi
 asset="zig-${arch}-${os}-${want}.${ext}"
 
 # Tagged releases live under /download/<ver>/, dev builds under /builds/.
@@ -41,7 +73,6 @@ if [[ "$want" == *-dev.* ]]; then url="https://ziglang.org/builds/${asset}"; els
 # mirror could hand over a different, validly signed build.
 kept_copy="https://github.com/Lightning-Studio-Soft/zigame/releases/download/zig-${want%%+*}"
 zig_pubkey="RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
-sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1 | tr -d '\\'; }
 download() { # <asset> <output file>
   local listed mirrors mirror verdict
   listed="$(awk -v asset="$1" '$2 == asset { print $1 }' "$sums" 2>/dev/null || true)"
