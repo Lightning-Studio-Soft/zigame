@@ -8650,6 +8650,7 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   light that bounces (about 1,050) does. Version 10.0.26100 of the driver does that, which Windows Server 2025 has; Microsoft's newest,
   1.0.23, draws the larger ones too. So Windows' software driver gets the smallest whatever the frame asks for, and under a hard sun
   (`water_pipeline.Look`): 6,856, or 7,435 with light that bounces. `water_detail_render_tests.zig` draws it under both suns and in both lights.
+  A page whose browser draws in software gets the same: it learns that much and not whose driver it is.
 - ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
   structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
   refuses that ("as_type cast … of different size"): the pipeline is missing on every Mac and right
