@@ -5,6 +5,9 @@ const testing = std.testing;
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const nav_draw = @import("nav_draw.zig");
+const nav_cuts = @import("nav_cuts.zig");
+const tile_mod = @import("../nav/tile.zig");
+const mesh_mod = @import("../nav/mesh.zig");
 const pen_mod = @import("pen.zig");
 const overlay_batch = @import("../gpu/overlay_batch.zig");
 const system = @import("../nav/system.zig");
@@ -25,6 +28,15 @@ fn topView() View {
     return View.init(view, proj, 800, 600);
 }
 
+/// As many as it takes.
+const all_looks = std.math.maxInt(usize);
+
+/// From `eye`, a little downwards along -Z.
+fn viewFrom(eye: math.Vec) View {
+    const proj = math.perspectiveFovRh(math.toRadians(60), 800.0 / 600.0, 0.1, 2000);
+    return View.init(math.lookToRh(eye, math.vec3(0, -0.5, -1), math.vec3(0, 1, 0)), proj, 800, 600).withStroke(2);
+}
+
 const Drawn = struct {
     batch: overlay_batch.Batch = .init(testing.allocator),
     kept: nav_draw.Kept = .init(testing.allocator),
@@ -38,7 +50,7 @@ const Drawn = struct {
     fn draw(self: *Drawn, stage: *const Stage) !u32 {
         self.batch.reset();
         var pen: pen_mod.Pen = .init(&self.batch, topView());
-        return nav_draw.draw(&pen, &stage.fixture.world, &self.kept);
+        return nav_draw.draw(&pen, &stage.fixture.world, &self.kept, all_looks);
     }
 
     /// Draw it as `pen` would, and once more with nothing kept: every vertex is
@@ -55,7 +67,7 @@ const Drawn = struct {
             pen.budget = budget;
             // Another layer has drawn before it.
             try pen.hairline(math.vec3(0, 1, 0), math.vec3(1, 1, 0), nav_draw.way_color);
-            number.* = try nav_draw.draw(pen, &stage.fixture.world, &own.kept);
+            number.* = try nav_draw.draw(pen, &stage.fixture.world, &own.kept, all_looks);
         }
         try testing.expect(fresh.batch.triangles.items.len > 0);
         try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(fresh.batch.triangles.items), std.mem.sliceAsBytes(self.batch.triangles.items));
@@ -63,6 +75,8 @@ const Drawn = struct {
         try testing.expectEqual(shapes[1], shapes[0]);
         try testing.expectEqual(pens[1].budget, pens[0].budget);
         try testing.expectEqual(pens[1].truncated, pens[0].truncated);
+        // The layers after it have what is kept for them.
+        try testing.expect(pens[0].budget >= @min(budget - 2, pen_mod.max_vertices / 4));
         return self.kept.drawn != before;
     }
 
@@ -219,9 +233,8 @@ test "navmesh draw: ground that is the same and seen from the same place is not 
     var drawn: Drawn = .{};
     defer drawn.deinit();
     const all = pen_mod.max_vertices;
-    const proj = math.perspectiveFovRh(math.toRadians(60), 800.0 / 600.0, 0.1, 500);
-    const here = View.init(math.lookToRh(math.vec3(0, 9, 14), math.vec3(0, -0.5, -1), math.vec3(0, 1, 0)), proj, 800, 600).withStroke(2);
-    const there = View.init(math.lookToRh(math.vec3(0.1, 9, 14), math.vec3(0, -0.5, -1), math.vec3(0, 1, 0)), proj, 800, 600).withStroke(2);
+    const here = viewFrom(math.vec3(0, 9, 14));
+    const there = viewFrom(math.vec3(0.1, 9, 14));
 
     try show(&stage, &own, hills);
     try testing.expect(try drawn.drawsAnew(&stage, here, all));
@@ -261,6 +274,214 @@ test "navmesh draw: ground that is the same and seen from the same place is not 
     try testing.expect(try drawn.drawsAnew(&stage, here, few + 900));
     try testing.expect(try drawn.drawsAnew(&stage, here, all));
     try testing.expect(!drawn.kept.truncated);
+}
+
+/// Rolling ground of `size` metres a side.
+fn hillsOf(stage: *Stage, size: f32) !Entity {
+    const hills = try stage.fixture.spawnAt("hills", math.vec3(0, -4, 0));
+    try stage.fixture.world.setComponent(hills, components.Terrain, .{ .size = size, .resolution = 32, .height = 6, .frequency = 0.07, .seed = 5 });
+    return hills;
+}
+
+test "navmesh draw: while the camera moves the ground is not cut again, and a change cuts only what changed" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    const hills = try hillsOf(&stage, 40);
+    var own: system.Navigation = .init(testing.allocator, testing.allocator);
+    defer own.deinit();
+    var drawn: Drawn = .{};
+    defer drawn.deinit();
+    const all = pen_mod.max_vertices;
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, viewFrom(math.vec3(0, 9, 14)), all));
+    const cuts = &drawn.kept.cuts;
+    const whole = cuts.looks;
+    const fine = drawn.batch.triangles.items.len;
+    try testing.expect(whole > 1000);
+    for (1..20) |step| {
+        const x: f32 = @floatFromInt(step);
+        try testing.expect(try drawn.drawsAnew(&stage, viewFrom(math.vec3(x * 0.7 - 8, 9 + x * 0.2, 14 - x)), all));
+    }
+    try testing.expectEqual(whole, cuts.looks);
+
+    // One corner of it is another one.
+    const tower = try stage.box(.{ 12, -8, 12 }, .{ 13, 6, 13 });
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, viewFrom(math.vec3(0, 9, 14)), all));
+    try testing.expect(cuts.looks > whole and cuts.looks - whole < whole / 3);
+    stage.fixture.world.destroyEntity(tower);
+
+    // From far off it is coarser, and near by as fine as before.
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, viewFrom(math.vec3(0, 300, 600)), all));
+    try testing.expect(drawn.batch.triangles.items.len < fine / 2);
+    try testing.expect(try drawn.drawsAnew(&stage, viewFrom(math.vec3(0, 9, 14)), all));
+    try testing.expectEqual(fine, drawn.batch.triangles.items.len);
+}
+
+test "navmesh draw: what a tile was cut into is not taken for it in other cells, nor beside other ground" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    const floor = try stage.box(.{ -30, -1, -30 }, .{ 30, 0, 30 });
+    var own: system.Navigation = .init(testing.allocator, testing.allocator);
+    defer own.deinit();
+    try show(&stage, &own, floor);
+    const mesh = &own.grounds.at(0).mesh;
+    var cuts: nav_cuts.Cuts = .init(testing.allocator);
+    defer cuts.deinit();
+    const Tile = struct {
+        fn cut(all: *nav_cuts.Cuts, of: *const mesh_mod.Mesh) !*const nav_cuts.Cut {
+            try all.begin(of, all_looks);
+            all.want(0, 10);
+            return (try all.of(of, 0)).?;
+        }
+        fn corner(of: *const mesh_mod.Mesh) [3]f32 {
+            var buffer: [tile_mod.max_corners][3]f32 = undefined;
+            return of.cornersOf(.{ .item = 0, .slot = 0, .salt = of.slots.items[0].salt }, &buffer)[0];
+        }
+    };
+    // In the middle of the floor: ground goes on all round it.
+    const cut = try Tile.cut(&cuts, mesh);
+    try testing.expectEqual(0, cut.ends);
+    try testing.expectEqual(Tile.corner(mesh), cut.pieces.items[0].corners[0]);
+
+    var wider = mesh.*;
+    wider.settings.cell *= 2;
+    try testing.expectEqual(Tile.corner(&wider), (try Tile.cut(&cuts, &wider)).pieces.items[0].corners[0]);
+    try testing.expectEqual(Tile.corner(mesh), (try Tile.cut(&cuts, mesh)).pieces.items[0].corners[0]);
+
+    // The tile beside it is another one, with no ground up to this one any more.
+    var alone = mesh.*;
+    alone.slots = try mesh.slots.clone(testing.allocator);
+    defer alone.slots.deinit(testing.allocator);
+    alone.slots.items[0].crossings[2] = &.{};
+    alone.revision += 1;
+    try testing.expectEqual(1, (try Tile.cut(&cuts, &alone)).ends);
+    try testing.expectEqual(0, (try Tile.cut(&cuts, mesh)).ends);
+}
+
+test "navmesh draw: where a finer tile meets a coarser one, both have the same height" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    const hills = try hillsOf(&stage, 90);
+    var own: system.Navigation = .init(testing.allocator, testing.allocator);
+    defer own.deinit();
+    try show(&stage, &own, hills);
+    var drawn: Drawn = .{};
+    defer drawn.deinit();
+    // The near edge is 20 m off, the far one 110 m.
+    try testing.expect(try drawn.drawsAnew(&stage, viewFrom(math.vec3(0, 10, 65)), pen_mod.max_vertices));
+    const mesh = &own.grounds.at(stage.fixture.world.getComponent(hills, Shown).?.ground).mesh;
+    const Border = struct {
+        /// The height a tile is drawn at `along` its border, or null where it ends before.
+        fn at(tile: *const tile_mod.Tile, cut: *const nav_cuts.Cut, side: usize, along: f32) ?f32 {
+            const axis: usize = if (side % 2 == 0) 2 else 0;
+            for (cut.lines.items) |*line| {
+                if (tile.polygons[line.item].sides[line.edge] != side) continue;
+                const low = @min(line.from[axis], line.to[axis]);
+                const high = @max(line.from[axis], line.to[axis]);
+                if (along < low or along > high or high - low < 1e-4) continue;
+                return line.from[1] + (line.to[1] - line.from[1]) * (along - line.from[axis]) / (line.to[axis] - line.from[axis]);
+            }
+            return null;
+        }
+    };
+    const list = drawn.kept.cuts.list.items;
+    var looked: usize = 0;
+    var worst: f32 = 0;
+    for (mesh.slots.items, list) |*slot, *cut| {
+        if (!slot.used) continue;
+        for (slot.beside, 0..) |beside, side| {
+            if (beside >= list.len or list[beside].steps.?.own == cut.steps.?.own) continue;
+            const axis: usize = if (side % 2 == 0) 2 else 0;
+            for (cut.lines.items) |*line| {
+                if (slot.tile.polygons[line.item].sides[line.edge] != side) continue;
+                const other = Border.at(&mesh.slots.items[beside].tile, &list[beside], (side + 2) % 4, line.from[axis]) orelse continue;
+                looked += 1;
+                worst = @max(worst, @abs(other - line.from[1]));
+            }
+        }
+    }
+    errdefer std.debug.print("{d} places on borders; {d:.3} m apart at most\n", .{ looked, worst });
+    try testing.expect(looked > 100);
+    try testing.expect(worst < 0.005);
+}
+
+test "navmesh draw: ground that takes more looks than a picture may is there a few pictures later, the nearest first" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    const world = &stage.fixture.world;
+    const hills = try hillsOf(&stage, 40);
+    var own: system.Navigation = .init(testing.allocator, testing.allocator);
+    defer own.deinit();
+    try show(&stage, &own, hills);
+    // Over one corner of it.
+    const view = viewFrom(math.vec3(14, 6, 14));
+    var whole: Drawn = .{};
+    defer whole.deinit();
+    try testing.expect(try whole.drawsAnew(&stage, view, pen_mod.max_vertices));
+    var drawn: Drawn = .{};
+    defer drawn.deinit();
+    const cuts = &drawn.kept.cuts;
+    const few = 600;
+    // The most one tile takes: a tile is cut in one go.
+    const most = whole.kept.cuts.looks / 4;
+    const Live = struct {
+        fn picture(it: *Drawn, on: *const Stage, from: View) !usize {
+            it.batch.reset();
+            var pen: pen_mod.Pen = .init(&it.batch, from);
+            const looks = it.kept.cuts.looks;
+            _ = try nav_draw.draw(&pen, &on.fixture.world, &it.kept, few);
+            return @intCast(it.kept.cuts.looks - looks);
+        }
+    };
+    var before: usize = 0;
+    var pictures: usize = 0;
+    while (true) {
+        pictures += 1;
+        try testing.expect(try Live.picture(&drawn, &stage, view) < few + most);
+        const now = drawn.batch.triangles.items.len;
+        try testing.expect(now > before);
+        before = now;
+        // From here to the far corner: nothing is there before what is nearer.
+        var there: usize = 0;
+        for ([_]f32{ 13, 6, -1, -8, -15 }, 0..) |place, at| {
+            if (drawn.over(place, place) == null) continue;
+            try testing.expectEqual(at, there);
+            there += 1;
+        }
+        try testing.expect(there >= 1 and (pictures > 1 or there < 5));
+        if (!cuts.behind) break;
+    }
+    try testing.expect(pictures > 3 and pictures < 200);
+    // Whole now: it is the picture that had it all at once, and stays that.
+    whole.batch.reset();
+    var pen: pen_mod.Pen = .init(&whole.batch, view);
+    _ = try nav_draw.draw(&pen, world, &whole.kept, all_looks);
+    for (0..2) |_| {
+        try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(whole.batch.triangles.items), std.mem.sliceAsBytes(drawn.batch.triangles.items));
+        try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(whole.batch.lines.items), std.mem.sliceAsBytes(drawn.batch.lines.items));
+        try testing.expectEqual(0, try Live.picture(&drawn, &stage, view));
+    }
+
+    // Farther off it should be coarser: until it is, it stays as it was cut.
+    const far = viewFrom(math.vec3(14, 300, 600));
+    _ = try Live.picture(&drawn, &stage, far);
+    try testing.expect(cuts.behind);
+    try testing.expect(drawn.over(-15, -15) != null and drawn.over(13, 13) != null);
+    while (cuts.behind) _ = try Live.picture(&drawn, &stage, far);
+
+    // Something else stands there: what was cut of the ground before is not drawn for it.
+    _ = try stage.box(.{ -17, -8, -17 }, .{ -5, 9, -5 });
+    try show(&stage, &own, hills);
+    drawn.batch.reset();
+    pen = .init(&drawn.batch, far);
+    _ = try nav_draw.draw(&pen, world, &drawn.kept, 0);
+    try testing.expect(cuts.behind);
+    try testing.expectEqual(null, drawn.over(-10, -10));
+    try testing.expect(drawn.over(13, 13) != null);
+    while (cuts.behind) _ = try Live.picture(&drawn, &stage, far);
+    try testing.expect(drawn.over(-10, -10).? > 8);
 }
 
 test "navmesh draw: while they walk, each agent is a ring with its way before it" {

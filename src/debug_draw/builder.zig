@@ -193,6 +193,10 @@ pub const Input = struct {
     /// How the project plays over the network (`Session.netView`), for the
     /// `told` layer; null draws none.
     net: ?net_layers.NetView = null,
+    /// How often the `nav_mesh` layer may look at uneven ground for this frame.
+    /// What it could not finish is in a later one; a picture somebody asked for
+    /// has all of it.
+    ground_looks: usize = std.math.maxInt(usize),
 };
 
 /// What a frame drew, for the tests and the cost bound.
@@ -273,7 +277,7 @@ pub const Builder = struct {
         if (toggles.bodies) try frame.bodies();
         if (toggles.told) try frame.told();
         if (toggles.shots) try frame.shots();
-        if (toggles.nav_mesh) stats.shapes += try nav_draw.draw(&frame.pen, input.world, &self.ground);
+        if (toggles.nav_mesh) stats.shapes += try nav_draw.draw(&frame.pen, input.world, &self.ground, input.ground_looks);
         stats.vertices = batch.vertexCount() - before;
         if (frame.pen.truncated) stats.truncated = true;
         if (stats.truncated and !self.warned) {

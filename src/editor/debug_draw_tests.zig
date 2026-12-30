@@ -26,6 +26,8 @@ const blocking_io = @import("../util/blocking_io.zig");
 const math = @import("../math/vec.zig");
 const reference_picture = @import("../gpu/reference_picture.zig");
 const Transform = @import("../math/transform.zig").Transform;
+const components = @import("../components/mod.zig");
+const nav_ops = @import("../ops/nav_ops.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -292,6 +294,38 @@ test "the agent's set_debug_draw reaches the picture, and what is on is kept in 
     try click(&run, Tool.debug.tagName().?);
     try click(&run, debug_menu.rowTag(.contacts));
     try expect(debug_draw_file.read(&project.session.project, allocator).eql(.{ .colliders = true }));
+}
+
+test "over hills the live picture gets the walkable ground a little at a time, and all of it in the end" {
+    var project = try Project3d.init();
+    defer project.deinit();
+    const session = project.session;
+    const hills = try session.world.createNamedEntity("Hills");
+    try session.world.setComponent(hills, Transform, .{ .position = math.vec3(0, -6, 0) });
+    try session.world.setComponent(hills, components.Terrain, .{ .size = 90, .resolution = 64, .height = 9, .frequency = 0.07, .seed = 5 });
+    var run = try Run.open(allocator, session, .preview, 1, .rest);
+    defer run.deinit();
+    try run.settle(2);
+    _ = try session.ops().setDebugDraw(.{ .only = .{ .nav_mesh = true } });
+    // All of the ground is known at once: only to cut it is left.
+    nav_ops.show(session, null, std.math.maxInt(usize));
+    const cuts = &run.scene.preview.scene.debug.builder.ground.cuts;
+    try run.settle(1);
+    try expect(cuts.behind and cuts.looks > 0);
+    try expect(cuts.looks < 4 * debug_draw.ground_looks_a_frame);
+    const first = run.scene.preview.overlay.triangles.items.len;
+    try expect(first > 0);
+    var frames: usize = 1;
+    while (cuts.behind) : (frames += 1) {
+        try expect(frames < 300);
+        try run.settle(1);
+    }
+    try expect(run.scene.preview.overlay.triangles.items.len > first);
+    // The layer off: nothing of it stays in memory.
+    _ = try session.ops().setDebugDraw(.{ .only = .{} });
+    try run.settle(1);
+    try expectEqual(0, cuts.list.capacity);
+    try expectEqual(0, run.scene.preview.scene.debug.builder.ground.triangles.capacity);
 }
 
 /// A person's `editor.json` in a scratch folder, read the way the editor
