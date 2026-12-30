@@ -1374,6 +1374,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release.outputs.tag }}
           PUBLISH: ${{ needs.release.outputs.publish }}
+          PLATFORMS: ${{ needs.release.outputs.platforms }}
         run: |
           set -euo pipefail
           # The one place the engine's version is written; the release job
@@ -1409,7 +1410,7 @@ jobs:
             + top("web") + top("web_archive")
           ' entries.json > runtimes.json
           cat runtimes.json
-          for target in windows-x86_64 linux-x86_64 macos-aarch64; do
+          for target in $(jq -r '.[].target' <<< "$PLATFORMS"); do
             jq -e --arg t "$target" '.targets[$t]' runtimes.json >/dev/null \
               || echo "::warning::no $target runtime in this release: its job failed, so it is not pinned"
           done

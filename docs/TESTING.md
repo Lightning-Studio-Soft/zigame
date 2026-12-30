@@ -3473,8 +3473,9 @@ targets over their corpus with the tests nearest it.
 begun. So every check on a Mac is off until the repository's variable `MAC_CHECKS` is `on`:
 `gh variable set MAC_CHECKS --body on`, and `gh variable delete MAC_CHECKS` turns them off again. That
 goes for the jobs below and for what a trial of the release does on a Mac; a release itself is always
-built, signed and tried on one. Without them, run the core tier on a Mac of your own before a release;
-`linux checks` still compiles and links it for one.
+built, signed and tried on one. While they are off, nothing tries the release's build on a Mac before its
+tag: turn them on the night before a release that had no candidate, or run the core tier on a Mac of your
+own. `linux checks` still compiles and links that tier for one.
 
 `macos-latest` is an arm64 Mac, and the core tier runs there in shards at night, so the
 code under `builtin.os.tag == .macos` runs and the tests that run only on a

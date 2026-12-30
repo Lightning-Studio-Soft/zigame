@@ -182,6 +182,10 @@ else
 fi
 # shellcheck disable=SC2016
 if grep -qxF "          WITH_MAC: \${{ steps.tag.outputs.publish == 'true' || vars.MAC_CHECKS == 'on' }}" "$workflow"; then pass; else fail "a release is always built for the Mac, a trial when MAC_CHECKS is on"; fi
+# Only what a trial does may ask for it: a release whose `mac` or `try-mac` was left out would end green,
+# without its Mac files or with ones that nobody tried.
+asks="$(awk '/^  [a-z][a-z_-]*:$/ { job = $1 } !/^ *#/ && /MAC_CHECKS/ { print job }' "$workflow" | paste -sd' ')"
+if [ "$asks" = "release: rehearsal:" ]; then pass; else fail "MAC_CHECKS is asked for the list of builds and the rehearsal alone (it is in: $asks)"; fi
 for target in windows-x86_64 linux-x86_64; do
     case "$(grep "^$target " <<< "$flags")" in
     *-Dcpu=baseline* | *-Dtarget=*) pass ;;
