@@ -145,6 +145,148 @@ test "trace_scene: a ray that begins inside of the ball around somebody's limb g
     try testing.expectEqual(second, nearest[4].instance);
 }
 
+test "trace_scene: a ray from inside of a box meets that one's own side before those of the boxes that touch it" {
+    // Rounding differs from place to place, so at one of them it may come out right by itself. It grows with how flat a ray goes at the
+    // side. A probe asks only those that go straight at one how far off it is (`PROBE_STRAIGHT`): none of them may miss it, and few others.
+    var generator: std.Random.DefaultPrng = .init(0x746f7563);
+    const random = generator.random();
+    var by_chance: usize = 0;
+    for ([_]f32{ 0, 3, 20, 100 }) |far| {
+        var scene = try support.sceneWith(allocator, .{ .background = false });
+        defer scene.deinit();
+        const shapes = try addShapes(&scene);
+        var rays: [12 * 128]support.Ray = undefined;
+        var straight: [rays.len]f32 = undefined;
+        var boxes: [12]u32 = undefined;
+        for (0..12) |number| {
+            const middle = [3]f32{ far + 8 * @as(f32, @floatFromInt(number)) + random.float(f32), randomIn(random, 1), far + random.float(f32) };
+            var size: [3]f32 = undefined;
+            for (&size) |*side| side.* = 0.1 + random.float(f32);
+            boxes[number] = try scene.place(shapes[0], zm.mul(zm.scaling(size[0], size[1], size[2]), zm.translation(middle[0], middle[1], middle[2])), .{});
+            // One on each side, wider than that side is.
+            for (0..6) |side| {
+                const axis = side / 2;
+                var at = middle;
+                at[axis] += (if (side % 2 == 0) @as(f32, 1) else -1) * (size[axis] + 0.5) / 2;
+                var wide: [3]f32 = @splat(3);
+                wide[axis] = 0.5;
+                _ = try scene.place(shapes[0], zm.mul(zm.scaling(wide[0], wide[1], wide[2]), zm.translation(at[0], at[1], at[2])), .{});
+            }
+            for (rays[128 * number ..][0..128], straight[128 * number ..][0..128]) |*ray, *lean| {
+                ray.* = .{ .origin = undefined, .direction = undefined };
+                for (&ray.origin, middle, size) |*lane, center, whole| lane.* = center + 0.45 * randomIn(random, whole);
+                const towards = [3]f32{ randomIn(random, 1), randomIn(random, 1), randomIn(random, 1) };
+                const length = @sqrt(towards[0] * towards[0] + towards[1] * towards[1] + towards[2] * towards[2]);
+                for (&ray.direction, towards) |*lane, one| lane.* = one / length;
+                var out = std.math.inf(f32);
+                for (ray.origin, ray.direction, middle, size) |from, along, center, whole| {
+                    const after = (center + std.math.copysign(whole / 2, along) - from) / along;
+                    if (after >= out) continue;
+                    out = after;
+                    lean.* = @abs(along);
+                }
+            }
+        }
+        try scene.commit();
+        const within = try support.ask(allocator, &scene, &rays, Wanted.within);
+        defer allocator.free(within);
+        var missed: usize = 0;
+        for (within, rays, straight, 0..) |*answer, ray, lean, number| {
+            if (lean < 0.7) {
+                missed += @intFromBool(answer.instance != boxes[number / 128] or answer.behind == 0);
+                continue;
+            }
+            errdefer std.debug.print("{d} m away, ray {d} from {any} along {any}: thing {d} after {d}, from behind: {d}\n", .{ far, number, ray.origin, ray.direction, answer.instance, answer.at, answer.behind });
+            try testing.expectEqual(boxes[number / 128], answer.instance);
+            try testing.expect(answer.behind != 0);
+        }
+        errdefer std.debug.print("{d} m away, {d} of {d} rays miss their own side\n", .{ far, missed, rays.len });
+        try testing.expect(missed < rays.len / 100);
+        const nearest = try support.ask(allocator, &scene, &rays, Wanted.nearest);
+        defer allocator.free(nearest);
+        for (nearest) |*answer| by_chance += @intFromBool(answer.behind == 0);
+    }
+    // Asked for no more than the nearest, some do meet the other one first.
+    try testing.expect(by_chance > 0);
+}
+
+/// The triangles of a cube that are looked at from within: a room.
+fn roomOf() !trace_scene.Triangles {
+    var cube = try cube_mesh.cube(allocator);
+    defer cube.deinit();
+    const triangles = try support.trianglesOf(allocator, &cube);
+    for (triangles.vertices) |*corner| {
+        for ([_]*f32{ &corner.nx, &corner.ny, &corner.nz }) |lane| lane.* = -lane.*;
+    }
+    return triangles;
+}
+
+test "trace_scene: of two sides in one plane a ray from within meets the one first that lies around where it begins" {
+    var generator: std.Random.DefaultPrng = .init(0x74757273);
+    const random = generator.random();
+    var scene = try support.sceneWith(allocator, .{ .background = false });
+    defer scene.deinit();
+    const crate = (try addShapes(&scene))[0];
+    var plane = try plane_mesh.plane(allocator, 2);
+    defer plane.deinit();
+    const sheet = try scene.addMesh(.{ .source = 2, .part = 0 }, try support.trianglesOf(allocator, &plane));
+    const room = try scene.addMesh(.{ .source = 3, .part = 0 }, try roomOf());
+    const facing_down = zm.rotationX(std.math.pi);
+    const Case = struct { from: [3]f32, up: bool, meets: u32, behind: bool };
+    const kinds = 8;
+    var cases: [6 * kinds]Case = undefined;
+    for (0..6) |number| {
+        // Each in a place of its own, and at a height that no number says exactly.
+        const x = 4 * @as(f32, @floatFromInt(number)) + random.float(f32);
+        const height = random.float(f32);
+        const own = cases[kinds * number ..][0..kinds];
+        // Two rooms of one mesh each, one over the other.
+        const low = try scene.place(room, zm.mul(zm.scaling(2, 0.7, 2), zm.translation(x, height - 0.35, 0)), .{});
+        const high = try scene.place(room, zm.mul(zm.scaling(2, 0.9, 2), zm.translation(x, height + 0.45, 0)), .{});
+        own[0] = .{ .from = .{ x, height - 0.3, 0 }, .up = true, .meets = low, .behind = false };
+        own[1] = .{ .from = .{ x, height + 0.3, 0 }, .up = false, .meets = high, .behind = false };
+        // A ceiling and the floor over it, a sheet each.
+        const floor = try scene.place(sheet, zm.translation(x, height, 4), .{});
+        const ceiling = try scene.place(sheet, zm.mul(facing_down, zm.translation(x, height, 4)), .{});
+        own[2] = .{ .from = .{ x, height + 0.3, 4 }, .up = false, .meets = floor, .behind = false };
+        own[3] = .{ .from = .{ x, height - 0.3, 4 }, .up = true, .meets = ceiling, .behind = false };
+        // The ground and a crate on it, out of which no way leads down. And one under the ground, with another over it: all touch.
+        const ground = try scene.place(sheet, zm.translation(x, height, 8), .{});
+        _ = try scene.place(crate, zm.mul(zm.scaling(1.5, 0.8, 1.5), zm.translation(x, height + 0.4, 8)), .{});
+        own[4] = .{ .from = .{ x, height + 0.3, 8 }, .up = false, .meets = ground, .behind = false };
+        own[5] = .{ .from = .{ x, height - 0.3, 8 }, .up = true, .meets = ground, .behind = true };
+        const buried = try scene.place(crate, zm.mul(zm.scaling(1.5, 0.8, 1.5), zm.translation(x, height - 0.4, 12)), .{});
+        _ = try scene.place(sheet, zm.translation(x, height, 12), .{});
+        _ = try scene.place(crate, zm.mul(zm.scaling(1.5, 0.8, 1.5), zm.translation(x, height + 0.4, 12)), .{});
+        own[6] = .{ .from = .{ x, height - 0.3, 12 }, .up = true, .meets = buried, .behind = true };
+        // A house, and the plaster on its walls from within.
+        const inside = zm.mul(zm.scaling(2, 0.8, 2), zm.translation(x, height, 16));
+        _ = try scene.place(crate, inside, .{});
+        const plaster = try scene.place(room, inside, .{});
+        own[7] = .{ .from = .{ x, height + 0.1, 16 }, .up = true, .meets = plaster, .behind = false };
+    }
+    var rays: [cases.len * 32]support.Ray = undefined;
+    var far: [rays.len]f32 = undefined;
+    for (&rays, &far, 0..) |*ray, *metres, number| {
+        const case = cases[number / 32];
+        const slant = [2]f32{ randomIn(random, 0.6), randomIn(random, 0.6) };
+        const length = @sqrt(slant[0] * slant[0] + slant[1] * slant[1] + 1);
+        ray.* = .{ .origin = case.from, .direction = .{ slant[0] / length, (if (case.up) @as(f32, 1) else -1) / length, slant[1] / length } };
+        metres.* = 0.3 * length;
+    }
+    try scene.commit();
+    const answers = try support.ask(allocator, &scene, &rays, Wanted.within);
+    defer allocator.free(answers);
+    for (answers, far, 0..) |*answer, metres, number| {
+        const case = cases[number / 32];
+        errdefer std.debug.print("case {d} at place {d}: thing {d} after {d} instead of thing {d} after {d}, from behind: {d}\n", .{ number / 32 % kinds, number / 32 / kinds, answer.instance, answer.at, case.meets, metres, answer.behind });
+        try testing.expectEqual(case.meets, answer.instance);
+        try testing.expectEqual(case.behind, answer.behind != 0);
+        // Its turn is no part of how far off it is.
+        try testing.expectApproxEqAbs(metres, answer.at, 1.0e-5);
+    }
+}
+
 test "trace_scene: what moved is met where it is now, what left nowhere, and both trees say so" {
     var scene = try support.sceneWith(allocator, .{});
     defer scene.deinit();

@@ -109,8 +109,17 @@ struct Bound {
 // A slope is kept as two halves, a texel's step of a map a few hundred metres deep times this (`SUN_BLOCK_SLOPE` in sun_soft.wgsl).
 const SLOPE: f32 = 65536.0;
 
+// `slope` times that, as its halves hold it. Rounded by its bits: NVIDIA's Vulkan driver takes a number that is packed and unpacked at once
+// for the number itself, and the plane was held against a slope that no pixel reads.
+fn kept_halves(slope: vec2<f32>) -> vec2<f32> {
+    let whole = clamp(slope * SLOPE, vec2<f32>(-60000.0), vec2<f32>(60000.0));
+    let halves = bitcast<vec2<f32>>((bitcast<vec2<u32>>(whole) + 0x1000u) & vec2<u32>(0xffffe000u));
+    // Below this a half has fewer digits: next to no slope at all.
+    return select(halves, vec2<f32>(0.0), abs(whole) < vec2<f32>(6.103515625e-5));
+}
+
 fn kept_slope(slope: vec2<f32>) -> u32 {
-    return pack2x16float(clamp(slope * SLOPE, vec2<f32>(-60000.0), vec2<f32>(60000.0)));
+    return pack2x16float(kept_halves(slope));
 }
 
 fn write_bound(at: vec2<u32>, bound: Bound) {
@@ -141,7 +150,7 @@ fn cs_first_bound(@builtin(global_invocation_id) id: vec3<u32>) {
     let b = textureLoad(sun_map, first + vec2<i32>(last, 0), layer, 0);
     let c = textureLoad(sun_map, first + vec2<i32>(0, last), layer, 0);
     let d = textureLoad(sun_map, first + vec2<i32>(last), layer, 0);
-    let slope = unpack2x16float(kept_slope(vec2<f32>(b - a + d - c, c - a + d - b) / f32(2 * last))) / SLOPE;
+    let slope = kept_halves(vec2<f32>(b - a + d - c, c - a + d - b) / f32(2 * last)) / SLOPE;
     var nearest: f32 = 1.0;
     var farthest: f32 = 0.0;
     var before: f32 = 4.0;

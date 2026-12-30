@@ -1050,9 +1050,10 @@ test "light_keep: a dark wall that comes into view beside a lit garage has no st
     defer two.deinit();
     try two.garage(.low, -3.6);
     const across = two.size[0];
-    // How many bright pixels each side has in all of its pictures, and the most in one.
+    // How many bright pixels each side has in all of its pictures, the most in one, and how many pictures have any.
     var streaks: [2]usize = @splat(0);
     var most: [2]usize = @splat(0);
+    var marred: [2]usize = @splat(0);
     // The same steps again with other rays.
     for (0..4) |walk| for (70..111) |step| {
         const aside = 3.2 - 0.0233 * @as(f32, @floatFromInt(step));
@@ -1080,14 +1081,16 @@ test "light_keep: a dark wall that comes into view beside a lit garage has no st
             if (side == 0 and pixels > most[0]) try lab.showPictures("keep, a streak", two.size[0], two.size[1], &pictures);
             most[side] = @max(most[side], pixels);
             streaks[side] += pixels;
+            marred[side] += @intFromBool(pixels > 0);
             if (pixels > 0) lab.say("keep, a streak: walk {d}, step {d}, side {d}: {d} pixels\n", .{ walk, step, side, pixels });
         }
     };
-    const said = "keep, a streak: {d} bright pixels, {d} at most in a picture, {d} and {d} where every texel asks\n";
-    lab.say(said, .{ streaks[0], most[0], streaks[1], most[1] });
-    errdefer std.debug.print(said, .{ streaks[0], most[0], streaks[1], most[1] });
-    // It was twice as many, and now it is half.
-    try testing.expect(streaks[0] <= streaks[1]);
+    const said = "keep, a streak: {d} pictures of 124 with {d} bright pixels, {d} at most in one, and {d} with {d}, {d} at most, where every texel asks\n";
+    lab.say(said, .{ marred[0], streaks[0], most[0], marred[1], streaks[1], most[1] });
+    errdefer std.debug.print(said, .{ marred[0], streaks[0], most[0], marred[1], streaks[1], most[1] });
+    // With the guess handed on it was 10 pictures, or 13, and now it is one. Where every texel asks a few have a fleck too, fewer the better the
+    // rays are, so what is allowed doesn't go by them.
+    try testing.expect(marred[0] <= 3);
 }
 
 test "light_keep: a wall beside street lamps is as light at rest as where all ask" {

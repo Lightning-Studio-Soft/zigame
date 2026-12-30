@@ -66,6 +66,8 @@ const TRACE_SMALL_GLOW: u32 = 64u;
 const TRACE_GOES: u32 = 128u;
 // A ball around a part of somebody (`Surface.ball`): their skin lies inside of it.
 const TRACE_BALL: u32 = 256u;
+// Its sides look outward and shut something in (`TraceMesh.closed`): no sheet, and no room that is seen from within.
+const TRACE_CLOSED: u32 = 512u;
 
 // What a walk stops at.
 const TRACE_NEAREST: u32 = 0u;
@@ -77,6 +79,14 @@ const TRACE_CASTERS: u32 = 2u;
 const TRACE_FRONTS: u32 = 4u;
 // Out of the balls around somebody: what begins on their skin begins inside of one, or of two where an arm joins the body.
 const TRACE_OUT: u32 = 8u;
+// From a place that may lie inside of a thing: of sides that touch, first the one that lies around that place (`trace_waits`).
+const TRACE_WITHIN: u32 = 16u;
+
+// Where two things touch, a side of each lies in one plane. A ray meets both at the same distance, and rounding said which came first: one card
+// had a probe in a floor go out where another kept it. By so many metres a side counts farther for every one that goes before it. More than
+// what rounding makes of a place 100 metres from the origin for a ray that goes at the side straight. A few of those that graze one may
+// still take the other, and nobody asks them how far off it is (`PROBE_STRAIGHT`).
+const TRACE_TOUCH: f32 = 5.0e-5;
 
 struct TraceHit {
     // Lengths of the ray's direction to the hit; the ray's limit without one.
@@ -119,6 +129,16 @@ fn trace_inverse(direction: vec3<f32>) -> vec3<f32> {
     let least = vec3<f32>(1.0e-18);
     let signed_least = select(least, -least, direction < vec3<f32>(0.0));
     return 1.0 / select(direction, signed_least, abs(direction) < least);
+}
+
+// How much farther a side of a thing with these `flags` counts, by its turn among those in one plane:
+// 1. the front of a sheet: the wall of a room, not the back of the wall next door, nor that of the house it lines;
+// 2. the back of a closed thing: in a crate on a floor one is in the crate, in the floor under it in the floor;
+// 3. the back of a sheet: the ground one is under;
+// 4. the front of a closed thing: what stands on that ground.
+fn trace_waits(flags: u32, front: bool) -> f32 {
+    let closed = (flags / TRACE_CLOSED) & 1u;
+    return TRACE_TOUCH * f32(select(2u - closed, 3u * closed, front));
 }
 
 fn trace_walk(ray_from: vec3<f32>, ray_along: vec3<f32>, limit: f32, wanted: u32) -> TraceHit {
@@ -208,7 +228,8 @@ fn trace_walk(ray_from: vec3<f32>, ray_along: vec3<f32>, limit: f32, wanted: u32
                 let around = cross(offset, edge_ab);
                 let third = dot(along, around) * over;
                 let distance = dot(edge_ac, around) * over;
-                if (determinant != 0.0 && min(second, third) >= -TRACE_EDGE_SLACK && second + third <= 1.0 + TRACE_EDGE_SLACK && distance > 0.0 && distance < found.at) {
+                let counts = distance + select(0.0, trace_waits(mesh.w, determinant > 0.0), (wanted & TRACE_WITHIN) != 0u);
+                if (determinant != 0.0 && min(second, third) >= -TRACE_EDGE_SLACK && second + third <= 1.0 + TRACE_EDGE_SLACK && distance > 0.0 && counts < found.at) {
                     let behind = determinant < 0.0;
                     if ((wanted & TRACE_FRONTS) != 0u && behind && (mesh.w & TRACE_TWO_SIDED) == 0u) {
                         continue;
@@ -219,7 +240,7 @@ fn trace_walk(ray_from: vec3<f32>, ray_along: vec3<f32>, limit: f32, wanted: u32
                     if ((mesh.w & TRACE_CUTOUT) != 0u && !trace_there(instance, mesh.z + triangle, second, third)) {
                         continue;
                     }
-                    found = TraceHit(distance, instance, triangle, second, third, behind);
+                    found = TraceHit(counts, instance, triangle, second, third, behind);
                 }
             }
             if ((wanted & TRACE_ANY) != 0u && found.instance != TRACE_NOTHING) {
@@ -250,6 +271,15 @@ fn trace_closest(ray_from: vec3<f32>, ray_along: vec3<f32>, limit: f32) -> Trace
 // The nearest surface a camera would show along a ray.
 fn trace_seen(ray_from: vec3<f32>, ray_along: vec3<f32>, limit: f32) -> TraceHit {
     return trace_walk(ray_from, ray_along, limit, TRACE_FRONTS);
+}
+
+// The same from a place that may lie inside of a thing (`TRACE_WITHIN`), `ray_along` one metre long.
+fn trace_closest_within(ray_from: vec3<f32>, ray_along: vec3<f32>, limit: f32) -> TraceHit {
+    var hit = trace_walk(ray_from, ray_along, limit, TRACE_WITHIN);
+    if (hit.instance != TRACE_NOTHING) {
+        hit.at -= trace_waits(trace_world[hit.instance * TRACE_INSTANCE_WORDS + 3u].w, !hit.behind);
+    }
+    return hit;
 }
 
 // Whether anything that casts a shadow stands between a point and what is

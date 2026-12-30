@@ -1620,6 +1620,101 @@ test "bounced_light: in a closed room the day shows nowhere beside the light of 
     try testing.expect(worst < 12);
 }
 
+/// A room of six planes that face into it, with a lamp panel under its roof.
+fn planeRoom(world: *World, low: [3]f32, high: [3]f32) !void {
+    const white = painted(.{ 0.75, 0.72, 0.68 }, 0, 0.9);
+    var middle: [3]f32 = undefined;
+    for (&middle, low, high) |*lane, first, last| lane.* = (first + last) / 2;
+    const wide = high[0] - low[0];
+    const tall = high[1] - low[1];
+    const deep = high[2] - low[2];
+    // A plane is ten metres wide and faces up. It is turned around x, or around z.
+    const Wall = struct { at: [3]f32, around: math.Vec, turned: f32, size: [2]f32 };
+    for ([_]Wall{
+        .{ .at = .{ middle[0], low[1], middle[2] }, .around = math.vec3_right, .turned = 0, .size = .{ wide, deep } },
+        .{ .at = .{ middle[0], high[1], middle[2] }, .around = math.vec3_right, .turned = 180, .size = .{ wide, deep } },
+        .{ .at = .{ middle[0], middle[1], low[2] }, .around = math.vec3_right, .turned = 90, .size = .{ wide, tall } },
+        .{ .at = .{ middle[0], middle[1], high[2] }, .around = math.vec3_right, .turned = -90, .size = .{ wide, tall } },
+        .{ .at = .{ low[0], middle[1], middle[2] }, .around = math.vec3(0, 0, 1), .turned = -90, .size = .{ tall, deep } },
+        .{ .at = .{ high[0], middle[1], middle[2] }, .around = math.vec3(0, 0, 1), .turned = 90, .size = .{ tall, deep } },
+    }) |wall| {
+        var place = Transform.ident.withRotation(wall.around, math.toRadians(wall.turned));
+        place.position = math.vec3(wall.at[0], wall.at[1], wall.at[2]);
+        place.scale = math.vec3(wall.size[0] / 10, 1, wall.size[1] / 10);
+        try stand(world, "plane", place, white);
+    }
+    var panel = painted(.{ 0.8, 0.8, 0.8 }, 0, 0.9);
+    panel.emissive = .{ 1, 0.95, 0.85, 1 };
+    panel.emissive_strength = 8;
+    try build(world, .{ middle[0] - 0.5, high[1] - 0.35, middle[2] - 0.5 }, .{ middle[0] + 0.5, high[1] - 0.3, middle[2] + 0.5 }, panel);
+}
+
+test "bounced_light: a room of planes is as light where others or a house around it touch it as two centimetres off them" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const across = 160;
+    const down = 90;
+    const square = 10;
+    // A ray met the back of the plane next door as often as its own room's front: a probe took itself for inside of something, and left.
+    const Beside = enum { rooms, house };
+    const Tried = struct { beside: Beside, quality: components.EnvironmentBouncedLight, start: u16 };
+    const tries = [_]Tried{
+        .{ .beside = .rooms, .quality = .low, .start = 0 }, .{ .beside = .rooms, .quality = .high, .start = 0 }, .{ .beside = .rooms, .quality = .high, .start = 331 },
+        .{ .beside = .house, .quality = .low, .start = 0 }, .{ .beside = .house, .quality = .high, .start = 0 },
+    };
+    var pictures: [2][tries.len][]u8 = undefined;
+    var made: usize = 0;
+    defer for (0..made) |number| allocator.free(pictures[number / tries.len][number % tries.len]);
+    for ([_]f32{ 0.02, 0 }, 0..) |gap, which| for (std.enums.values(Beside)) |beside| {
+        var renderer = try newRenderer();
+        defer renderer.deinit();
+        renderer.bounced.rounds = 40;
+        var world = World.init(allocator);
+        defer world.deinit();
+        try planeRoom(&world, .{ 0, 3 + gap, 0 }, .{ 6, 6, 5 });
+        switch (beside) {
+            .rooms => {
+                try planeRoom(&world, .{ 0, 0, 0 }, .{ 6, 3, 5 });
+                try planeRoom(&world, .{ 6 + gap, 3 + gap, 0 }, .{ 12, 6, 5 });
+            },
+            .house => try build(&world, .{ -gap, 3, -gap }, .{ 6 + gap, 6 + gap, 5 + gap }, painted(.{ 0.6, 0.6, 0.6 }, 0, 0.9)),
+        }
+        try shine(&world, .directional, Transform.ident, .{ 1, 1, 1 }, 0);
+        const sky = try brightSky(&world, .off);
+        const day = world.getComponentMut(sky, components.Environment).?;
+        for ([_]*math.Vec{ &day.zenith_color, &day.horizon_color, &day.ground_color }) |colour| colour.* *= math.vec4(0.005, 0.005, 0.005, 1);
+        var view: world_renderer.EntityCamera = .lookingAt(math.vec3(0.6, 5, 4.4), math.vec3(5, 3.6, 1));
+        view.fov_y = math.toRadians(65);
+        for (tries, pictures[which][0..]) |tried, *picture| {
+            if (tried.beside != beside) continue;
+            world.getComponentMut(sky, components.Environment).?.bounced_light = tried.quality;
+            renderer.bounced.turned = tried.start;
+            picture.* = try pixelsAt(&renderer, &world, view, across, down, null);
+            made += 1;
+        }
+    };
+    var worst: f64 = 0;
+    for (tries, 0..) |tried, number| {
+        var farthest: f64 = 0;
+        var light: f64 = 0;
+        for (0..down / square) |row| for (0..across / square) |column| {
+            var sums = [2]f64{ 0, 0 };
+            for (row * square..(row + 1) * square) |line| for (column * square..(column + 1) * square) |place| {
+                for (&sums, pictures) |*sum, of| sum.* += @as(f64, @floatFromInt(of[number][(line * across + place) * 4 + 1])) / (square * square);
+            };
+            farthest = @max(farthest, @abs(sums[1] - sums[0]));
+            light += sums[0] / (across * down / (square * square));
+        };
+        var buffer: [96]u8 = undefined;
+        const name = try std.fmt.bufPrint(&buffer, "a room of planes, {t} beside it, {t} from {d}", .{ tried.beside, tried.quality, tried.start });
+        lab.say("{s}: {d:.1} of 255 off at most where it touches, of {d:.1}\n", .{ name, farthest, light });
+        try lab.showPictures(name, across, down, &.{ pictures[0][number], pictures[1][number] });
+        if (farthest >= 40) std.debug.print("{s}: a square {d:.1} of 255 off where it touches\n", .{ name, farthest });
+        try testing.expect(light > 100);
+        worst = @max(worst, farthest);
+    }
+    try testing.expect(worst < 40);
+}
+
 test "bounced_light: what stands on the floor has a soft shade under it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var renderer = try newRenderer();
@@ -1639,7 +1734,7 @@ test "bounced_light: what stands on the floor has a soft shade under it" {
     }
     // From low down, close to where each touches the floor.
     // How much light a slot narrower than the step at `low` has hangs on the one probe in it, and that stands where its first
-    // rays tell it to: there it is the mean of several starts, and none alone may be much darker.
+    // rays tell it to. It gets out into the slot from every start, and is dark there as close to the floor: no start may differ.
     const looks = [_]struct { name: []const u8, eye: [3]f32, target: [3]f32, high: f32, narrow: bool = false }{
         .{ .name = "ball", .eye = .{ -1.6, 0.62, 3.2 }, .target = .{ -2, 0.12, 0.3 }, .high = 10 },
         .{ .name = "car", .eye = .{ 2.1, 0.8, 5.5 }, .target = .{ 1.5, 0.14, 0 }, .high = 14 },
@@ -1651,12 +1746,14 @@ test "bounced_light: what stands on the floor has a soft shade under it" {
     const across = 256;
     const down = 128;
     const lightest = 105;
-    const darkest_alone = 40;
+    const darkest_narrow = 40;
+    const same = 10;
     const evenest = 6;
     var dashes: f64 = 0;
     var edge: f64 = 0;
     var darker: f64 = 0;
-    var alone_darker: f64 = 0;
+    var narrow_darker: f64 = 0;
+    var apart: f64 = 0;
     var brighter: f64 = 0;
     for (platforms, 0..) |platform, index| for (looks) |look| {
         const middle = math.vec3(platformAt(index), platform.top, 0);
@@ -1677,7 +1774,8 @@ test "bounced_light: what stands on the floor has a soft shade under it" {
             const sums = try allocator.alloc(u32, traced.len);
             defer allocator.free(sums);
             @memset(sums, 0);
-            var worst: f64 = 0;
+            var least = [2]f64{ 255, 255 };
+            var most = [2]f64{ 0, 0 };
             for (starts) |start| {
                 // The probes of a quality that had none are made with it.
                 renderer.bounced.turned = start;
@@ -1685,21 +1783,26 @@ test "bounced_light: what stands on the floor has a soft shade under it" {
                 const one = try pixelsAt(&renderer, &world, view, across, down, null);
                 defer allocator.free(one);
                 for (sums, one) |*sum, value| sum.* += value;
-                worst = @max(worst, Shade.of(one, traced, straight, things, across).darker);
+                const own = Shade.of(one, traced, straight, things, across);
+                for (&least, &most, [_]f64{ own.darker, own.brighter }) |*low, *high, value| {
+                    low.* = @min(low.*, value);
+                    high.* = @max(high.*, value);
+                }
             }
             const drawn = try allocator.alloc(u8, traced.len);
             defer allocator.free(drawn);
             for (drawn, sums) |*value, sum| value.* = @intCast((sum + starts.len / 2) / starts.len);
             const shade = Shade.of(drawn, traced, straight, things, across);
+            const differ = @max(most[0] - least[0], most[1] - least[1]);
             var buffer: [64]u8 = undefined;
             const name = try std.fmt.bufPrint(&buffer, "under a {s} {d:.2} up, {s}", .{ look.name, platform.top, @tagName(tried.quality) });
-            lab.say("{s}: {d:.1} darker, {d:.1} brighter at most, in {d} squares; dashes {d:.1} at {d},{d}; darkest at {d},{d}; an edge of {d:.1} at {d},{d}; {d:.1} darker at worst from {d} starts\n", .{ name, shade.darker, shade.brighter, shade.squares, shade.dashes, shade.dashes_at[0], shade.dashes_at[1], shade.darker_at[0], shade.darker_at[1], shade.edge, shade.edge_at[0], shade.edge_at[1], worst, starts.len });
+            lab.say("{s}: {d:.1} darker, {d:.1} brighter at most, in {d} squares; dashes {d:.1} at {d},{d}; darkest at {d},{d}; an edge of {d:.1} at {d},{d}; {d:.1} darker at worst from {d} starts, {d:.1} apart\n", .{ name, shade.darker, shade.brighter, shade.squares, shade.dashes, shade.dashes_at[0], shade.dashes_at[1], shade.darker_at[0], shade.darker_at[1], shade.edge, shade.edge_at[0], shade.edge_at[1], most[0], starts.len, differ });
             try lab.showPictures(name, across, down, &.{ straight, drawn, traced });
-            if (shade.darker >= 25 or worst >= darkest_alone or shade.brighter >= lightest or shade.dashes >= evenest or shade.edge >= evenest) std.debug.print("{s}: {d:.1} of 255 darker than traced, {d:.1} from its worst start, {d:.1} brighter, dashes of {d:.1}, an edge of {d:.1}\n", .{ name, shade.darker, worst, shade.brighter, shade.dashes, shade.edge });
+            if (most[0] >= darkest_narrow or (starts.len == 1 and shade.darker >= 25) or differ >= same or shade.brighter >= lightest or shade.dashes >= evenest or shade.edge >= evenest) std.debug.print("{s}: {d:.1} of 255 darker than traced, {d:.1} from its worst start, the starts {d:.1} apart, {d:.1} brighter, dashes of {d:.1}, an edge of {d:.1}\n", .{ name, shade.darker, most[0], differ, shade.brighter, shade.dashes, shade.edge });
             dashes = @max(dashes, shade.dashes);
             edge = @max(edge, shade.edge);
-            darker = @max(darker, shade.darker);
-            alone_darker = @max(alone_darker, worst);
+            if (starts.len > 1) narrow_darker = @max(narrow_darker, most[0]) else darker = @max(darker, shade.darker);
+            apart = @max(apart, differ);
             brighter = @max(brighter, shade.brighter);
             try testing.expect(shade.squares > 100);
         }
@@ -1707,7 +1810,8 @@ test "bounced_light: what stands on the floor has a soft shade under it" {
     try testing.expect(dashes < evenest);
     try testing.expect(edge < evenest);
     try testing.expect(darker < 25);
-    try testing.expect(alone_darker < darkest_alone);
+    try testing.expect(narrow_darker < darkest_narrow);
+    try testing.expect(apart < same);
     try testing.expect(brighter < lightest);
 }
 

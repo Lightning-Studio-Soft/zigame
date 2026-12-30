@@ -5,6 +5,7 @@ const std = @import("std");
 const math = @import("../math/vec.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const cube_mesh = @import("../scene/mesh/cube.zig");
+const plane_mesh = @import("../scene/mesh/plane.zig");
 const glow_share = @import("glow_share.zig");
 const sphere_mesh = @import("../scene/mesh/sphere.zig");
 const torus_mesh = @import("../scene/mesh/torus.zig");
@@ -104,6 +105,57 @@ test "a look keeps its texture coordinates and the mean of its colours" {
     try testing.expect(!above.behind);
     try testing.expectApproxEqAbs(@as(f32, 3), above.at, 1e-5);
     try testing.expect(traced.trace(.{ .origin = .{ 0.2, -3, 0.2 }, .direction = .{ 0, 1, 0 } }, 100, false).?.behind);
+}
+
+fn isClosed(vertices: []const Vertex, indices: []const u32) !bool {
+    var traced = try trace_mesh.build(testing.allocator, .{ .vertices = vertices, .indices = indices });
+    defer traced.deinit(testing.allocator);
+    return traced.closed;
+}
+
+test "a mesh is closed when its sides look outward around something, a sheet and a room seen from within are not" {
+    const allocator = testing.allocator;
+    var cube = try cube_mesh.cube(allocator);
+    defer cube.deinit();
+    var ball = try sphere_mesh.sphere(allocator, 0.5, 24, 16);
+    defer ball.deinit();
+    var ring = try torus_mesh.torus(allocator, 0.5, 0.2, 32, 16);
+    defer ring.deinit();
+    var sheet = try plane_mesh.plane(allocator, 4);
+    defer sheet.deinit();
+    for ([_]*const mesh_mod.Mesh{ &cube, &ball, &ring }) |mesh| try testing.expect(try isClosed(mesh.vertices, mesh.indices));
+    try testing.expect(!try isClosed(sheet.vertices, sheet.indices));
+
+    // A crate whose maker left out the side it stands on.
+    var kept: [36]u32 = undefined;
+    var count: usize = 0;
+    for (0..cube.indices.len / 3) |triangle| {
+        const corners = cube.indices[triangle * 3 ..][0..3];
+        if (cube.vertices[corners[0]].ny < -0.5) continue;
+        @memcpy(kept[count..][0..3], corners);
+        count += 3;
+    }
+    try testing.expectEqual(30, count);
+    try testing.expect(try isClosed(cube.vertices, kept[0..count]));
+
+    // The same cube as a room, a wall painted on both sides, and a corner of a tent.
+    var room: [24]Vertex = undefined;
+    @memcpy(&room, cube.vertices);
+    for (&room) |*corner| {
+        for ([_]*f32{ &corner.nx, &corner.ny, &corner.nz }) |lane| lane.* = -lane.*;
+    }
+    try testing.expect(!try isClosed(&room, cube.indices));
+    var both: [8]Vertex = undefined;
+    @memcpy(both[0..4], sheet.vertices);
+    @memcpy(both[4..8], sheet.vertices);
+    for (both[4..]) |*corner| corner.ny = -corner.ny;
+    try testing.expect(!try isClosed(&both, &.{ 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 }));
+    const corner = [3]Vertex{
+        .{ .px = 1, .py = 0, .pz = 0, .nx = 1, .ny = 1, .nz = 1, .u = 0, .v = 0 },
+        .{ .px = 0, .py = 1, .pz = 0, .nx = 1, .ny = 1, .nz = 1, .u = 0, .v = 0 },
+        .{ .px = 0, .py = 0, .pz = 1, .nx = 1, .ny = 1, .nz = 1, .u = 0, .v = 0 },
+    };
+    try testing.expect(!try isClosed(&corner, &.{ 0, 1, 2 }));
 }
 
 test "a damaged mesh loses its bad triangles and nothing else" {

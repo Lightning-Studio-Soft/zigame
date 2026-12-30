@@ -19,6 +19,11 @@
 //! And none reads an atomic without its function (`found.rays` in place of
 //! `atomicLoad(&found.rays)`). wgpu's compiler takes that, and a browser's refuses the
 //! whole shader: WGSL has no such read.
+//!
+//! And none rounds a number by packing and unpacking it at once
+//! (`unpack2x16float(pack2x16float(depth))`). NVIDIA's Vulkan driver gives the
+//! number back as it was, and what counts on the rounding is wrong by the rest of
+//! it (docs/RENDERING.md → "What a lit pixel costs").
 const std = @import("std");
 const folder_walk = @import("../util/folder_walk.zig");
 
@@ -232,6 +237,37 @@ fn plainAtomic(source: []const u8) ?usize {
     return null;
 }
 
+/// The first line of `source` that unpacks what it packs in the same breath, itself or by
+/// a function of that file that returns it packed, counted from 1, or null.
+fn roundTrip(source: []const u8) ?usize {
+    var packers: [32][]const u8 = undefined;
+    var count: usize = 0;
+    var name: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "fn ")) name = line["fn ".len .. std.mem.indexOfScalar(u8, line, '(') orelse line.len];
+        if (count == packers.len or !std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "return pack")) continue;
+        packers[count] = name;
+        count += 1;
+    }
+    lines.reset();
+    var number: usize = 0;
+    while (lines.next()) |raw| {
+        number += 1;
+        const line = raw[0 .. std.mem.indexOf(u8, raw, "//") orelse raw.len];
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, line, from, "unpack")) |at| {
+            const open = std.mem.indexOfScalarPos(u8, line, at, '(') orelse break;
+            from = open + 1;
+            const inner = line[from..];
+            const calls = inner[0 .. std.mem.indexOfScalar(u8, inner, '(') orelse continue];
+            if (std.mem.startsWith(u8, calls, "pack")) return number;
+            for (packers[0..count]) |packer| if (std.mem.eql(u8, calls, packer)) return number;
+        }
+    }
+    return null;
+}
+
 /// A line without its comment and what is empty around it.
 fn codeOf(raw: []const u8) []const u8 {
     return std.mem.trim(u8, raw[0 .. std.mem.indexOf(u8, raw, "//") orelse raw.len], " \t\r");
@@ -243,7 +279,7 @@ fn nameAt(text: []const u8) []const u8 {
     return text;
 }
 
-test "no shader writes a lane of a local vector or a local structure's array by a running index, nor adds up a structure's whole vec3<i32>, nor reads an atomic plainly" {
+test "no shader writes a lane of a local vector or a local structure's array by a running index, nor adds up a structure's whole vec3<i32>, nor reads an atomic plainly, nor rounds by packing" {
     const io = std.testing.io;
     var dir = try std.Io.Dir.cwd().openDir(io, shader_dir, .{ .iterate = true });
     defer dir.close(io);
@@ -271,6 +307,10 @@ test "no shader writes a lane of a local vector or a local structure's array by 
         if (plainAtomic(source)) |line| {
             wrong += 1;
             std.debug.print("{s}/{s}:{d}: reads an atomic without its function; use atomicLoad (this file says why)\n", .{ shader_dir, entry.path, line });
+        }
+        if (roundTrip(source)) |line| {
+            wrong += 1;
+            std.debug.print("{s}/{s}:{d}: rounds a number by packing and unpacking it; round its bits as `kept_halves` in sun_blocks.wgsl does (this file says why)\n", .{ shader_dir, entry.path, line });
         }
     }
     try std.testing.expect(read > 20);
@@ -392,4 +432,29 @@ test "the scan knows the line a browser refuses, and what is fine" {
         \\}
     ;
     try std.testing.expectEqual(@as(?usize, null), plainAtomic(declared ++ fine));
+}
+
+test "the scan knows a number that is packed and unpacked at once, and what is fine" {
+    try std.testing.expectEqual(@as(?usize, 1), roundTrip("let coarse = unpack2x16float(pack2x16float(vec2<f32>(depth, 0.0))).x;"));
+    const by_a_function =
+        \\fn kept(slope: vec2<f32>) -> u32 {
+        \\    return pack2x16float(slope);
+        \\}
+        \\fn first() {
+        \\    let slope = unpack2x16float(kept(wanted)) / 2.0;
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, 5), roundTrip(by_a_function));
+    const fine =
+        \\fn kept(slope: vec2<f32>) -> u32 {
+        \\    return pack2x16float(slope);
+        \\}
+        \\fn first() {
+        \\    slopes[0] = kept(wanted);
+        \\    let slope = unpack2x16float(slopes[first(at)]);
+        \\    // unpack2x16float(pack2x16float(slope))
+        \\    let two = unpack4x8unorm(texel).xy + unpack2x16float(more).x;
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, null), roundTrip(fine));
 }

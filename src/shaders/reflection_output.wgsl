@@ -30,8 +30,9 @@ fn octahedral(direction: vec3<f32>) -> vec2<f32> {
 
 /// The same three targets for a lit surface and a project's own mirror.
 fn reflection_output(depth: f32, normal: vec3<f32>, roughness: f32, weight: vec3<f32>, replaced: vec3<f32>) -> ReflectionSurface {
-    // The depth in two half floats: its rounded value and what rounding lost.
-    let coarse = unpack2x16float(pack2x16float(vec2<f32>(depth, 0.0))).x;
+    // The depth in two half floats: its rounded value and what rounding lost. Rounded by its bits, for NVIDIA's Vulkan driver takes a
+    // number that is packed and unpacked at once for the number itself (`kept_halves` in sun_blocks.wgsl), and nothing seemed lost.
+    let coarse = select(bitcast<f32>((bitcast<u32>(depth) + 0x1000u) & 0xffffe000u), 0.0, depth < 6.103515625e-5);
     var out: ReflectionSurface;
     out.surface = vec4<f32>(octahedral(normal), coarse, roughness);
     out.replaced = vec4<f32>(replaced, depth - coarse);
