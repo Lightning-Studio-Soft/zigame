@@ -9,6 +9,8 @@ name: ci
 #   tier on a Mac, each system's zigame with what runs on it, the benches and the fuzzers. What fails
 #   there is fixed, or its change taken back, before anything else merges, and no release is built
 #   from a commit whose GPU tier did not pass (tools/ci/release_gate.sh).
+#   The Mac's jobs run only while the repository's variable MAC_CHECKS is `on` (docs/TESTING.md ->
+#   "The Mac"): GitHub often has no Mac free for hours.
 # A large change gets all of it before its merge: `gh workflow run ci.yml --ref <branch>`, or the GPU
 # tier alone with `-f gpu_only=true`. On Windows a run by hand takes the tests of Windows' own code
 # (tools/ci/gpu-windows-own.txt), and the whole GPU tier with `-f windows_full=true`.
@@ -459,7 +461,7 @@ jobs:
   core-macos:
     name: core macos ${{ matrix.name }}
     needs: changes
-    if: needs.changes.outputs.everything == 'true'
+    if: needs.changes.outputs.everything == 'true' && vars.MAC_CHECKS == 'on'
     runs-on: macos-latest
     timeout-minutes: 50
     strategy:
@@ -723,7 +725,7 @@ jobs:
   macos:
     name: macos checks
     needs: changes
-    if: needs.changes.outputs.everything == 'true'
+    if: needs.changes.outputs.everything == 'true' && vars.MAC_CHECKS == 'on'
     runs-on: macos-latest
     timeout-minutes: 100
     steps:
@@ -813,7 +815,7 @@ jobs:
   macos-latest:
     name: macos-latest
     needs: [changes, core-macos, macos]
-    if: ${{ !cancelled() && needs.changes.outputs.everything == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.everything == 'true' && vars.MAC_CHECKS == 'on' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

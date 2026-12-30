@@ -370,7 +370,7 @@ check "the runtime job leaves Windows' files to the job that attaches them, and 
     grep -qxF "      ANOTHER_JOB_ATTACHES: \${{ matrix.target == 'windows-x86_64' || matrix.target == 'macos-aarch64' && needs.release.outputs.from_tag == 'true' }}" "$jobs/runtime.head"
 is "how many steps of the runtime job ask that" 3 "$(grep -lE "^        if: .*env\.ANOTHER_JOB_ATTACHES != 'true'" "$jobs"/runtime.step* | wc -l | tr -d ' ')"
 none "the runtime job attaches nothing else but Linux's" "$(grep -lE 'gh release upload' "$jobs"/runtime.step* | xargs -r grep -LE "^        if: .*(env\.ANOTHER_JOB_ATTACHES != 'true'|matrix\.target == 'linux-x86_64')" | sed 's|.*/||')"
-is "when the signing keychain is rehearsed" "needs.release.outputs.publish != 'true'" "$(field rehearsal if)"
+is "when the signing keychain is rehearsed" "needs.release.outputs.publish != 'true' && vars.MAC_CHECKS == 'on'" "$(field rehearsal if)"
 check "signing Windows' files is rehearsed in every trial" grep -qF "&& needs.release.outputs.publish != 'true'" <<< "$(field rehearsal-windows if)"
 check "with the installer of that trial" needs rehearsal-windows runtime msi
 

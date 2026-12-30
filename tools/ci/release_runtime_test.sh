@@ -150,10 +150,38 @@ memory "" "nothing was noted" 0
 order="$(grep -oE '^      - name: (More swap for the compiler|Build the runtime \(ReleaseFast\)|What the build left of the memory)$' "$workflow" | sed 's/.*name: \(....\).*/\1/' | paste -sd' ')"
 if [ "$order" = "More Buil What" ]; then pass; else fail "the swap is there before the build, and what was left is said after it (the order is \"$order\")"; fi
 
+by_id() { # <id>: the `run:` of the step with it
+    awk -v id="      - id: $1" '
+        $0 == id { found = 1; next }
+        found && /^        run: \|/ { body = 1; next }
+        found && !body && /^      - / { exit }
+        body && /[^ ]/ && !/^          / { exit }
+        body { print substr($0, 11) }
+    ' "$workflow"
+}
+
 # A release is for every PC of its kind. A build with no -Dtarget and no -Dcpu is for the CPU it is
 # built on: a Linux runner can have AVX-512, and what it made stopped with an illegal instruction on
 # a PC without it. The smoke test runs on that same runner, so only an older CPU shows it.
-flags="$(awk '/^          - target: / { target = $3 } /^            flags: / && target { sub(/^            flags: /, ""); print target, $0; target = "" }' "$workflow")"
+platforms="$(by_id platforms)"
+builds() { # <with the Mac: true|false>: what the step `platforms` gives the `runtime` job, as JSON
+    : > "$work/output"
+    WITH_MAC="$1" GITHUB_OUTPUT="$work/output" bash -eo pipefail -c "$platforms" > "$work/said" 2>&1
+    sed -n 's/^platforms=//p' "$work/output"
+}
+if command -v jq > /dev/null; then
+    # A release has all three. A trial has the Mac's only when the repository asks for it.
+    for wanted in "true windows-x86_64 linux-x86_64 macos-aarch64" "false windows-x86_64 linux-x86_64"; do
+        got="$(builds "${wanted%% *}" | jq -r 'map(.target) | join(" ")')"
+        if [ "$got" = "${wanted#* }" ]; then pass; else fail "with WITH_MAC=${wanted%% *} the runtimes are ${wanted#* } (they are \"$got\")"; fi
+    done
+    if [ "$(builds true | jq -r '.[2] | "\(.os) \(.binary) \(.asset) \"\(.flags)\""')" = 'macos-latest zigame zigame-macos-aarch64 ""' ]; then pass; else fail "the Mac's runtime has a Mac, its names and no flags (it is $(builds true | jq -c '.[2]'))"; fi
+    flags="$(builds true | jq -r '.[] | "\(.target) \(.flags)"')"
+else
+    flags="$(sed -n "s/^ *echo '\([^ ]*\) [^ ]* [^ ]* [^ ]* \{0,1\}\([^']*\)'.*/\1 \2/p" <<< "$platforms")"
+fi
+# shellcheck disable=SC2016
+if grep -qxF "          WITH_MAC: \${{ steps.tag.outputs.publish == 'true' || vars.MAC_CHECKS == 'on' }}" "$workflow"; then pass; else fail "a release is always built for the Mac, a trial when MAC_CHECKS is on"; fi
 for target in windows-x86_64 linux-x86_64; do
     case "$(grep "^$target " <<< "$flags")" in
     *-Dcpu=baseline* | *-Dtarget=*) pass ;;
@@ -168,15 +196,6 @@ if [ -n "$(step "Run it on an older CPU")" ]; then pass; else fail "release.yml 
 # A trial (the nightly run, a pull request that changes the workflow) publishes nothing. Its tag is
 # `trial`, which names no release, and every step that writes to one asks `publish` first, in its
 # own `if:`, its job's, or its script.
-by_id() { # <id>: the `run:` of the step with it
-    awk -v id="      - id: $1" '
-        $0 == id { found = 1; next }
-        found && /^        run: \|/ { body = 1; next }
-        found && !body && /^      - / { exit }
-        body && /[^ ]/ && !/^          / { exit }
-        body { print substr($0, 11) }
-    ' "$workflow"
-}
 tag_step="$(by_id tag)"
 first_step() { # <event> <the ref it runs from> <what is given as the tag> [<its commit>]
     : > "$work/output"

@@ -46,6 +46,7 @@ name: release
 # one asks `publish` first (tools/ci/release_runtime_test.sh checks that they all do). It signs
 # nothing; the `rehearsal` jobs try the Mac's signing keychain, and the signing of Windows' files,
 # with certificates made on the spot.
+# What a trial does on a Mac waits for the repository's variable MAC_CHECKS (docs/TESTING.md -> "The Mac").
 #
 # Files go from job to job by their artifact's number, which the job that made it gives as its output, and
 # never by its name or a pattern: another job of the run can put other files under a name, but not under a
@@ -99,6 +100,7 @@ jobs:
       ref: ${{ steps.commit.outputs.ref }}
       publish: ${{ steps.tag.outputs.publish }}
       from_tag: ${{ steps.tag.outputs.from_tag }}
+      platforms: ${{ steps.platforms.outputs.platforms }}
     steps:
       # `from_tag`: this run is the tag's own, so the environment `release` lets it in. One started by
       # hand from a branch publishes too, but nothing in it can be signed. `ref`: the commit this run is
@@ -121,6 +123,30 @@ jobs:
             *) TAG=trial PUBLISH=false FROM_TAG=false AT="$SHA" ;;
           esac
           printf '%s\n' "tag=$TAG" "ref=$AT" "publish=$PUBLISH" "from_tag=$FROM_TAG" | tee -a "$GITHUB_OUTPUT"
+
+      # What the `runtime` job builds for: a line a platform, with the runner, the program's name, the
+      # release's name for it and the build's flags.
+      - id: platforms
+        shell: bash
+        env:
+          # A release is always built for the Mac. A trial is only while the repository's variable
+          # MAC_CHECKS is `on` (docs/TESTING.md -> "The Mac"): GitHub often has no Mac free.
+          WITH_MAC: ${{ steps.tag.outputs.publish == 'true' || vars.MAC_CHECKS == 'on' }}
+        run: |
+          {
+            # ci.yml: Windows runners resolve native to msvc, where Debug links against wgpu_native.lib
+            # fail; the dev box and CI build gnu.
+            echo 'windows-x86_64 windows-latest zigame.exe zigame-windows-x86_64.exe -Dtarget=x86_64-windows-gnu'
+            # An AppImage and a tarball bundle no libc, so the runtime inherits the glibc of the machine
+            # that built it: the oldest hosted runner. And it is for every x86-64 PC: with neither -Dtarget
+            # nor -Dcpu a build is for the CPU it is built on, and a runner can have AVX-512, which most
+            # PCs lack: zigame stopped there at once.
+            echo 'linux-x86_64 ubuntu-22.04 zigame zigame-linux-x86_64 -Dcpu=baseline'
+            # No flags. SDL's build takes any CPU named here for a cross build and wants the SDK's paths,
+            # so this one is for the runner's own. -Drelease=true refuses one newer than an M1.
+            if [ "$WITH_MAC" = true ]; then echo 'macos-aarch64 macos-latest zigame zigame-macos-aarch64'; fi
+          } | jq -Rnr '"platforms=" + ([inputs | split(" ") | {target: .[0], os: .[1], binary: .[2], asset: .[3], flags: (.[4] // "")}] | tojson)' \
+            | tee -a "$GITHUB_OUTPUT"
 
       # The engine's version is written once, in src/version.zig,
       # and a release is cut on `v<that version>`. A tag that names anything else
@@ -244,30 +270,8 @@ jobs:
       # fewer targets, and a build for the missing one says so.
       fail-fast: false
       matrix:
-        include:
-          - target: windows-x86_64
-            os: windows-latest
-            # ci.yml: Windows runners resolve native to msvc, where Debug links
-            # against wgpu_native.lib fail; the dev box and CI build gnu.
-            flags: -Dtarget=x86_64-windows-gnu
-            binary: zigame.exe
-            asset: zigame-windows-x86_64.exe
-          - target: linux-x86_64
-            # An AppImage and a tarball bundle no libc, so the runtime inherits
-            # the glibc of the machine that built it: the oldest hosted runner.
-            os: ubuntu-22.04
-            # For every x86-64 PC. With neither -Dtarget nor -Dcpu a build is for the CPU it is built
-            # on, and a runner can have AVX-512, which most PCs lack: zigame stopped there at once.
-            flags: -Dcpu=baseline
-            binary: zigame
-            asset: zigame-linux-x86_64
-          - target: macos-aarch64
-            os: macos-latest
-            # SDL's build takes any CPU named here for a cross build and wants the SDK's paths, so
-            # this one is for the runner's own. -Drelease=true refuses one newer than an M1.
-            flags: ""
-            binary: zigame
-            asset: zigame-macos-aarch64
+        # The step `platforms` of the first job says which, and why each is built as it is.
+        include: ${{ fromJSON(needs.release.outputs.platforms) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -783,7 +787,7 @@ jobs:
   rehearsal:
     name: rehearse the Mac's signing keychain
     needs: release
-    if: needs.release.outputs.publish != 'true'
+    if: needs.release.outputs.publish != 'true' && vars.MAC_CHECKS == 'on'
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
