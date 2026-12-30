@@ -5,7 +5,8 @@
 //
 // Concatenated after light_picture.wgsl. Nothing is mixed: a texel has what was asked for at one of the last pictures,
 // whole, and never what is older than `now.x` pictures. So light that goes is gone after as many, and what is carried
-// over by less than a texel again and again doesn't blur.
+// over by less than a texel again and again doesn't blur. Only in the picture it asks in it shows the middle of what it had and
+// what it has found (`probe_shows`).
 
 struct ProbeKeepView {
     // The picture before, and what is added to a place seen from here to have it from there. .w 1 where there is one.
@@ -24,10 +25,12 @@ struct ProbeKeepView {
 // The texels that ask, for `cs_probe_asks`.
 @group(1) @binding(37) var<storage, read_write> probe_asks_found: ProbeFew;
 // What one that asks had until then, for the picture after it, which sees both: how bright it was and how much of the sky it
-// had, as two half floats. Or that it had nothing, or didn't ask.
+// had, as two half floats. Below zero where the new light is to show at once. Or that it had nothing, or didn't ask.
 @group(1) @binding(39) var probe_made_had: texture_storage_2d<r32uint, write>;
 @group(1) @binding(40) var probe_was_had: texture_2d<u32>;
 const PROBE_HAD_NONE: u32 = 0xffffffffu;
+// This picture's, for `probe_shows`.
+@group(1) @binding(42) var probe_told_had: texture_2d<u32>;
 // Light that has changed by more than this share of itself from one question to the next goes on changing: those around it
 // ask in every picture until it doesn't. Else a room whose door falls shut is darker three pictures late.
 const PROBE_KEEP_STIRS: f32 = 0.05;
@@ -139,9 +142,42 @@ fn probe_kept(place: vec3<f32>, normal: vec3<f32>, metres: f32, second: bool, sl
     return out;
 }
 
-fn probe_had(told: vec4<u32>) -> vec2<f32> {
+// Light that differs by no more than this part stands. ⚠ Half floats round, and the middle of two numbers that only rounding tells apart is a
+// third one: in a dark corner where nothing moved some spots got lighter and darker by one of 255 from picture to picture.
+const PROBE_KEEP_STANDS: f32 = 1.0 / 256.0;
+
+fn probe_keep_bright(light: vec3<f32>) -> f32 {
+    return dot(light, vec3<f32>(0.3, 0.6, 0.1));
+}
+
+// How much of what it has found a texel shows: in the picture it asks in it goes half the way there from what it had. All at once a texel
+// showed what had changed in four pictures, and the wall beside a sofa got darker by 11 of 255 within a tenth of a second for who walks up to it.
+// ⚠ The texel itself holds what it shows. To smooth it, the picture reads nine texels for each: looking up there what each had cost 0.4 ms on an M5.
+// `cs_probe_far_pick` reads it as it is, and what it remembers of it for the rays is half a step behind while the light changes.
+fn probe_shows(texel: vec2<i32>, light: vec3<f32>) -> f32 {
+    let told = textureLoad(probe_told_had, texel, 0).x;
+    let had = unpack2x16float(told).x;
+    let bright = probe_keep_bright(light);
+    if (told == PROBE_HAD_NONE || told == 0u || had < 0.0 || abs(had - bright) < PROBE_KEEP_STANDS * bright) {
+        return 1.0;
+    }
+    return 0.5 + 0.5 * min(had / max(bright, 1.0e-20), 4.0);
+}
+
+// And back: how many times what one shows that has asked it has found, by what it `had` and how bright that is.
+fn probe_found(told: u32, bright: f32) -> f32 {
+    let had = unpack2x16float(told).x;
+    if (told == PROBE_HAD_NONE || told == 0u || had < 0.0 || abs(had - bright) < PROBE_KEEP_STANDS * bright) {
+        return 1.0;
+    }
+    return max(2.0 - had / max(bright, 1.0e-20), 0.4);
+}
+
+// How bright what a texel of the picture before has found is, and how much of the sky it has. `had`: `probe_was_had` there.
+fn probe_had(told: vec4<u32>, had: u32) -> vec2<f32> {
     let light = probe_unpacked(told).light;
-    return vec2<f32>(dot(light.rgb, vec3<f32>(0.3, 0.6, 0.1)), light.w);
+    let bright = probe_keep_bright(light.rgb);
+    return vec2<f32>(bright * probe_found(had, bright), light.w);
 }
 
 // Whether one of the four around `texel` that take turns has asked in the picture before and found something else than it had, or `texel`
@@ -162,8 +198,8 @@ fn probe_keep_stirs(texel: vec2<i32>) -> bool {
         if (had == PROBE_HAD_NONE) {
             continue;
         }
-        let was = unpack2x16float(had);
-        let is = probe_had(textureLoad(probe_was_texel, at, 0));
+        let was = abs(unpack2x16float(had));
+        let is = probe_had(textureLoad(probe_was_texel, at, 0), had);
         if (any(abs(is - was) > PROBE_KEEP_STIRS * max(is, was) + 0.001)) {
             return true;
         }
@@ -209,15 +245,24 @@ fn probe_keeps_both(one: ProbeKept, other: ProbeKept) -> u32 {
 }
 
 // It asks: what it had goes to the picture after this one (`probe_keep_stirs`).
-fn probe_keep_had(texel: vec2<i32>, kept: ProbeKept) {
+fn probe_keep_had(texel: vec2<i32>, kept: ProbeKept, leaps: bool) {
     if (kept.there) {
-        textureStore(probe_made_had, texel, vec4<u32>(pack2x16float(probe_had(textureLoad(probe_was_texel, kept.texel, 0)))));
+        let told = textureLoad(probe_was_texel, kept.texel, 0);
+        let had = probe_had(told, textureLoad(probe_was_had, kept.texel, 0).x);
+        // Never 0: that says that no picture keeps anything.
+        let at_once = leaps || probe_age(told) == PROBE_UNSURE || probe_keep.now.x <= 1u;
+        textureStore(probe_made_had, texel, vec4<u32>(pack2x16float(vec2<f32>(select(1.0, -1.0, at_once) * max(had.x, 1.0e-6), had.y))));
     }
 }
 
 // The first surface of `texel` as the picture before had it.
 fn probe_take(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, kept: ProbeKept) {
-    var own = probe_unpacked(textureLoad(probe_was_texel, kept.texel, 0));
+    let told = textureLoad(probe_was_texel, kept.texel, 0);
+    var own = probe_unpacked(told);
+    if (!probe_taken_over(told)) {
+        // It asked in the picture before.
+        own.light = vec4<f32>(own.light.rgb * probe_found(textureLoad(probe_was_had, kept.texel, 0).x, probe_keep_bright(own.light.rgb)), own.light.w);
+    }
     own.faces = pick.around;
     own.line = probe_begins(pick, first);
     own.second = f32(count - 1);

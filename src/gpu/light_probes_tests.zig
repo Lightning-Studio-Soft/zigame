@@ -1746,6 +1746,67 @@ test "light_probes: who stands has all of the finest level, and no end of it tha
     };
 }
 
+test "light_probes: no end of the finest level runs over a wall faster than somebody walks, whatever they do" {
+    const device = try headless.sharedDevice();
+    // Somebody goes for so long, then stands, and looks another way after so many seconds. Each of these but the first two had an end jump by one
+    // to four metres in a single picture, for the level moved while they still asked for what it lost.
+    const Way = struct { who: []const u8, goes: [3]f32, long: f32, looks: [3]f32 = .{ 1, 0, 0 }, turns: f32 = 100, then: [3]f32 = .{ 1, 0, 0 } };
+    const ways = [_]Way{
+        .{ .who = "straight on", .goes = .{ 1.4, 0, 0 }, .long = 5 },
+        .{ .who = "back", .goes = .{ -1.4, 0, 0 }, .long = 5 },
+        .{ .who = "back, slowly", .goes = .{ -0.12, 0, 0 }, .long = 30 },
+        .{ .who = "back at half a metre a second", .goes = .{ -0.5, 0, 0 }, .long = 10 },
+        .{ .who = "aside", .goes = .{ -1.4, 0, 0 }, .long = 5, .looks = .{ 0.29, 0, 0.957 } },
+        .{ .who = "aside, looking a little to there", .goes = .{ -1.4, 0, 0 }, .long = 5, .looks = .{ -0.29, 0, 0.957 } },
+        .{ .who = "back a step and a half, and turns later", .goes = .{ -1.4, 0, 0 }, .long = 1.1, .turns = 3, .then = .{ 0, 0, 1 } },
+        .{ .who = "back, and turns round on the way", .goes = .{ -1.4, 0, 0 }, .long = 5, .turns = 1.2, .then = .{ 0, 0, 1 } },
+        .{ .who = "down on their knees", .goes = .{ 0, -0.8, 0 }, .long = 1 },
+    };
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for ([_]f32{ 60, 240 }) |rate| {
+        var fastest: f32 = 0;
+        var whose: []const u8 = "";
+        for (ways) |way| for (0..4) |start| {
+            var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+            defer probes.deinit();
+            var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
+            probes.between = 1 / rate;
+            var eye = [3]f32{ 0.3 + @as(f32, @floatFromInt(start)) / 2 * probes.spacingOf(0), 1.2, 0.7 };
+            var were: [2][3][2]f32 = undefined;
+            const pictures: usize = @trunc((way.long + 4) * rate);
+            for (0..pictures) |picture| {
+                const seconds = @as(f32, @floatFromInt(picture)) / rate;
+                if (seconds < way.long) for (&eye, way.goes) |*at, goes| {
+                    at.* += goes / rate;
+                };
+                // Half a second for the turn.
+                const turned = std.math.clamp((seconds - way.turns) * 2, 0, 1);
+                for (&probes.looks, way.looks, way.then) |*looks, first, last| looks.* = first + (last - first) * turned;
+                probes.follow(eye);
+                probes.describe(&uniforms);
+                const pace = uniforms.probe_reach[3];
+                for (&were, [_][4]f32{ uniforms.probe_rest, uniforms.probe_walk }, [_][4]f32{ uniforms.probe_reach, uniforms.probe_walk_reach }, [_]f32{ 1 - pace, pace }) |*ends, middles, halves, counts| {
+                    for (ends, 0..) |*sides, axis| for (sides, [_]f32{ -1, 1 }) |*was, sign| {
+                        const end = middles[axis] + sign * halves[axis] * probes.spacingOf(0);
+                        // Half a picture is less than 46 degrees wide, and a wall reaches no farther aside there than the level does.
+                        const seen = sign * probes.looks[axis] > -0.02;
+                        const fast = @abs(end - was.*) * rate * counts;
+                        was.* = end;
+                        if (picture == 0 or !seen or fast <= fastest) continue;
+                        fastest = fast;
+                        whose = way.who;
+                    };
+                }
+            }
+            // And whoever stands has all of it again, and nothing of it stays behind.
+            try testing.expectEqual(0, uniforms.probe_reach[3]);
+            const finest = &probes.levels[0];
+            for (finest.low, probes.wantedLow(0), light_probes.sway) |low, wanted, most| try testing.expect(@abs(@as(f32, @floatFromInt(low)) - wanted) <= most + 0.001);
+        };
+        say("{t}, {d} pictures a second: an end of the finest level that somebody sees runs {d:.2} m/s at most, for who goes {s}\n", .{ quality, rate, fastest, whose });
+        try testing.expect(fastest < 1.6);
+    };
+}
+
 test "light_probes: who comes in from a level's rim learns again, and nobody else" {
     const device = try headless.sharedDevice();
     for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| {

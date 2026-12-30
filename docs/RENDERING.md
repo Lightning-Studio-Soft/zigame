@@ -4990,12 +4990,17 @@ the camera's side of it. It takes the eight probes around the point, each by how
   - Who stands has all of it, up to where it ends (`probe_rest`, `probe_reach`): it knows what a door seven metres away does sooner than
     the next grid, and the gap over a cupboard five metres away was 42 of 255 too light with that one's light. Over their first two steps
     somebody who sets off passes from this part to the one for who walks, and within a second and a half of standing back
-    (`LightProbes.reachOut`). ⚠ Its ends stay where they are in the world meanwhile, or a wall changes at a stroke. Who walks backwards
-    sees the far end, which would go along with the grid: so the grid waits with its move until they have passed over (`longest_wait`).
-  - In the picture of the light each texel in between asks one of the two grids, not both: which one goes by its place among the sixteen
-    that share their light, and together they have as much of each as if all had asked both (`probe_picks_from`). Asking both cost up to
-    1.1 ms on an M5 in a furnished room at 1920 x 1080, for its far wall lies there. ⚠ Each of the sixteen goes over across a
-    sixteenth of the way: at once, a whole wall that somebody walks straight up to changed by a sixteenth from picture to picture.
+    (`LightProbes.passOver`). A camera that shakes by a hand's breadth or two doesn't walk (`nods`).
+  - ⚠ One rule holds for every end of the two parts: none that somebody sees runs faster over a wall than they walk, however they move and
+    however often a picture comes. So the ends for who stands stay where they are in the world while they pass over, and the grid moves
+    only once nobody asks for what it loses, unless that lies behind who looks. For who is too slow to pass over by walking, or stands
+    again, it goes by the time. When the grid moved sooner its end jumped by up to four metres for who went backwards slowly, aside or
+    down on their knees. The price: whoever sets off aside has 2 m less of it at `low` on the side they go to, 1.5 m at `medium` and
+    1.1 m at `high`, for some seconds, for its end catches up only a tenth faster than they go (`LightProbes.reachOut`).
+  - ⚠ In the picture of the light each texel in between asks both grids. Asking one of the two, by its place among the sixteen that share their
+    light, is cheaper, but what they find only adds up where all sixteen lie on one surface and none has its light from the picture before: a
+    strip of floor before a post was off by 11 of 255, and the wall beside a sofa changed by 9 within a tenth of a second for who sets off
+    from it, and not by 2.
   - ⚠ A probe's own rays have all of it (`PROBE_TOLD`). By the part that surfaces ask, probes in a dark corridor learned from the next
     grid, which has the light of the lit rooms beside it: for who ran through, its floor was up to 23 of 255 too light.
   - ⚠ The wider grids give way across one step, evenly. Past them rays light a place, and few of those find much of many lamps: a wall
@@ -5362,10 +5367,17 @@ light_few_shows              the last of those once more for the few that have t
   away by other rules, which go by what the first one hears, so the two of them ask in one picture. What is slim, a twig or
   whatever else is a second surface or has few of its own around it, takes only from the texel it was in itself
   (`PROBE_KEEP_SLIM`): the light of the twig beside it was a dark dot on it for a picture. Slim and new, it asks again in
-  the next picture: its first answer can be too bright, and stood on a dark wall as a streak for three. ⚠ Nothing
-  old is mixed with what is new: that would drag a trail behind whatever moves. What is taken over is three pictures old at most, and
-  then gone. Each texel keeps how old it is in the signs of its light, and new ones begin at different ages
+  the next picture: its first answer can be too bright, and stood on a dark wall as a streak for three. ⚠ Nothing old is mixed with what is new for
+  longer than the picture it asks in: that would drag a trail behind whatever moves. What is taken over is
+  three pictures old at most, and then gone. Each texel keeps how old it is in the signs of its light, and new ones begin at different ages
   (`probe_first_age`), so that not all of them ask again in one picture.
+- **In the picture it asks in it shows the middle of what it had and what it finds** (`probe_shows`), and in the next one all of it. That
+  goes for how bright it is; the colour is the new one at once. What it had is held for that picture anyway (`probe_made_had`, below). ⚠ With
+  all of it at once a wall changed by four pictures' worth in one: the one beside a sofa by 11 of 255 within a tenth of a second for who
+  walks up to it, and not by 10, which is what asking in every picture gives. Bit by bit over all four pictures it fell behind by 10 where
+  the camera turns. Around a lamp that goes out nothing is held back, nor where the first answer was a guess from few rays, nor on what is
+  slim. ⚠ The texel itself holds that middle, and in the next picture whoever takes it over works out the whole (`probe_found`). Looked up
+  where the light is smoothed, at nine texels for each, it cost 0.4 ms on an M5.
 - **What has just come into view and has its light from rays asks again in the next picture** (`PROBE_UNSURE`): it has few
   rays until then, and what those happened to find stood on a post for three pictures while one turned past it.
 - **Where the light goes on changing, it asks in every picture.** One that asks keeps what it had until then for one picture

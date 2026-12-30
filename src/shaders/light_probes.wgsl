@@ -282,23 +282,19 @@ fn probe_left(level: f32, position: vec3<f32>) -> f32 {
 // How far inside the part of a level that surfaces ask a point is: 1 well
 // inside, 0 at its edge and past it.
 fn probe_within(level: f32, position: vec3<f32>) -> f32 {
-    // How far inside all that the finest has: it can lie behind who walks backwards.
-    let inside = env.probe_size.xyz * 0.5 - PROBE_EDGE - abs((position - env.probe_origin.xyz) / env.probe_levels[0].w - PROBE_SHIFT - env.probe_levels[0].xyz - (env.probe_size.xyz - 1.0) * 0.5);
-    let has = min(min(inside.x, inside.y), inside.z);
     if (PROBE_TOLD && level == 0.0) {
         // What a probe's ray meets isn't seen from where the camera is: it is lit by the finest ones wherever they stand. By the part that
         // surfaces ask, probes in a dark corridor learned what those of the next level have from the lit rooms beside it.
-        return saturate(has);
+        let inside = env.probe_size.xyz * 0.5 - PROBE_EDGE - abs((position - env.probe_origin.xyz) / env.probe_levels[0].w - PROBE_SHIFT - env.probe_levels[0].xyz - (env.probe_size.xyz - 1.0) * 0.5);
+        return saturate(min(min(inside.x, inside.y), inside.z));
     }
-    let band = env.probe_bands[u32(level)];
-    let away = abs(position - band.xyz) / (env.probe_levels[0].w * exp2(level));
-    let left = env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w - away;
     if (level > 0.0) {
-        return saturate(min(min(left.x, left.y), left.z));
+        return saturate(probe_left(level, position));
     }
-    // Who stands has more of it, up to an edge of its own that stays in the world where it is while they set off towards it.
+    // Who stands has more of it than who walks. Where each of the two ends is told: `reachOut` in light_probes.zig.
     let rests = env.probe_reach.xyz - abs(position - env.probe_rest.xyz) / env.probe_levels[0].w;
-    let shares = saturate(vec2<f32>(min(min(rests.x, rests.y), rests.z) / PROBE_FADE_AT_REST, min(min(min(left.x, left.z) / (PROBE_FADE * env.probe_size.x), left.y), has)));
+    let walks = env.probe_walk_reach.xyz - abs(position - env.probe_walk.xyz) / env.probe_levels[0].w;
+    let shares = saturate(vec2<f32>(min(min(rests.x, rests.y), rests.z) / PROBE_FADE_AT_REST, min(min(walks.x, walks.z) / (PROBE_FADE * env.probe_size.x), walks.y)));
     return mix(shares.x, shares.y, env.probe_reach.w);
 }
 
@@ -372,9 +368,6 @@ var<private> probe_sides_from: ProbeSides;
 var<private> probe_sides_wanted: bool;
 // Whether a plain look (`PROBE_PLAIN`) found that the place needs more than those: then its light is none.
 var<private> probe_asks_on: bool;
-// From which share of the finest level on this texel of the light's picture asks that one alone, and below it the next alone; 0 where
-// it asks both, as one that shares its light with nobody has to.
-var<private> probe_picks_from: f32;
 
 // Two ways along a surface, by which the picture tells the pixels how its light changes with the
 // normal. They turn as evenly as the surface does, but where it faces straight away from the camera
@@ -578,13 +571,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
         // On the way to who looks it is asked for what the last level would have had to find, and not for what that one leaves where it ends:
         // out of a tunnel the way to a street lies in the dark. That is for rays (`takes` in light_picture.wgsl), as far as those go, but for a
         // texel's second surface (the one that isn't `shiny`), which seldom has any.
-        var within = probe_within(select(level, env.probe_size.w - 1.0, on_way), position);
-        if (PROBE_PICTURE && turn == 0.0 && probe_picks_from > 0.0) {
-            // Each of the sixteen that share their light goes over on another sixteenth of the way, so together they have as much of both as
-            // if each had asked both, and one of them does. All of them did, and that cost a millisecond in a furnished room, whose far wall
-            // is in between. ⚠ At once a whole wall that somebody walks straight up to got darker by a sixteenth from picture to picture.
-            within = saturate(16.0 * (within - probe_picks_from) + 0.5);
-        }
+        let within = probe_within(select(level, env.probe_size.w - 1.0, on_way), position);
         let leaves = (1.0 - within) * select(0.0, saturate((PROBE_RAYS_END - length(back)) / 10.0), shiny && PROBE_FAR_RAYS);
         let there = select(select(within, 1.0, beyond) * total.share, total.share - leaves, on_way);
         // What the last level holds it was asked for already.
@@ -620,9 +607,8 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
         let sure_before = probe_halves(vec4<f32>(certain, again) * PROBE_HALVED.xyxy);
         let others_before = probe_halves(vec4<f32>(doubtful * PROBE_HALVED, tilts));
         let weights_before = pack2x16float(vec2<f32>(weights, looked_past));
-        let place_before = probe_halves(vec4<f32>(total.share, total.seen, there, probe_picks_from));
+        let place_before = probe_halves(vec4<f32>(total.share, total.seen, there, 0.0));
         if (PROBE_PICTURE) {
-            probe_picks_from = 0.0;
             total.matte = vec4<f32>(0.0);
             total.mirror = vec4<f32>(0.0);
             probe_sides = vec4<f32>(0.0);
@@ -1165,7 +1151,6 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
             let place = probe_numbers(place_before);
             total.share = place.x;
             total.seen = place.y;
-            probe_picks_from = place.w;
             let heard = min(weights / max(PROBE_LEVEL_HEARD.x * known, 1.0e-30), 1.0);
             // How well the surest before it is heard follows from what they count for in all: near enough, and
             // nothing more to hold.

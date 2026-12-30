@@ -580,7 +580,7 @@ pub const LightPicture = struct {
         const told_layout = trace_pass.bindGroupLayout(device, "light_picture_told", &.{compute.uniformBufferEntry(8)});
         const keep_view = compute.uniformBufferEntry(41);
         var keeps: [15 + part_count]wgpu.WGPUBindGroupLayoutEntry = undefined;
-        var asks: [7 + part_count]wgpu.WGPUBindGroupLayoutEntry = undefined;
+        var asks: [8 + part_count]wgpu.WGPUBindGroupLayoutEntry = undefined;
         asks[0..4].* = .{
             trace_pass.textureEntry(0, flat, wgpu.WGPUTextureSampleType_Depth),
             compute.uniformBufferEntry(1),
@@ -596,6 +596,9 @@ pub const LightPicture = struct {
         asks[4 + part_count] = compute.storageBufferEntry(17, false);
         asks[5 + part_count] = keep_view;
         asks[6 + part_count] = compute.storageBufferEntry(18, true);
+        // What those that ask had until then: `probe_shows`.
+        const had_read = trace_pass.textureEntry(42, flat, wgpu.WGPUTextureSampleType_Uint);
+        asks[7 + part_count] = had_read;
         const asks_layout = trace_pass.bindGroupLayout(device, "light_picture_asks", &asks);
         keeps[0 .. 6 + part_count].* = asks[0 .. 6 + part_count].*;
         for (keeps[6 + part_count ..][0..part_count], part_formats, 0..) |*was, own, part| {
@@ -604,7 +607,8 @@ pub const LightPicture = struct {
         keeps[6 + 2 * part_count ..].* = .{ trace_pass.storageTextureEntry(39, flat, had_format), trace_pass.textureEntry(40, flat, wgpu.WGPUTextureSampleType_Uint), compute.storageBufferEntry(37, false), compute.uniformBufferEntry(25), trace_pass.textureEntry(26, flat, wgpu.WGPUTextureSampleType_UnfilterableFloat), trace_pass.textureEntry(32, flat, wgpu.WGPUTextureSampleType_Uint) };
         const keeps_layout = trace_pass.bindGroupLayout(device, "light_picture_keeps", &keeps);
         asks[4 + part_count] = asks[6 + part_count];
-        const few_layout = trace_pass.bindGroupLayout(device, "light_picture_few", asks[0 .. 6 + part_count]);
+        asks[6 + part_count] = had_read;
+        const few_layout = trace_pass.bindGroupLayout(device, "light_picture_few", asks[0 .. 7 + part_count]);
         const gathers_layout = trace_pass.bindGroupLayout(device, "light_picture_gathers", &.{ camera, reads[0], trace_pass.storageTextureEntry(13, flat, packed_format) });
         var shows = [_]wgpu.WGPUBindGroupLayoutEntry{camera} ++ reads ++ [_]wgpu.WGPUBindGroupLayoutEntry{
             trace_pass.textureEntry(12, flat, wgpu.WGPUTextureSampleType_Uint),
@@ -684,6 +688,7 @@ pub const LightPicture = struct {
                 trace_pass.textureEntry(23, flat, wgpu.WGPUTextureSampleType_Uint),
                 trace_pass.textureEntry(30, flat, wgpu.WGPUTextureSampleType_UnfilterableFloat),
                 trace_pass.textureEntry(31, flat, wgpu.WGPUTextureSampleType_UnfilterableFloat),
+                had_read,
             }),
             .coarse_layout = trace_pass.bindGroupLayout(device, "light_coarse", &.{ asks[0], camera, trace_pass.storageTextureEntry(16, flat, wgpu.WGPUTextureFormat_R32Float) }),
             .airs_layout = trace_pass.bindGroupLayout(device, "light_picture_airs", &.{ asks[0], camera, trace_pass.storageTextureEntry(15, flat, format) }),
@@ -932,7 +937,7 @@ pub const LightPicture = struct {
         defer wgpu.wgpuBindGroupRelease(where);
         const camera = trace_pass.bufferEntry(1, self.camera, 0, @sizeOf(shadow_contact.Frame));
         var kept: [15 + part_count]wgpu.WGPUBindGroupEntry = undefined;
-        var asked: [7 + part_count]wgpu.WGPUBindGroupEntry = undefined;
+        var asked: [8 + part_count]wgpu.WGPUBindGroupEntry = undefined;
         asked[0..4].* = .{ trace_pass.viewEntry(0, held.depth.?.view), camera, trace_pass.viewEntry(2, held.faces.?.view), trace_pass.viewEntry(3, held.coarse.?.view) };
         var reads: [part_count]wgpu.WGPUBindGroupEntry = undefined;
         for (held.parts.?, asked[4..][0..part_count], &reads, 0..) |own, *made, *read, part| {
@@ -945,6 +950,7 @@ pub const LightPicture = struct {
         asked[4 + part_count] = trace_pass.bufferEntry(17, held.few.?, 0, few_bytes);
         asked[5 + part_count] = trace_pass.bufferEntry(41, self.keep_view, 0, @sizeOf(light_keep.View));
         asked[6 + part_count] = trace_pass.bufferEntry(18, held.asks.?, 0, asks_bytes);
+        asked[7 + part_count] = trace_pass.viewEntry(42, held.had.?[0].view);
         const asks = trace_pass.bindGroup(self.device, "light_picture_asks", self.asks_layout, &asked);
         defer wgpu.wgpuBindGroupRelease(asks);
         const asks_groups = trace_pass.bindGroup(self.device, "light_picture_groups", self.groups_layout, &.{ asked[6 + part_count], trace_pass.bufferEntry(19, held.asks_groups.?, 0, group_bytes) });
@@ -957,7 +963,8 @@ pub const LightPicture = struct {
         const keeps = trace_pass.bindGroup(self.device, "light_picture_keeps", self.keeps_layout, &kept);
         defer wgpu.wgpuBindGroupRelease(keeps);
         asked[4 + part_count] = trace_pass.bufferEntry(18, held.few.?, 0, few_bytes);
-        const few = trace_pass.bindGroup(self.device, "light_picture_few", self.few_layout, asked[0 .. 6 + part_count]);
+        asked[6 + part_count] = asked[7 + part_count];
+        const few = trace_pass.bindGroup(self.device, "light_picture_few", self.few_layout, asked[0 .. 7 + part_count]);
         defer wgpu.wgpuBindGroupRelease(few);
         const groups = trace_pass.bindGroup(self.device, "light_picture_groups", self.groups_layout, &.{ asked[4 + part_count], trace_pass.bufferEntry(19, held.few_groups.?, 0, group_bytes) });
         defer wgpu.wgpuBindGroupRelease(groups);
@@ -1050,7 +1057,7 @@ pub const LightPicture = struct {
         var again: [2]wgpu.WGPUBindGroup = undefined;
         for (&again, 0..) |*made_again, from| made_again.* = trace_pass.bindGroup(device, "light_far_gather", self.far_gather_layout, &.{ camera, trace_pass.bufferEntry(21, list, 0, bytes), trace_pass.viewEntry(22, light), tests, told_again, trace_pass.viewEntry(26, known[by_now].view), trace_pass.viewEntry(28, lit[from].view), trace_pass.viewEntry(29, lit[1 - from].view), trace_pass.viewEntry(30, known[by_now].view), trace_pass.viewEntry(32, of.kept[by_now].?.tests.view) });
         defer for (again) |group| wgpu.wgpuBindGroupRelease(group);
-        const showing = trace_pass.bindGroup(device, "light_far_show", self.far_show_layout, &.{ camera, made[0], made[1], trace_pass.bufferEntry(21, list, 0, bytes), tests, trace_pass.viewEntry(30, known[by_now].view), trace_pass.viewEntry(31, lit[by_now].view) });
+        const showing = trace_pass.bindGroup(device, "light_far_show", self.far_show_layout, &.{ camera, made[0], made[1], trace_pass.bufferEntry(21, list, 0, bytes), tests, trace_pass.viewEntry(30, known[by_now].view), trace_pass.viewEntry(31, lit[by_now].view), trace_pass.viewEntry(42, held.had.?[0].view) });
         defer wgpu.wgpuBindGroupRelease(showing);
         const sides = now.room.texels();
         const count = Turn{ .step = .far_groups, .name = "light_far_pick", .groups = &.{ where, counting }, .over = .{ .texels = .{ 1, 1 } } };

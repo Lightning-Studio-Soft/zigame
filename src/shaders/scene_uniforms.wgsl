@@ -348,6 +348,9 @@ struct EnvUniforms {
     probe_rest: vec4<f32>,
     // .xyz how far that reaches from there, in the level's steps, .w 0 for who stands and 1 for who walks.
     probe_reach: vec4<f32>,
+    // The part of it for who walks: .xyz its middle, and how far it reaches from there.
+    probe_walk: vec4<f32>,
+    probe_walk_reach: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;

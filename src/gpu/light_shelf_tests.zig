@@ -1035,3 +1035,120 @@ test "light_shelf: under a sofa's edge it is as dark whichever way somebody came
         try testing.expect(hole < @as(f64, if (quality == .high) 4 else 8));
     }
 }
+
+/// A hall ten metres across under a row of lamps, with a board along one wall and a ledge over it: right under that the probes of the finest
+/// grid and those of the next say something else.
+fn ledgeHall() !*Live {
+    const live = try Live.init();
+    errdefer live.deinit();
+    const plaster: components.MaterialComponent = .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 };
+    const wood: components.MaterialComponent = .{ .base_color = .{ 0.55, 0.42, 0.3, 1 }, .roughness = 0.95 };
+    for ([_]struct { [3]f32, [3]f32, components.MaterialComponent }{
+        .{ .{ -18, -0.3, -5.2 }, .{ 18, 0, 5.2 }, wood },      .{ .{ -18, 2.6, -5.2 }, .{ 18, 2.9, 5.2 }, plaster },
+        .{ .{ -18.2, 0, -5.2 }, .{ -18, 2.6, 5.2 }, plaster }, .{ .{ 18, 0, -5.2 }, .{ 18.2, 2.6, 5.2 }, plaster },
+        .{ .{ -18, 0, -5.2 }, .{ 18, 2.6, -5 }, plaster },     .{ .{ -18, 0, 5 }, .{ 18, 2.6, 5.2 }, plaster },
+        .{ .{ -18, 0.9, 4.7 }, .{ 18, 0.94, 5 }, plaster },    .{ .{ -18, 0.72, 4.1 }, .{ 18, 0.76, 4.8 }, wood },
+    }) |box| _ = try live.build(box[0], box[1], box[2]);
+    for (0..9) |number| {
+        const at = -16 + 4 * @as(f32, @floatFromInt(number));
+        _ = try live.build(.{ at - 0.25, 2.58, 1.95 }, .{ at + 0.25, 2.6, 2.45 }, panel);
+    }
+    try nightIn(live, .low);
+    return live;
+}
+
+/// What somebody does in the middle of that hall, but for walking up to a wall.
+const Moves = enum {
+    back_slowly,
+    aside,
+    turning,
+
+    /// How many seconds of it.
+    fn long(self: Moves) f32 {
+        return if (self == .back_slowly) 28 else 2.8;
+    }
+
+    /// Where they are along the hall after so many seconds, and which way they look, from along it towards the wall.
+    fn after(self: Moves, seconds: f32) [2]f32 {
+        const turned = 0.5 + std.math.clamp((seconds - 1.6) / 0.6, 0, 1) * std.math.degreesToRadians(100);
+        return switch (self) {
+            .back_slowly => .{ -0.13 * seconds, 0.5 },
+            .aside => .{ -1.4 * seconds, std.math.degreesToRadians(73) },
+            .turning => .{ @max(-1.4 * seconds, -1.6), turned },
+        };
+    }
+};
+
+/// How much the light of the wall under the ledge changes at most within a tenth of a second while somebody does that, of 255, wherever it is
+/// in the picture.
+fn changesFor(moves: Moves) !f64 {
+    const live = try ledgeHall();
+    defer live.deinit();
+    var were: [7][12]f64 = undefined;
+    var seen: [7][12]bool = undefined;
+    var most: f64 = 0;
+    var most_at: f32 = 0;
+    const rest = 300;
+    for (0..rest + @as(usize, @trunc(moves.long() * 60))) |picture| {
+        const seconds = @as(f32, @floatFromInt(picture -| rest)) / 60;
+        const along, const angle = moves.after(seconds);
+        const from = math.vec3(along, 1.7, 0);
+        live.from = .lookingAt(from, from + math.vec3(@cos(angle), -0.05, @sin(angle)));
+        live.from.fov_y = std.math.degreesToRadians(60);
+        try live.frames(1);
+        if (picture + were.len < rest) continue;
+        const shown = try live.shown();
+        defer allocator.free(shown);
+        const matrix = zm.mul(live.from.viewMatrix(), live.from.projectionMatrix(@as(f32, width) / height));
+        for (&were[picture % were.len], &seen[picture % were.len], 0..) |*light, *is_seen, index| {
+            const middle = 2.5 + 0.5 * @as(f32, @floatFromInt(index));
+            const at = zm.mul(math.vec4(middle, 0.82, 5, 1), matrix);
+            is_seen.* = at[3] > 0.1 and @abs(at[0]) < 0.92 * at[3] and @abs(at[1]) < 0.95 * at[3];
+            if (!is_seen.*) continue;
+            // Over a third of a metre: a texel of the light's picture more or less has little say in that.
+            light.* = 0;
+            for (0..8) |number| light.* += placeLight(live, shown, .{ middle + 0.04 * (@as(f32, @floatFromInt(number)) - 3.5), 0.82, 5 }, .{ 1, 0, 0 }) / 8;
+            if (picture < rest) continue;
+            for (1..were.len) |back| {
+                const before = (picture - back) % were.len;
+                if (!seen[before][index]) break;
+                if (@abs(light.* - were[before][index]) <= most) continue;
+                most = @abs(light.* - were[before][index]);
+                most_at = seconds;
+            }
+        }
+    }
+    lab.say("`low`, {t} in a hall: a wall changes by {d:.1} of 255 at most within a tenth of a second, after {d:.1} s\n", .{ moves, most, most_at });
+    return most;
+}
+
+test "light_shelf: moves: no wall gets lighter or darker at a stroke for who goes back slowly, aside, or turns" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // The grid moved while the end of its part for who stands was still seen: that end jumped by up to four metres, and the wall changed by
+    // 20 of 255 for who went back slowly and by 14 for who turned.
+    try testing.expect(try changesFor(.back_slowly) < 10);
+    try testing.expect(try changesFor(.aside) < 10);
+    // Somebody who only looks round changes it as much, for what stands close by hides less of a wall that has just come into the picture: by 8
+    // to 13, as chance has it, from eight places in that hall.
+    try testing.expect(try changesFor(.turning) < 14);
+}
+
+test "light_shelf: rests: in a dark corner where nothing moves the light stands still" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // A texel goes half the way to what it finds in the picture it asks in. Of the same light twice that was another number by rounding, and some
+    // 180 of these went up or down by one of 255 in every picture.
+    for ([_]Quality{ .low, .high }) |quality| {
+        const live = try livingRoom(quality);
+        defer live.deinit();
+        live.from = .lookingAt(math.vec3(1.2, 1.1, 0.2), math.vec3(2.6, 0.5, 3.4));
+        try live.frames(500);
+        const first = try live.shown();
+        defer allocator.free(first);
+        for (0..8) |_| {
+            try live.frames(1);
+            const next = try live.shown();
+            defer allocator.free(next);
+            try testing.expectEqualSlices(u8, first, next);
+        }
+    }
+}

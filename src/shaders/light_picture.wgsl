@@ -412,7 +412,6 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
     let leans = max(probe_flat(pick, vec2<i32>(large), contact_metres(depth), PROBE_LARGE_ROUGH), select(0.0, PROBE_ALONE_LEANS, count == 1));
     let faces = normalize(mix(free.xyz, normal, leans));
     probe_sides_wanted = !PROBE_PLAIN && turn == 0 && pick.turns;
-    probe_picks_from = select(probe_ask_turn(texel).x, 0.0, alone || turn > 0 || whole);
     let frame = probe_leans(normal, right_of, up_of, -contact.forward.xyz);
     probe_sides_from = ProbeSides(normal, normalize(back), frame);
     var wide = 0.0;
@@ -460,7 +459,7 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
             let pixel = vec2<i32>((vec2<u32>(pixel_waits) >> vec2<u32>(0u, 14u)) & vec2<u32>(0x3fffu));
             shown = probe_open_mirror(to, pixel, probe_open_place(vec2<f32>(pixel), probe_open_line_at(pixel)), around, normalize(back), mirror, contact_metres(contact_depth_at(pixel)));
         }
-        textureStore(probe_made_texel, to, probe_aged(probe_packed(ProbeTexel(vec4<f32>(found.matte.rgb, found.share), around, begins, left, shown, f32((texel_waits >> 28u) & 1u), found.matte.w)), pixel_waits >> 28u));
+        textureStore(probe_made_texel, to, probe_aged(probe_packed(ProbeTexel(vec4<f32>(found.matte.rgb * probe_shows(to, found.matte.rgb), found.share), around, begins, left, shown, f32((texel_waits >> 28u) & 1u), found.matte.w)), pixel_waits >> 28u));
         textureStore(probe_made_mirror, to, found.mirror);
         // How much more light it has, as a share, with a normal that leans to either side, and how much
         // brighter what it mirrors is.
@@ -557,7 +556,7 @@ fn probe_wait(texel: vec2<i32>) {
     if (asks && kept.state == PROBE_KEEP_HAS) {
         probe_take(texel, first, pick, count, kept);
     } else if (asks) {
-        probe_keep_had(texel, kept);
+        probe_keep_had(texel, kept, alone || probe_far_leapt(probe_open_place(vec2<f32>(first), probe_begins(pick, first))));
         probe_list(texel, select(PROBE_LATER_AROUND, 0u, alone) | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN));
     } else {
         let told = probe_packed(ProbeTexel(vec4<f32>(0.0), pick.around, probe_begins(pick, first), 0.0, 0.0, f32(count - 1), 0.0));
@@ -608,7 +607,7 @@ fn cs_probe_picture(@builtin(global_invocation_id) id: vec3<u32>) {
         probe_take(texel, first, pick, count, kept);
         return;
     }
-    probe_keep_had(texel, kept);
+    probe_keep_had(texel, kept, alone || probe_far_leapt(probe_open_place(vec2<f32>(first), probe_begins(pick, first))));
     let later = select(PROBE_LATER_AROUND, 0u, alone) | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN);
     if (!clutter && alone) {
         probe_list(texel, later);
@@ -1600,6 +1599,10 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // The second surface of a texel is as many rows farther down.
     let thin = told.texel.y >= sides.y;
     let texel = told.texel - vec2<i32>(0, select(0, sides.y, thin));
+    if (!thin) {
+        // What the probes have found, and not what the texel shows of it yet.
+        own.light = vec4<f32>(own.light.rgb * probe_found(textureLoad(probe_told_had, texel, 0).x, probe_keep_bright(own.light.rgb)), own.light.w);
+    }
     let place = probe_open_place(vec2<f32>(texel * probe_texel_pixels()), own.line);
     let cell = probe_far_beside_on(texel, place, own.faces);
     let reach = PROBE_FAR_REACH * probe_far_wide(own.line);
@@ -1700,6 +1703,7 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // Nor is it sure of what the probes know, or of what its cell lends it, where nobody around it has found anything.
     let unsure = (first.x & PROBE_FAR_FIRST) != 0u || first.y == PROBE_FAR_NOTHING || (within && light.w <= 0.0);
     let age = select(probe_age(raw) & (PROBE_TAKEN_OVER - 1u), PROBE_UNSURE, unsure);
+    own.light = vec4<f32>(own.light.rgb * probe_shows(texel, own.light.rgb), own.light.w);
     textureStore(probe_made_texel, told.texel, probe_aged(probe_packed(own), age));
     textureStore(probe_made_mirror, told.texel, probe_far_with(probe_far_kept(vec4<f32>(unpack2x16float(first.z & 0x7fff7fffu), unpack2x16float(first.w & 0x7fff7fffu)), told.keeps), found, takes));
 }

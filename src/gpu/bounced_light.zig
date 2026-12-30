@@ -375,6 +375,8 @@ pub const Field = struct {
     probes: LightProbes,
     quality: Wanted,
     use: Use,
+    /// Which shot its last picture was one of (`WorldRenderer.shotOf`).
+    shot: u64 = 0,
     /// Pictures since the last one that asked for it.
     idle: u32 = 0,
     /// The last picture it learned for.
@@ -1132,6 +1134,10 @@ fn learnFor(renderer: *WorldRenderer, field: *Field, arena: Allocator, world: *c
     if (!still) try field.notice(world, self.eye, uniforms);
     if (whole) try scene.commitWhole() else try scene.commit();
     if (!still) field.react();
+    field.probes.between = @min(passedSince(field.pictured, renderer.frame_time), 0.1);
+    const shot = WorldRenderer.shotOf(world);
+    if (shot != field.shot) field.probes.cut = true;
+    field.shot = shot;
     field.probes.place(scene, self.eye, self.ahead);
     // Where they were a frame ago is what the shaders have been told so far.
     var told = uniforms.*;
