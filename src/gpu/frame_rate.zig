@@ -91,6 +91,12 @@ pub const FrameRate = struct {
         return if (resolution.quality == .auto and self.on and self.quality.request != null) self.quality.level else resolution.quality;
     }
 
+    /// Whether a later frame with these settings may be drawn at another level than this one.
+    pub fn mayChangeLevel(self: *const FrameRate, asked: rendering_settings.Settings) bool {
+        const resolution = asked.resolution orelse return false;
+        return self.on and resolution.quality == .auto;
+    }
+
     /// Light is being made beside this frame (`light_behind.zig`). A frame that has another
     /// one until then, or pays for the probes' first rounds, says nothing about its level. One
     /// without any light costs less than the level will: Auto may find it too slow, no more.

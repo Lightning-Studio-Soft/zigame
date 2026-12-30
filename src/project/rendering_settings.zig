@@ -152,6 +152,16 @@ pub const Resolution = struct {
             return self == .low or self == .minimum;
         }
 
+        /// How much of water one sees into is drawn here (docs/RENDERING.md → "Water one
+        /// sees into").
+        pub fn water(self: Quality) WaterDetail {
+            return switch (self) {
+                .project, .auto, .standard => .full,
+                .balanced => .less,
+                .low, .minimum => .least,
+            };
+        }
+
         /// What is made here of the light a scene lets bounce. Never `off`: that
         /// lets the sky into a closed room, and turns the night in it into day.
         pub fn bounces(self: Quality, asked: BouncedLight) BouncedLight {
@@ -194,6 +204,10 @@ pub const Resolution = struct {
         return .{ @min(self.min_scale, self.scale), @max(self.max_scale, self.scale) };
     }
 };
+
+/// How much of its look a water one sees into has: all of it, all but what one would have
+/// to look for, or plain water. `WATER_DETAIL` in `shaders/water.wgsl`.
+pub const WaterDetail = enum(u2) { full, less, least };
 
 /// `rendering.air_quality` in `project.json`.
 pub const AirQuality = @import("../environment/air.zig").Quality;

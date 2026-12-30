@@ -58,7 +58,7 @@ pub const Surface = struct {
 };
 
 /// What one binding of a pass is, by its place in the list.
-pub const Kind = enum { uniform, texture, exact_texture, depth, sampler };
+pub const Kind = enum { uniform, texture, texture_array, exact_texture, depth, sampler };
 
 /// The layout of a fragment stage that reads `kinds`, binding 0 first.
 pub fn createLayout(device: wgpu.WGPUDevice, name: []const u8, kinds: []const Kind) wgpu.WGPUBindGroupLayout {
@@ -75,6 +75,10 @@ pub fn createLayoutFor(device: wgpu.WGPUDevice, name: []const u8, kinds: []const
         switch (kind) {
             .uniform => entry.buffer = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = 0 },
             .texture => entry.texture = textureLayout(wgpu.WGPUTextureSampleType_Float),
+            .texture_array => {
+                entry.texture = textureLayout(wgpu.WGPUTextureSampleType_Float);
+                entry.texture.viewDimension = wgpu.WGPUTextureViewDimension_2DArray;
+            },
             .exact_texture => entry.texture = textureLayout(wgpu.WGPUTextureSampleType_UnfilterableFloat),
             .depth => entry.texture = textureLayout(wgpu.WGPUTextureSampleType_Depth),
             .sampler => entry.sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Filtering },

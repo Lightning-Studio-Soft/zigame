@@ -100,6 +100,13 @@ fn scene_to_eye(at: vec3<f32>) -> vec3<f32> {
 // Behind the clusters lie the blocks of a soft sun's map, two floats each (`sun_around` in pbr.wgsl).
 @group(0) @binding(3) var<storage, read> cluster_offsets: array<ClusterOffset>;
 @group(0) @binding(4) var<uniform> shadow_data: ShadowData;
+
+/// The numbers of a cascade of the sun's map: a texel's width in metres, how deep the map is, how wide, and where its blocks begin
+/// (gpu/sun_blocks.zig; 0: none). ⚠ What reads `sun_shadow_map` itself takes them from here: for hair that map is another
+/// (`gpu/fur_pipeline.zig`).
+fn cascade_params(index: u32) -> vec4<f32> {
+    return shadow_data.cascade_params[index];
+}
 @group(0) @binding(5) var sun_shadow_map: texture_depth_2d_array;
 @group(0) @binding(6) var point_shadow_maps: texture_depth_cube_array;
 @group(0) @binding(7) var shadow_sampler: sampler_comparison;

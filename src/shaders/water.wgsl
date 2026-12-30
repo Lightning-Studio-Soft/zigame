@@ -24,7 +24,8 @@ struct WaterData {
     wind: vec4<f32>,
     /// .xyz towards the sun, .w its place among the lights, less than 0 without one.
     sun: vec4<f32>,
-    /// .xyz the way the camera looks.
+    /// .xyz the way the camera looks, .w 1 where the surface is the engine's own, and rises
+    /// no more steeply than `lens.w` says.
     forward: vec4<f32>,
     /// What the picture's depth is made of (`water_depth_at`): .x at the eye and .y a
     /// metre further ahead, and the same for what that is divided by in .z and .w.
@@ -54,6 +55,8 @@ struct WaterData {
     /// The three large waves: .xy radians a metre along and across, .z metres from
     /// the rest to a crest, .w where it is now, radians.
     waves: array<vec4<f32>, 3>,
+    /// .xyz one over the side of each square of small waves, metres (`water_chops`).
+    squares: vec4<f32>,
     /// .xy half its width and half its length, .zw how far under and over its rest
     /// the surface may be.
     reach: vec4<f32>,
@@ -83,6 +86,13 @@ struct WaterData {
 @group(3) @binding(5) var shader_texture1: texture_2d<f32>;
 @group(3) @binding(6) var shader_texture2: texture_2d<f32>;
 @group(3) @binding(7) var shader_sampler: sampler;
+/// The small waves of a lower picture quality, three to a square (`water_chops.wgsl`).
+@group(3) @binding(8) var water_chops: texture_2d_array<f32>;
+
+/// How much of its look a picture quality leaves out (`WaterDetail` in
+/// `project/rendering_settings.zig`): 0 nothing, 1 some of what one would have to look for,
+/// 2 all that water can do without.
+override WATER_DETAIL: u32 = 0u;
 
 const WATER_INDEX: f32 = 1.33;
 /// Reflected head-on by such a surface.
@@ -107,29 +117,54 @@ fn water_chance(square: vec2<f32>) -> vec2<f32> {
 
 /// Soft patches of 0 to 1, about a metre across at `at` in metres.
 fn water_patches(at: vec2<f32>) -> f32 {
+    return water_patches_two(at).x;
+}
+
+/// Two of them that know nothing of each other, for the price of one.
+fn water_patches_two(at: vec2<f32>) -> vec2<f32> {
     let square = floor(at);
     let part = at - square;
     let blend = part * part * (3.0 - 2.0 * part);
-    let low = mix(water_chance(square).x, water_chance(square + vec2<f32>(1.0, 0.0)).x, blend.x);
-    let high = mix(water_chance(square + vec2<f32>(0.0, 1.0)).x, water_chance(square + vec2<f32>(1.0, 1.0)).x, blend.x);
+    let low = mix(water_chance(square), water_chance(square + vec2<f32>(1.0, 0.0)), blend.x);
+    let high = mix(water_chance(square + vec2<f32>(0.0, 1.0)), water_chance(square + vec2<f32>(1.0, 1.0)), blend.x);
     return mix(low, high, blend.y);
 }
 
 // ─── The small waves ────────────────────────────────────────────────────────
 
 const WATER_CHOPS: u32 = 9u;
+/// Each of them (`water/chop.zig`) in a wind that blows along x: .xy its way times radians
+/// a metre, .z radians a metre, .w radians a second. A point is turned into the wind once
+/// (`water_by_wind`), and not every wave for every point. Numbers of the shader and not of
+/// `WaterData`: as many more there and a Radeon shades ten groups side by side, not twelve.
+const WATER_CHOP_WAVES = array<vec4<f32>, 9>(
+    vec4<f32>(2.6611213, -0.617472486, 2.7318197, 5.17678967),
+    vec4<f32>(3.23190252, 2.08784307, 3.84763338, 6.14371902),
+    vec4<f32>(5.40661097, 0.369198459, 5.41920194, 7.29125305),
+    vec4<f32>(6.53025415, -3.95140054, 7.63267879, 8.65312539),
+    vec4<f32>(9.45191053, 5.12145502, 10.7502518, 10.2693705),
+    vec4<f32>(14.8696451, -2.85474751, 15.1411997, 12.1875005),
+    vec4<f32>(11.8280889, -17.744829, 21.3256334, 14.4639021),
+    vec4<f32>(28.7210955, 8.79011861, 30.0361034, 17.1654937),
+    vec4<f32>(35.6140602, -22.8319627, 42.304371, 20.3716931),
+);
 
-/// One of them: .xy its way times radians a metre, .z radians a metre, .w
-/// radians a second, as fast as deep water carries a wave of that length. Each
-/// is seven tenths of the one before, and no two go the same way.
-fn water_chop_wave(index: u32) -> vec4<f32> {
-    let nth = f32(index);
-    let number = 6.2831853 / (2.3 * pow(0.71, nth));
-    let turn = (fract(nth * 0.618034 + 0.31) * 2.0 - 1.0) * (0.6 + 0.07 * nth);
-    let c = cos(turn);
-    let s = sin(turn);
-    let way = vec2<f32>(water_data.wind.x * c - water_data.wind.y * s, water_data.wind.x * s + water_data.wind.y * c);
-    return vec4<f32>(way * number, number, sqrt(9.81 * number));
+/// `at` along the wind and across it.
+fn water_by_wind(at: vec2<f32>) -> vec2<f32> {
+    let wind = water_data.wind.xy;
+    return vec2<f32>(dot(at, wind), dot(at, vec2<f32>(-wind.y, wind.x)));
+}
+
+/// And back.
+fn water_from_wind(at: vec2<f32>) -> vec2<f32> {
+    let wind = water_data.wind.xy;
+    return wind * at.x + vec2<f32>(-wind.y, wind.x) * at.y;
+}
+
+/// Where the small wave `index` is now at `by_wind`, radians.
+fn water_chop_phase(index: u32, by_wind: vec2<f32>) -> f32 {
+    let wave = WATER_CHOP_WAVES[index];
+    return dot(wave.xy, by_wind) - wave.w * scene.time + f32(index) * 1.7;
 }
 
 /// How steep each of them is; less where the wind does not reach.
@@ -143,16 +178,59 @@ fn water_chop_steepness(at: vec2<f32>) -> f32 {
 fn water_chop(place: vec2<f32>, footprint: f32) -> vec3<f32> {
     let at = place - water_data.wind.zw;
     let steep = water_chop_steepness(at);
+    if (WATER_DETAIL > 0u) {
+        return water_chop_drawn(at, steep, footprint);
+    }
+    let by_wind = water_by_wind(at);
     var slope = vec2<f32>(0.0);
     var lost = 0.0;
     for (var i: u32 = 0u; i < WATER_CHOPS; i = i + 1u) {
-        let wave = water_chop_wave(i);
+        let wave = WATER_CHOP_WAVES[i];
         let seen = 1.0 - smoothstep(0.9, 2.6, wave.z * footprint);
-        let phase = dot(wave.xy, at) - wave.w * scene.time + f32(i) * 1.7;
-        slope = slope + wave.xy / wave.z * (steep * seen * cos(phase));
+        slope = slope + wave.xy / wave.z * (steep * seen * cos(water_chop_phase(i, by_wind)));
         lost = lost + steep * steep * 0.5 * (1.0 - seen * seen);
     }
-    return vec3<f32>(slope, lost);
+    return vec3<f32>(water_from_wind(slope), lost);
+}
+
+// ─── The small waves, from a picture of them ────────────────────────────────
+
+const WATER_SQUARES: u32 = 3u;
+
+/// Radians a metre of the middle one of a square's three.
+fn water_square_number(square: u32) -> f32 {
+    return WATER_CHOP_WAVES[square * 3u + 1u].z;
+}
+
+/// `water_chop` of a lower quality.
+fn water_chop_drawn(at: vec2<f32>, steep: f32, footprint: f32) -> vec3<f32> {
+    let place = water_by_wind(at);
+    var lean = vec2<f32>(0.0);
+    var lost = 0.0;
+    for (var i: u32 = 0u; i < WATER_SQUARES; i = i + 1u) {
+        let seen = 1.0 - smoothstep(0.9, 2.6, water_square_number(i) * footprint);
+        lean = lean + textureSampleLevel(water_chops, shader_sampler, place * water_data.squares[i], i, 0.0).xy * seen;
+        lost = lost + 1.5 * (1.0 - seen * seen);
+    }
+    return vec3<f32>(water_from_wind(lean) * steep, lost * steep * steep);
+}
+
+/// `water_caustics` of a lower quality, of light that came in at `level`.
+fn water_caustics_drawn(level: vec2<f32>, steep: f32, depth: f32, bend: f32, footprint: f32) -> f32 {
+    let place = water_by_wind(level);
+    var from_there = place;
+    for (var i: u32 = 0u; i < WATER_SQUARES; i = i + 1u) {
+        let soft = steep / (1.0 + water_square_number(i) * depth * 0.03);
+        from_there = from_there - textureSampleLevel(water_chops, shader_sampler, place * water_data.squares[i], i, 0.0).xy * (bend * soft);
+    }
+    var curve = vec3<f32>(0.0);
+    for (var i: u32 = 0u; i < WATER_SQUARES; i = i + 1u) {
+        let number = water_square_number(i);
+        let seen = 1.0 - smoothstep(0.9, 2.6, number * footprint);
+        let soft = steep * seen / (1.0 + number * depth * 0.03);
+        curve = curve + textureSampleLevel(water_chops, shader_sampler, from_there * water_data.squares[i], i + WATER_SQUARES, 0.0).xyz * (-bend * soft);
+    }
+    return min(1.0 / max(abs((1.0 + curve.x) * (1.0 + curve.z) - curve.y * curve.y), 0.16), 5.0);
 }
 
 /// How bright the sun is on a floor `depth` metres down, 1 being without waves:
@@ -165,21 +243,25 @@ fn water_caustics(floor_at: vec2<f32>, depth: f32, into: vec3<f32>, footprint: f
     let bend = (1.0 - 1.0 / WATER_INDEX) * reach;
     let level = floor_at - into.xz / max(-into.y, 0.2) * depth - water_data.wind.zw;
     let steep = water_chop_steepness(level);
-    var from_there = level;
+    if (WATER_DETAIL > 0u) {
+        return water_caustics_drawn(level, steep, depth, bend, footprint);
+    }
+    let by_wind = water_by_wind(level);
+    var from_there = by_wind;
     for (var i: u32 = 0u; i < WATER_CHOPS; i = i + 1u) {
-        let wave = water_chop_wave(i);
+        let wave = WATER_CHOP_WAVES[i];
         let soft = steep / (1.0 + wave.z * depth * 0.03);
-        from_there = from_there - wave.xy / wave.z * (bend * soft * cos(dot(wave.xy, level) - wave.w * scene.time + f32(i) * 1.7));
+        from_there = from_there - wave.xy / wave.z * (bend * soft * cos(water_chop_phase(i, by_wind)));
     }
     // What a metre of the surface becomes on the floor.
     var xx = 1.0;
     var xz = 0.0;
     var zz = 1.0;
     for (var i: u32 = 0u; i < WATER_CHOPS; i = i + 1u) {
-        let wave = water_chop_wave(i);
+        let wave = WATER_CHOP_WAVES[i];
         let seen = 1.0 - smoothstep(0.9, 2.6, wave.z * footprint);
         let soft = steep * seen / (1.0 + wave.z * depth * 0.03);
-        let curve = -bend * soft / wave.z * sin(dot(wave.xy, from_there) - wave.w * scene.time + f32(i) * 1.7);
+        let curve = -bend * soft / wave.z * sin(water_chop_phase(i, from_there));
         xx = xx + curve * wave.x * wave.x;
         xz = xz + curve * wave.x * wave.y;
         zz = zz + curve * wave.y * wave.y;
@@ -273,14 +355,32 @@ fn water_foam_drawn(at: vec2<f32>, cover: f32, footprint: f32) -> f32 {
         return 0.0;
     }
     let moved = at - water_data.wind.xy * scene.time * 0.05 - water_data.wind.zw;
-    // Patches, with holes in them, with bubbles round those.
-    let coarse = water_web(moved * 2.6, scene.time * 0.5);
-    let fine = water_web(moved * 9.0 + 3.7, scene.time * 0.9);
-    let drawn = 0.62 * coarse + 0.38 * fine;
     // Too far to see one: as much as there would be of them.
-    let web = mix(drawn, 0.4, smoothstep(0.08, 0.3, footprint));
+    let far = smoothstep(0.08, 0.3, footprint);
+    var web = 0.4;
+    if (far < 1.0) {
+        var fine = 0.4;
+        var bends = vec2<f32>(0.0);
+        if (WATER_DETAIL == 2u) {
+            // The least has no bubbles in it, but a cheaper pattern that tears it: with
+            // straight edges it lies on the water like a net.
+            let torn = water_patches_two(moved * 14.0);
+            bends = 0.14 * (torn - 0.5);
+            fine = mix(1.0 - smoothstep(0.0, 0.7, abs(2.0 * torn.x - 1.0)), fine, smoothstep(0.02, 0.07, footprint));
+        }
+        // Patches, with holes in them, with bubbles round those, which are not asked for in a
+        // hole they could not fill.
+        let coarse = 0.62 * water_web((moved + bends) * 2.6, scene.time * 0.5);
+        if (WATER_DETAIL < 2u && mix(coarse + 0.38, 0.4, far) > 1.0 - 1.25 * cover) {
+            fine = water_web(moved * 9.0 + 3.7, scene.time * 0.9);
+        }
+        web = mix(coarse + 0.38 * fine, 0.4, far);
+    }
     let lace = smoothstep(1.0 - cover, 1.25 - 0.6 * cover, web + 0.25 * cover);
     // Thick foam is white between its bubbles too, and thin foam leaves milk behind.
+    if (cover <= 0.35) {
+        return lace;
+    }
     let milk = smoothstep(0.35, 1.1, cover) * (0.35 + 0.4 * water_patches(moved * 5.0));
     return max(lace, milk);
 }
@@ -289,7 +389,7 @@ fn water_foam_drawn(at: vec2<f32>, cover: f32, footprint: f32) -> f32 {
 /// and goes where it ends, and lines that run in to it.
 fn water_shore(at: vec2<f32>, depth: f32) -> f32 {
     let wide = max(water_data.look.y, 0.01);
-    if (depth >= wide * 1.5) {
+    if (depth >= wide * 1.5 || water_data.look.x <= 0.0) {
         return 0.0;
     }
     let along = water_patches(at * 0.35);
@@ -413,17 +513,28 @@ fn water_place(point: vec3<f32>) -> vec3<f32> {
 /// What the surface mirrors of the picture along `way`: .rgb, and .w how sure
 /// it is. What it does not find the sky or a probe answers, as before.
 fn water_mirrored(from_point: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
+    // Straight in the world is straight in the picture: both ends of the way once, and not
+    // each of its steps, and of what stands there how far ahead that is before where.
+    let clip = scene.view_proj * vec4<f32>(from_point, 1.0);
+    let along = scene.view_proj * vec4<f32>(way, 0.0);
+    let ahead = dot(from_point - scene.camera_pos, water_data.forward.xyz);
+    let goes = dot(way, water_data.forward.xyz);
+    let deep = water_data.deep;
+    let last = vec2<i32>(water_data.size.xy) - 1;
+    let steps = select(20u, 10u, WATER_DETAIL > 0u);
+    let longer = select(1.3, 1.69, WATER_DETAIL > 0u);
     var near = 0.0;
     var reach = 0.3;
-    for (var i: u32 = 0u; i < 20u; i = i + 1u) {
-        let place = water_place(from_point + way * reach);
+    for (var i: u32 = 0u; i < steps; i = i + 1u) {
+        let point = clip.xyw + along.xyw * reach;
+        let place = vec3<f32>(vec2<f32>(point.x, -point.y) / max(point.z, 1e-4) * 0.5 + 0.5, point.z);
         if (place.z <= 0.05 || any(place.xy <= vec2<f32>(0.0)) || any(place.xy >= vec2<f32>(1.0))) {
             break;
         }
-        let there = water_floor(place.xy);
-        let behind = dot(from_point + way * reach - there.xyz, water_data.forward.xyz);
+        let depth = textureLoad(water_behind_depth, min(vec2<i32>(place.xy * water_data.size.xy), last), 0).r;
+        let behind = ahead + goes * reach - (depth * deep.z - deep.x) / (deep.y - depth * deep.w);
         // Not the floor under this water, which it cannot mirror.
-        if (there.w < 1.0 && there.y > from_point.y - 0.02 && behind > 0.0 && behind < (reach - near) * 1.5 + 0.15) {
+        if (depth < 1.0 && behind > 0.0 && behind < (reach - near) * 1.5 + 0.15 && water_floor(place.xy).y > from_point.y - 0.02) {
             var far = reach;
             var found = place.xy;
             for (var k: u32 = 0u; k < 4u; k = k + 1u) {
@@ -438,11 +549,11 @@ fn water_mirrored(from_point: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
                 }
             }
             let edge = min(min(found.x, 1.0 - found.x), min(found.y, 1.0 - found.y));
-            let sure = saturate(edge * 12.0) * (1.0 - f32(i) / 20.0);
+            let sure = saturate(edge * 12.0) * (1.0 - f32(i) / f32(steps));
             return vec4<f32>(textureSampleLevel(water_behind, water_sampler, found, 0.0).rgb, sure);
         }
         near = reach;
-        reach = reach * 1.3;
+        reach = reach * longer;
     }
     return vec4<f32>(0.0);
 }

@@ -1430,14 +1430,15 @@ pipeline and the same bytes, and the fields below are not read.
 | `current` | 0, 0 | metres a second along the entity's X and Z that its foam and small waves drift |
 | `shader` and what follows it | none | a WGSL file of the project's that draws it ("Water of your own") |
 
-**It is a choice that costs.** Every pixel of such water looks for the waves, the floor and what is mirrored, at
-every picture quality alike. What it adds to a frame on an Apple M5, whose graphics are built into the processor:
+**It is a choice that costs.** Every pixel of such water finds its place on the waves, the floor under it and what
+is mirrored, less of that at a lower picture quality (below). What it adds to a frame on an Apple M5, whose
+graphics are built into the processor:
 
 | | 1920 × 1080 | 2560 × 1440 |
 | --- | --- | --- |
 | no water | 0 | 0 |
-| `clarity` 0, the flat water, from over it | 1.3 to 4.6 ms | not measured |
-| `clarity` above 0, over a bay | 7 ms | not measured |
+| `clarity` 0, the flat water, from over it | 1.3 to 4.6 ms | 1.6 to 4.7 ms |
+| `clarity` above 0, over a bay | 7 ms | about 11 ms |
 | `clarity` above 0, close over it or under it | 13 to 14 ms | about 22 ms |
 
 A frame at 60 a second has 16.7 ms for everything. So keep it for water the player looks into, and leave a pond
@@ -1484,6 +1485,23 @@ So is a project's own `Water.shader`. Auto chooses no picture quality by such fr
 real water at once: a screenshot, a photo, a film, a replay's picture and a test's wait for it, and so does
 `bench`.
 
+**At a lower picture quality it leaves something out** ("Choosing picture quality"); where its waves are, and
+what a boat rides, never changes:
+
+| Picture quality | What such water does without |
+| --- | --- |
+| Standard | nothing |
+| Balanced | The small waves and what they do to the light on the floor come from a picture of them (`gpu/water_chops.zig`: three squares of 128 × 128, 2 to 18 m wide, drawn once a frame and repeated). What is mirrored is looked for in ten longer steps. Under water a pixel takes seven steps and not twelve. |
+| Low, Minimum | That too, and nothing of the picture is mirrored, only the sky or the probe. The floor is seen where it is, not bent aside. Foam has torn edges in place of bubbles. Under water a pixel takes four steps, so the shade of a pier lies in very clear water in bands. |
+
+A file of the project's gets the same from `water_shaded` ("Water of your own"); where it calls `water_mirrored`
+itself it finds the land at Low too, in the ten longer steps. While the pipeline of another quality is being made,
+the one from before draws, so no frame waits. Where `quality` is `auto` the picture of the small waves is there
+from the start, for the same reason: 0.8 MB.
+
+Where Windows draws in software, on a computer without a graphics driver, such water is always as at Low, and its
+shadows have a hard edge: that driver gets larger shaders of it wrong ("Traps").
+
 #### How the surface is found
 
 Such water has no mesh. One triangle covers the part of the picture its box may be in, and every pixel goes
@@ -1493,10 +1511,16 @@ across the lens is as sharp as anything else, and `resolution` only counts for a
 
 - **The ray starts at the eye, not at the world's middle** (`gpu/water_rays.zig` works the four corners out
   in 64 bits), so a water ten kilometres out is as steady as one at home.
-- **It is cut to the box the waves never leave**, `wave_height` high, and goes through that in steps as long
-  as the water is sure to be free: how far it is over the surface, over how fast that can come nearer. From
-  above that is one or two; along the crests of a storm it is held to 48, growing with the distance.
-- **Seven halvings** then find the place between the last two steps, to a small part of a pixel.
+- **It is cut to the box the waves never leave**, `wave_height` high.
+- **A ray that goes down more steeply than the waves can rise meets them once**, so nothing is searched: from
+  where the water would be at rest it closes in by how far off it is and how fast that shrinks
+  (`water_straight_to`). That is two or three looks at the surface, and one where the water is at rest. Close
+  over a quiet sea it is three of four pixels.
+- **Any other ray** goes through the box in steps as long as the water is sure to be free: how far it is over
+  the surface, over how fast that can come nearer. Along the crests of a storm it is held to 48, growing with
+  the distance. Then the place between the last two steps is closed in on, until it is sure to a quarter of
+  what a pixel covers there; seven times at most.
+- **A file's own surface** may have a wall in it, and is always searched for, all seven times.
 - Waves a pixel hides are none: from there on it is a plane, and its roughness says that there were some.
 - **Depth is read and left from the eye** (`water_floor`, `water_depth_at`): what lies behind it, and its own
   for whatever is drawn or painted after it. The scene's own matrix would leave the water a hundredth of
@@ -1622,8 +1646,8 @@ under the surface the water is as bright as from right over it, its floor too: `
 a depth in it already, and nothing takes it a second time. From there it dims as one goes down: with a
 `clarity` of 5 a noon is bright for some metres and dusk at fifteen or twenty, and a smaller `clarity` or a
 darker `color` makes a dark water. Half in and half out, the line runs across the lens where the waves are.
-It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, each
-with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
+It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, seven or
+four at a lower picture quality, each with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
 camera is not dimmed by the water behind it, nor by the water before it. No camera under water, no pass. A
 room under a lake is in the dry when the water's `depth` ends over it.
 
@@ -5959,8 +5983,9 @@ held to.
   into the map. At most six rectangles a map; more are joined.
 - **A light's own change** is another matrix, and that is another map. Lights are ranked by how much
   they matter to the camera, and keep the slot their map is in while the ranks change.
-- **Cascades scroll.** A cascade's window moves by whole texels, and a texel of the light's plane keeps
-  its place in the layer, at its number modulo the map's side: the shader looks it up through a sampler
+- **Cascades scroll.** A cascade's window moves by two whole texels at a time (`gridAt`: a map half as wide,
+  such as that of the undercoats, keeps its texels too), and a texel of the light's plane keeps its place in the layer, at its number modulo the
+  map's side: the shader looks it up through a sampler
   that repeats (`shadow_wrap_sampler`, binding 15, `ShadowData.cascade_offsets`), and only the strips
   that came in are drawn. A window that goes along the light more than its depth holds is drawn anew,
   32 m deeper at both ends, so that the next one is far off. A caster more than 50 m above the shadowed
@@ -7322,8 +7347,8 @@ Set **When Auto may adjust** to a variable that is on there and off during play.
 | Level | What the window draws |
 | --- | --- |
 | Standard | The scene's lights and effects. An automatic coat uses medium detail, up to 24 layers. |
-| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. Light that bounces is `medium` at most. |
-| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. Light that bounces is `low`. |
+| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. Light that bounces is `medium` at most. Water one sees into has less in it ("Water one sees into"). |
+| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. Light that bounces is `low`. Water one sees into is plainer still. |
 | Minimum | Low with the sun's map capped at 1024, the cheapest shadow filter and no SSAO, FXAA or bloom. The camera's TAA runs at scene size when enabled. For a smaller HDR scene the final colour pass enlarges it. The interface stays at screen size. |
 
 The window starts at Standard. At each level `gpu/quality_hold.zig` takes the median of nine GPU
@@ -7696,6 +7721,69 @@ incident edges, bends with the comb, gravity and wind, and uses the skin's joint
 The fragment tests its own length at the original UV. The light follows the
 same bends, trims and bare spots. The cheaper shadows use continuous surfaces
 at 55% and (with two layers) 28% of the length. The coat obeys the mesh's shadow switches.
+A coat has the shadow of what lies on it, and none of its own strands: how dark it is deep in the coat
+`strand_deep` says.
+
+The body stands before every light itself (`turned` in `fur_light.wgsl`). Seen from the side the light fades from 37
+degrees above the skin's horizon to as far below it as the hair is high: 20 degrees for a centimetre. So it runs out no
+more abruptly than on bare skin, and the underside of a jaw is dark. Where the camera looks against the light, it comes
+through the hair, and so the rim of a thin tail shines; within 18 to 37 degrees of the light itself the fade goes away
+and the maps alone decide. ⚠ The lower rim of a tail under a sun behind it lies in the tail's own shadow, so it is darker
+than the upper one.
+
+**Under the sun** a hair asks two maps of its own, beside the one that everything else asks. `sun_things` has
+all but the coats, and the hair asks it from where it is, so a hand that lies on the coat throws its shadow.
+Skin that is turned away from the sun would be asked from up to 10 cm further out, past the jaw over a neck, so such hair
+asks as if its skin stood along the light. On a coarse map it asks nearer to its skin, as bare skin does.
+`sun_undercoats` is half as wide and has the coats' undercoats alone. An undercoat is one closed surface over
+the skin (`src/fur/undercoat.zig`): 55% of the shortest hair of the triangles around, and beside shorter hair it
+rises by no more than half a metre a metre. So it is smooth however uneven the hair is, and the hair asks from
+just over it: what stands higher toward the sun is another part of the coat or of the body, such as the long
+hair of a jaw over a neck that is cut short. Under a sun lower than 20 degrees over the skin the hair asks from
+further out (`FUR_GRAZED`). Where one cascade ends the next one shows through before, in some of the pixels. Under a sun with
+a size the edge is as wide as what throws it is far off, by sixteen reads on a spiral that every pixel turns another
+way. A stroke of a tool works out the
+undercoat only where the hair changed. ⚠ A crest of long hair that is narrower than it is high has no undercoat of its
+length, and throws less shadow on short hair beside it than it would.
+
+The maps are there as long as the scene has a coat, seen or not, and are let go four seconds after its last one is gone
+(`ensureCoatMaps`): to make them takes 10 to 40 ms where the processor and the card share their memory. A picture draws
+only the cascades that a coat in view reaches (`coat_reach`). Their depth has 16 bits (`MapDepth.short`), so a cascade takes
+2.5 MB at `low`, 10 at `medium` and 40 at `high`. So a scene with a coat holds 10, 40 or 160 MB for them under a sun with four
+cascades, whether the coat is in view or not, and one without a coat holds nothing. One step of that depth is 2 mm
+and a sixteenth of a texel at most, and the hair asks from two steps off at least (`FUR_DEPTH`). A pipeline draws into maps of one
+kind, so what throws shadows has a second one for these maps, made while a scene with a coat loads (`warmCoatShadows`). ⚠ With 32 bits and
+`sun_things` half as wide, light shone in between a thin post and its shadow on the fur. `zigame perf` names the passes `sun_things` and `sun_undercoats`.
+
+**A coat is made ready before it is seen** (`dressWaiting` in `gpu/world_instances.zig`), or the picture in which it comes in view would
+stutter: the table of its mesh's places takes 5 ms for 30,000 corners, once a mesh, and its undercoat 1 to 2 ms. Coats out
+of view take turns, the nearest first: in a scene's first picture for 60 ms, so that Play starts as fast as before, and then
+one a picture. Only when a coat's buffers are made hangs on the clock, never what a picture shows. ⚠ A coat with painted maps
+or brush strokes gets only its mesh's table ahead: its files are read when it comes in view, for reading them would hold up
+a picture for a coat that nobody sees. ⚠ A turn does all parts of a model at once, so one with far more corners than that
+holds up a picture, once. ⚠ One that stands in view in the picture in which it comes is made ready there and then, and that
+picture takes so much longer.
+
+⚠ One map over 40 m, a sun's defaults, is coarse for the shadow that the hair of a jaw throws on the neck under it: a hair
+asks several centimetres further out there. For a furry figure that is seen from close by, set three maps
+(`shadow_cascades`) or a shorter `shadow_distance`. With three maps over 40 m the lower part of that shadow is still
+missing, about a quarter of it; a shorter `shadow_distance` brings most of it back.
+
+**Under a lamp** there is one map, with the coat's shells in it. A hair asks it from where the light on its way
+to it meets the outermost shell (`fur_outside` in `fur_light.wgsl`). A hand on the coat is between that place
+and the light. `skin.w` says how high that shell stands: combed hair comes down again, and rises a third of its
+length. The shells go straight from corner to corner of the mesh, so over short hair beside long they stand
+higher than the length map says: `height.y` is the length they are drawn for, and `fur_climb` how that climbs
+toward the light. The longest hair near the place counts, and a spot still leaves a few narrow dark places.
+The levels under the length map on the card hold the longest of their texels, each stroke renews those above
+it, and a coat without a map has none (`src/fur/longest.zig`).
+
+⚠ Asked from its own depth in a map with the shells, all that is under the 55% lay in full shade, and a pale
+coat had dark blotches. ⚠ Asked from straight above, by the hair's length, a hand on combed or wet hair threw no
+shadow. ⚠ From the shells in one map nobody can tell longer hair from a low thing beside it, nor the hair of
+another part of the body from the hair around: every rule by height or by angle either lost the shadow of a jaw
+on the neck under it or left dark slits in an uneven coat.
+
 Each pixel and layer has its own coverage threshold. Temporal anti-aliasing
 moves the thresholds and shifts all layers by a fraction of a step each frame.
 Single shots and views without temporal smoothing hold both fixed. For
@@ -8546,6 +8634,13 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   those rays (`light_picture.findsFar`), as it gets no surface with everything at once (`surface_pipeline.isDrawnFlat`). A hang or a wrong
   picture that only this driver has says nothing about a graphics card. One has been tried through Direct3D 12, an NVIDIA RTX 4080 SUPER:
   it ran these rays right, in an earlier state of their shader and with a limit on every loop, which none of them reached.
+- ⚠ **Windows' software driver can't draw a large shader of water one sees into.** The picture is there without the water, the frame never
+  ends, or the program is gone (a segmentation fault in `d3d10warp.dll`), now this and now that. What counts here is how many instructions
+  FXC makes of it (`D3DDisassemble` calls them slots): four forms with 7,246 to 8,606 were right in every round, and those from 8,608 on
+  were not, with 51 or 52 registers all of them. So one more line in any function of it can take it over, and a soft sun (about 1,700) or
+  light that bounces (about 1,050) does. Version 10.0.26100 of the driver does that, which Windows Server 2025 has; Microsoft's newest,
+  1.0.23, draws the larger ones too. So Windows' software driver gets the smallest whatever the frame asks for, and under a hard sun
+  (`water_pipeline.Look`): 6,856, or 7,435 with light that bounces. `water_detail_render_tests.zig` draws it under both suns and in both lights.
 - ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
   structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
   refuses that ("as_type cast … of different size"): the pipeline is missing on every Mac and right

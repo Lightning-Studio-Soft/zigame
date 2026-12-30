@@ -18,6 +18,7 @@ const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
 const passes = @import("passes.zig");
+const water_chops = @import("water_chops.zig");
 const water_pipeline = @import("water_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const forward = @import("forward_pipeline.zig");
@@ -239,9 +240,8 @@ fn frameWorld(world: *World) !void {
     ball_mesh.setMaterial("white");
     try world.setComponent(ball, components.MeshRenderer, ball_mesh);
     try world.setComponent(ball, components.Outline, .{});
-    const pond = try world.createNamedEntity("Pond");
-    try world.setComponent(pond, Transform, Transform.ident.translate(math.vec3(3, 0.2, 2)));
-    try world.setComponent(pond, components.Water, .{ .size = .{ 2, 2, 0, 0 }, .resolution = 2, .clarity = 2 });
+    // No water one sees into: Windows' software driver never ends a frame with it. The test builds its
+    // shaders on their own.
     const swarm = try world.createNamedEntity("Swarm");
     try world.setComponent(swarm, Transform, .{ .position = math.vec3(-3, 0, 0) });
     var settings = components.Crowd{ .capacity = 256, .spawn_at_start = 32, .spawn_radius = 2, .region_size = 40, .radius = 0.4, .unit_height = 1 };
@@ -474,15 +474,6 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
             std.debug.print("FXC: custom material that asks for another place, skinned {}: {s}\n", .{ skinned, text });
         }
     }
-
-    // Water one sees into, from over it and from in it. A frame below draws what it
-    // needs besides.
-    for ([_]bool{ false, true }) |hdr| for (std.enums.values(water_pipeline.Side)) |side| {
-        renderer.pipeline.soft_sun = hdr;
-        checker.open();
-        _ = renderer.pipeline.water.own(&renderer.pipeline, side, hdr);
-        checker.close("water, {t}, hdr and under a soft sun {}", .{ side, hdr });
-    };
 
     // The passes a frame builds on first use.
     checker.open();
@@ -718,5 +709,44 @@ test "on Direct3D 12 through FXC a coat of fur compiles, with bounced light and 
         try std.testing.expectEqual(bounces == 0 or pass < 2, slot.pipeline != null);
     };
     std.debug.print("FXC: the fur in {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
+    try std.testing.expectEqual(0, checker.failures);
+}
+
+// The water one sees into is here for the same reason: each of its pipelines holds the
+// whole lit shader and more.
+test "on Direct3D 12 through FXC water_detail compiles at every picture quality, from over it and from in it" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var limit = try std.testing.io.concurrent(endAfter, .{10 * 60});
+    defer limit.cancel(std.testing.io);
+    var recorder: Recorder = .{};
+    var gpu = openFxcDevice(&recorder) orelse {
+        std.debug.print("no Direct3D 12 adapter; skipping\n", .{});
+        return error.SkipZigTest;
+    };
+    defer gpu.deinit();
+    var checker = Checker{ .recorder = &recorder, .instance = gpu.instance };
+    checker.open();
+    var pipeline = forward.ForwardPipeline.init(gpu.device, gpu.queue, world_renderer.target_format, post_pipeline.hdr_format, 16, 16, .{});
+    defer pipeline.deinit();
+    checker.close("what the water stands on", .{});
+    // Windows' software driver is given one of them alone, and all have to compile there as well.
+    pipeline.misreads_rays = false;
+    checker.open();
+    var chops = water_chops.Chops.create(gpu.device);
+    defer chops.deinit();
+    checker.close("the picture of the small waves", .{});
+    // The lower qualities have a hard sun, and are drawn into a picture of light.
+    for (std.enums.values(rendering_settings.WaterDetail)) |detail| for ([_]bool{ true, false }) |hdr| {
+        if (detail != .full and !hdr) continue;
+        pipeline.water.detail = detail;
+        pipeline.soft_sun = hdr and detail == .full;
+        for (std.enums.values(water_pipeline.Side)) |side| {
+            checker.open();
+            const made = pipeline.water.own(&pipeline, side, hdr);
+            checker.close("water, {t}, {t}, hdr {}, under a soft sun {}", .{ side, detail, hdr, pipeline.soft_sun });
+            try std.testing.expect(made != null);
+        }
+    };
+    std.debug.print("FXC: the water in {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
     try std.testing.expectEqual(0, checker.failures);
 }

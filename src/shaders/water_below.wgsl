@@ -13,8 +13,15 @@ const BELOW_PATCHES: f32 = 0.234;
 /// `wide` metres across them has the mean of what it goes over. They stand out by `clear`.
 fn below_shaft(point: vec3<f32>, wide: f32, clear: f32) -> f32 {
     let drift = water_data.wind.xy * scene.time;
+    // Those a step goes over whole are not asked for.
+    if (wide >= 2.4) {
+        return 1.0;
+    }
     let large = water_patches(point.xz * 0.8 + drift * 0.22);
-    let small = mix(water_patches(point.xz * 2.3 - drift * 0.31 + 11.0), 0.5, smoothstep(0.2, 0.9, wide));
+    var small = 0.5;
+    if (wide < 0.9) {
+        small = mix(water_patches(point.xz * 2.3 - drift * 0.31 + 11.0), 0.5, smoothstep(0.2, 0.9, wide));
+    }
     let patches = mix(smoothstep(0.42, 0.85, large * 0.6 + small * 0.4), BELOW_PATCHES, smoothstep(0.6, 2.4, wide));
     return 1.0 + 2.6 * clear * (patches - BELOW_PATCHES) * (0.4 + water_data.look.z);
 }
@@ -27,13 +34,21 @@ fn below_dims(takes: vec3<f32>, deep: f32, eye_deep: f32) -> vec3<f32> {
     return exp(-0.2 * takes * min(deep, eye_deep));
 }
 
-const BELOW_STEPS: u32 = 12u;
+/// Over how many steps one looks through the water, fewer for a lower quality.
+fn below_steps() -> u32 {
+    if (WATER_DETAIL == 0u) {
+        return 12u;
+    }
+    return select(4u, 7u, WATER_DETAIL == 1u);
+}
 
 /// The mean of `value` over the four pixels that are shaded together, `corner` being
-/// which of them this is: but for one that sees something else, whose `far` is another.
-fn below_shared(value: vec3<f32>, far: f32, corner: vec2<f32>) -> vec3<f32> {
-    let row = value + dpdxFine(value) * select(0.0, 0.5 - corner.x, abs(dpdxFine(far)) < 0.1 * far);
-    return row + dpdyFine(row) * select(0.0, 0.5 - corner.y, abs(dpdyFine(far)) < 0.1 * far);
+/// which of them this is: but for one that looks through less water, or through more. That
+/// tells `all`, how much light comes on its way, and not how long it is: level with the eye
+/// that changes a lot from one row to the next, far off, where nothing more comes from.
+fn below_shared(value: vec3<f32>, all: f32, corner: vec2<f32>) -> vec3<f32> {
+    let row = value + dpdxFine(value) * select(0.0, 0.5 - corner.x, abs(dpdxFine(all)) < 0.1 * all);
+    return row + dpdyFine(row) * select(0.0, 0.5 - corner.y, abs(dpdyFine(all)) < 0.1 * all);
 }
 
 fn below_color(position: vec4<f32>) -> vec4<f32> {
@@ -104,15 +119,16 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
     var own = vec3<f32>(0.0);
     var left = vec3<f32>(1.0);
     var before = 0.0;
-    for (var i: u32 = select(0u, BELOW_STEPS, dry); i < BELOW_STEPS; i = i + 1u) {
+    let steps = below_steps();
+    for (var i: u32 = select(0u, steps, dry); i < steps; i = i + 1u) {
         // As much comes from each of them: they are short near the eye.
-        let end = -log(1.0 - all * (f32(i) + 1.0) / f32(BELOW_STEPS)) / least;
-        let at = eye + way * (-log(1.0 - all * (f32(i) + 0.5) / f32(BELOW_STEPS)) / least);
+        let end = -log(1.0 - all * (f32(i) + 1.0) / f32(steps)) / least;
+        let at = eye + way * (-log(1.0 - all * (f32(i) + 0.5) / f32(steps)) / least);
         let down = max(water_deep(at), 0.0);
         var light = sky;
         if (shines) {
             let slant = down / max(-into.y, 0.2);
-            let lit = water_sun_at(eye + way * (-log(1.0 - all * (f32(i) + start) / f32(BELOW_STEPS)) / least));
+            let lit = water_sun_at(eye + way * (-log(1.0 - all * (f32(i) + start) / f32(steps)) / least));
             light = light + sun * (lit * forwards * below_shaft(at - into * slant, across * (end - before), clear));
         }
         let after = exp(-takes * end);
@@ -120,7 +136,7 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
         left = after;
         before = end;
     }
-    own = below_shared(own, select(reach, -1.0, dry), corner);
+    own = below_shared(own, select(all, -1.0, dry), corner);
     if (dry) {
         return vec4<f32>(0.0);
     }
