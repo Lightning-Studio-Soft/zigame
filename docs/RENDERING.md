@@ -4054,7 +4054,8 @@ what"), with the main pass's own matrix and a hair behind where they are. `air_s
 each column of cells, `air_around` that of the columns beside it as well, whose air a pixel mixes with its own, and a
 cell is spared when it ends farther away than that: a wall is not shown the light of the cell it stands in. **No frame
 before is asked**, so nothing that moves, comes or goes can show a cell that was spared, nor can the camera, however
-fast it goes, and the first frame of a view and a picture by itself spare as many as any other. A new kind of draw needs
+fast it goes, and the first frame of a view and a picture by itself spare as many as any other. A few pixels of a
+street in thick fog differ by 1 of 255 all the same (`world_occlusion_render_tests.zig` holds them to that). A new kind of draw needs
 to tell nothing. Nor is what such a cell showed remembered: should a lamp reach it in the next frame, it counts there as
 one nobody has seen (`UNKNOWN` in `air_sum.wgsl`).
 
