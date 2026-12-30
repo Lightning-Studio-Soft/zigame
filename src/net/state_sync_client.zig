@@ -44,6 +44,7 @@
 //! it goes back to being drawn from the snapshots.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
+const tick_ops = @import("../ops/tick_ops.zig");
 const body_pose = @import("../animation/body_pose.zig");
 const components = @import("../components/mod.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
@@ -62,6 +63,7 @@ const client_actions = @import("client_actions.zig");
 const client_cues = @import("client_cues.zig");
 const client_roster = @import("client_roster.zig");
 const roster = @import("roster.zig");
+const scene_clock = @import("scene_clock.zig");
 const scene_record = @import("scene_record.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const behaviour = @import("../project/behaviour.zig");
@@ -436,6 +438,8 @@ pub const Client = struct {
     newest_tick: u64 = 0,
     render_tick: f64 = 0,
     clock_set: bool = false,
+    /// What the host says of its scene's clock.
+    scene_clock: scene_clock.Clock = .{},
     history: [history_len]Predicted = @splat(.{}),
     pending_position: [3]f32 = .{ 0, 0, 0 },
     pending_velocity: [3]f32 = .{ 0, 0, 0 },
@@ -605,6 +609,8 @@ pub const Client = struct {
         self.view_lags[@intCast(self.tick % sync.frame_ring)] = self.viewLag();
         try self.sendInput();
         self.advanceClock();
+        // This tick ends a step later than it begins, but for a world that waits: its clock does.
+        if (self.clock_set and !tick_ops.worldWaits(session)) session.clock_ahead = self.scene_clock.follow(session.clock_ahead, session.elapsed + Session.fixed_dt, self.render_tick);
         try self.roster.comeAndGo(self, session);
         try self.updateBubble(session);
         try self.leadOwn(session, &session.world);
@@ -675,6 +681,7 @@ pub const Client = struct {
         self.pending_position = .{ 0, 0, 0 };
         self.pending_velocity = .{ 0, 0, 0 };
         self.last_reconciled = null;
+        self.scene_clock = .{};
         if (self.isServed()) try sync.tellOfRoots(&session.world);
         try self.know(session, hostRunsAll(session));
         self.loads += 1;
@@ -864,6 +871,7 @@ pub const Client = struct {
         if (header.answers) |*answers| self.actions.answered(session, answers, header.tick);
         // About a scene this machine is not in, or was in before.
         if (self.elsewhere or header.tick < self.since) return self.noteTick(header.tick);
+        if (header.seconds) |seconds| self.scene_clock.hear(header.tick, seconds);
         var whole = true;
         // And nothing left out of it: of one not told of here yet, or gone.
         var complete = true;
@@ -943,16 +951,17 @@ pub const Client = struct {
         return .{ .seq = header.seq, .tick = header.tick, .record = over, .part = record };
     }
 
-    const Header = struct { seq: u32, tick: u64, applied: ?u64, answers: ?actions.Answers, count: u64 };
+    const Header = struct { seq: u32, tick: u64, applied: ?u64, answers: ?actions.Answers, seconds: ?f32, count: u64 };
 
     fn readHeader(reader: *quantize.BitReader) quantize.ReadError!Header {
         const seq = std.math.cast(u32, try reader.varint()) orelse return error.Truncated;
         const tick = try reader.varint();
         const applied = try reader.varint();
         const answers = try actions.readAnswers(reader);
+        const seconds = try scene_clock.read(reader);
         const count = try reader.varint();
         if (tick > roster.max_tick or count > 4096) return error.Truncated;
-        return .{ .seq = seq, .tick = tick, .applied = if (applied == 0) null else applied - 1, .answers = answers, .count = count };
+        return .{ .seq = seq, .tick = tick, .applied = if (applied == 0) null else applied - 1, .answers = answers, .seconds = seconds, .count = count };
     }
 
     fn delayTicks(self: *const Client) f64 {

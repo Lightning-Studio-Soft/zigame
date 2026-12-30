@@ -219,6 +219,7 @@ pub fn partTitle(kind: parts.Kind) []const u8 {
         .texts => "filling in the texts",
         .saving => "writing the saved game",
         .cloth => "the cloth",
+        .ripples => "the ripples on the water",
         .effects => "the effects",
         .spinners => "the Spinners",
         .drawn_particles => "drawing the particles",
@@ -255,6 +256,7 @@ fn partNouns(kind: parts.Kind) ?[2][]const u8 {
         .movers => .{ "Mover", "Movers" },
         .navigation => .{ "NavAgent", "NavAgents" },
         .cloth => .{ "Cloth", "Cloths" },
+        .ripples => .{ "Water", "Waters" },
         .effects, .drawn_effects => .{ "effect", "effects" },
         .spinners => .{ "Spinner", "Spinners" },
         .drawn_particles => .{ "particle", "particles" },
@@ -287,7 +289,7 @@ pub fn partNote(arena: Allocator, part: *const report.Part) Text {
 pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
     const name = try partName(arena, part.kind, part.name);
     const takes = switch (part.kind) {
-        .fights, .movers, .navigation, .effects, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
+        .fights, .movers, .navigation, .ripples, .effects, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
         .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_effects, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds, .bounced_light, .loading => "takes",
     };
     // The graphics card may have a time for the same thing.
@@ -345,6 +347,10 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
             "Lower `cols`, `rows` or `substeps` on the Cloths, or set `enabled` to false while nobody sees them."
         else
             print(arena, "Lower `cols`, `rows` or `substeps` on the Cloth of {s}, or set its `enabled` to false while nobody sees it.", .{who}),
+        .ripples => if (who.len == 0)
+            "Set `ripples` to 0 on the Waters nobody wades in: each one near the camera is worked on while something moves in it."
+        else
+            print(arena, "Set `ripples` to 0 on {s} where nobody wades in it: it is worked on while something moves in it.", .{who}),
         .effects => if (who.len == 0)
             "Play fewer effects at once: each one is worked on every frame, seen or not."
         else

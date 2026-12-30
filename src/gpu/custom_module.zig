@@ -42,6 +42,8 @@ pub const Engine = struct {
     after: []const u8,
     entry: []const u8 = shader_check.entry_point,
     mirrors: bool = false,
+    /// Another function the engine's part calls where the file has it.
+    second_entry: []const u8 = "",
 
     pub fn of(skinned: bool) Engine {
         return .{ .before = if (skinned) custom_skin_prefix else custom_prefix, .after = custom_suffix };
@@ -119,6 +121,7 @@ fn clashes(arena: Allocator, engine: Engine, source: []const u8) error{OutOfMemo
     // The one the engine's part calls.
     _ = names.swapRemove(engine.entry);
     if (engine.mirrors) _ = names.swapRemove("mirror");
+    _ = names.swapRemove(engine.second_entry);
 
     for ([_][]const u8{ engine.before, engine.after }) |text| {
         var engines: wgsl.Declarations = .{ .tokens = .{ .text = text } };

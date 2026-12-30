@@ -504,6 +504,7 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
         self.world = fresh;
         procgen_ops.tellSky(self);
         self.elapsed = 0;
+        self.clock_ahead = 0;
         resetHarness(self);
         crowd_ops.sync(self);
         cloth_ops.syncStopped(self);

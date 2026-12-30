@@ -38,6 +38,7 @@ const null_entity = @import("../ecs/sparse_set.zig").null_entity;
 const buses_mod = @import("buses.zig");
 const nodes = @import("nodes.zig");
 const weather_audio = @import("weather_audio.zig");
+const under_water = @import("under_water.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const rerun_mod = @import("rerun.zig");
@@ -423,6 +424,12 @@ pub const AudioEngine = struct {
     /// One meter after each group: what that bus is putting out
     /// (docs/AUDIO.md → "Meters").
     meters: [buses_mod.max_buses]*nodes.Meter,
+    /// What is between the world and one who is under water (`under_water.zig`), and
+    /// how far they are, 0 to 1. Everything in the room goes through it.
+    water: *nodes.Lowpass,
+    under_water: f32 = 0,
+    /// The scene's clock (`Session.elapsed`): the waves are where it says.
+    scene_time: f32 = 0,
     /// The whole mix, after the reverb and before the output — the `master`
     /// strip's meter.
     master_meter: *nodes.Meter,
@@ -554,7 +561,7 @@ pub const AudioEngine = struct {
         errdefer ma.ma_engine_uninit(engine);
 
         // The chain every sound ends in (docs/AUDIO.md → "Meters"):
-        //   group[i] → meter[i] → (reverb, unless music/ui) → master meter → output
+        //   group[i] → meter[i] → (reverb, unless music/ui) → water → master meter → output
         const graph = ma.ma_engine_get_node_graph(engine);
         const channel_count = ma.ma_engine_get_channels(engine);
         const rate = ma.ma_engine_get_sample_rate(engine);
@@ -562,9 +569,12 @@ pub const AudioEngine = struct {
         const master_meter = nodes.Meter.create(allocator, graph, channel_count, window) catch |err| return mapNodeError(err);
         errdefer master_meter.destroy(allocator);
         if (ma.ma_node_attach_output_bus(master_meter.node(), 0, ma.ma_engine_get_endpoint(engine), 0) != ma.MA_SUCCESS) return error.AudioInitFailed;
+        const water = nodes.Lowpass.create(allocator, graph, channel_count, rate) catch |err| return mapNodeError(err);
+        errdefer water.destroy(allocator);
+        if (ma.ma_node_attach_output_bus(water.node(), 0, master_meter.node(), 0) != ma.MA_SUCCESS) return error.AudioInitFailed;
         const reverb = nodes.Reverb.create(allocator, graph, channel_count, rate) catch |err| return mapNodeError(err);
         errdefer reverb.destroy(allocator);
-        if (ma.ma_node_attach_output_bus(reverb.node(), 0, master_meter.node(), 0) != ma.MA_SUCCESS) return error.AudioInitFailed;
+        if (ma.ma_node_attach_output_bus(reverb.node(), 0, water.node(), 0) != ma.MA_SUCCESS) return error.AudioInitFailed;
 
         var groups: [buses_mod.max_buses]*ma.ma_sound_group = undefined;
         var meters: [buses_mod.max_buses]*nodes.Meter = undefined;
@@ -607,6 +617,7 @@ pub const AudioEngine = struct {
             .meters = meters,
             .master_meter = master_meter,
             .reverb = reverb,
+            .water = water,
             .buses = options.buses,
         };
         self.applyBusVolumes();
@@ -654,6 +665,7 @@ pub const AudioEngine = struct {
         // Downstream last: each node is detached from the graph as it goes.
         for (self.meters) |meter| meter.destroy(allocator);
         self.reverb.destroy(allocator);
+        self.water.destroy(allocator);
         self.master_meter.destroy(allocator);
         ma.ma_engine_uninit(self.engine);
         allocator.destroy(self.engine);
@@ -724,6 +736,7 @@ pub const AudioEngine = struct {
         self.forgetReborn(world);
         const heard = self.syncListener(world, dt);
         self.syncRoom(world);
+        under_water.sync(self, world, heard, dt);
         weather_audio.sync(self, world, dt);
 
         var iterator = self.sounds.valueIterator();

@@ -333,6 +333,23 @@ ears and a looping tone gives occlusion exactly 1 and the mix at 0.36–0.41 of 
 scene without the wall; a trigger in the way, the listener's own `CharacterBody`,
 another character standing between (both engines) and a stopped scene never block.
 
+## Under water
+
+With the listener under the surface of a `Water` with `clarity` (docs/RENDERING.md → "Under water"), all that
+sounds in the world is dull: a low-pass at 600 Hz between the room and the master meter, there in an eighth
+of a second (`src/audio/under_water.zig`). `music` and `ui` stay as they are, as they do in a reverb zone. The
+surface is where the large waves are at that moment, and a listener deeper than the water's `depth` is in the
+dry. In the dry the node is a bit-exact copy. **Tests**: `src/audio/under_water_tests.zig`.
+
+## Wading
+
+Whoever wades in a `Water` with `clarity` and `ripples` (docs/RENDERING.md → "Wading") is heard, with no file and
+no `AudioSource`: a soft swash as a leg pushes the water its hardest, at most four a second for each body, and a
+splash as something falls in. A thicker leg sounds lower. `src/water/sound.zig` makes the two sounds once for each
+mixer, they are on `sfx`, and are silent from 35 m. For the ear only: they are in no digest, and a tick that runs
+again plays none. `ripples: 0` turns them off with the rings. **Tests**: `src/ops/water_ops_tests.zig`,
+`src/water/system_tests.zig`.
+
 ## The weather
 
 A scene with a `Weather` that plays is heard, with no file and no `AudioSource`: `sound_design/weather_sound.zig`

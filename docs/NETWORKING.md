@@ -27,6 +27,7 @@ src/net/
 ├── quantize.zig + replication.zig + state_sync*.zig   state sync (below)
 ├── actions.zig, client_actions.zig, host_actions.zig, done_once.zig, shelf.zig   predicted actions, on top of state sync
 ├── cues.zig, client_cues.zig, host_cues.zig   what a moment looks and sounds like, told once in a few bytes
+├── scene_clock.zig   the host's clock on a client: its tide, its waves and its clouds are where the host's are
 ├── arena/            a small game to copy: four players, doors, coins, crates, barrels, guns and two skills
 ├── driver.zig        one peer's frame loop — the same code in the harness and live
 ├── sim_harness.zig   N Sessions of one project on the simulated wire: `net_simulate` and the gate
@@ -620,6 +621,14 @@ keeps the last 32.
   not drawn but faded out over a few frames (a visual offset, 15 % of it a frame:
   `snap_max_cm` is the largest), and what IS drawn is held to its velocity: a step it does
   not explain is a **pop** (`pop_max_cm`).
+- **The scene's clock is the host's** (`scene_clock.zig`), of the moment the others are drawn at. A tide, the
+  waves of a `Water`, the clouds and what a material moves by itself are made of that clock, so they are where
+  the host has them, for who joins late too, and a boat lies on the waves it was floated on. The host says it
+  four times a second (16 bytes); a client's is brought there at once when it is more than a second off, a
+  little at a time otherwise, and never goes back. Behind a screen that stops the world the clock stands: on
+  every machine that shows it, and on a client also where only the host's world is stopped, for while the clock
+  stands every snapshot says so. `zigame.water` asks by it. `zigame.time.elapsed()` stays the
+  machine's own: a script counts by that, and it may not jump.
 - **What the host puts elsewhere is there at once**: a respawn, a portal, a bullet out of its
   pool. A step of more than `correction_jump` (3 m), and of more than twice what the thing's
   speed makes in that time, is neither blended nor faded, so nothing slides through the walls.

@@ -22,6 +22,7 @@ const lit_ahead = @import("lit_ahead.zig");
 const post_pipeline = @import("post_pipeline.zig");
 const decal_pipeline = @import("decal_pipeline.zig");
 const surface_pass = @import("post_reflection_surface.zig");
+const water_ahead = @import("water_ahead.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const prefab = @import("../scene/prefab.zig");
@@ -105,7 +106,11 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     // With no memory left the frames ask.
     walk.gather(world) catch {};
     // First, so that they are made beside all else.
-    for (walk.worlds.items) |one| self.screen_shaders.warm(self, one, false);
+    const kinds = [2]bool{ walk.pictures.begins(false), walk.pictures.begins(true) };
+    for (walk.worlds.items) |one| {
+        self.screen_shaders.warm(self, one, false);
+        self.water_shaders.warm(self, one, kinds, false);
+    }
     // What another scene might have been drawn with next is not this one's.
     if (!seen) self.pipeline.ahead.expected = .empty;
     walk.go();
@@ -122,6 +127,7 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     if (self.pipeline.sparing) builder.finishNeeded() else builder.finish();
     if (blocks) if (self.air.?.air.coming) |coming| coming.finish();
     self.screen_shaders.warm(self, world, true);
+    self.water_shaders.warm(self, world, kinds, true);
 }
 
 /// What the things of a scene are drawn into.
@@ -201,6 +207,8 @@ const Walk = struct {
     shown: lit_ahead.Set = .empty,
     /// And the shaders of the game's own that it shows.
     shaders: std.ArrayList(custom_ahead.Ask) = .empty,
+    /// One sees into some water that the engine draws.
+    has_water: bool = false,
     /// How many draws its meshes are, and of how many triangles.
     counted: struct { draws: usize = 0, triangles: u64 = 0 } = .{},
 
@@ -357,6 +365,9 @@ const Walk = struct {
             if (several) material.surface = .{} else world_surface.putWear(renderer, thing.overrides, &material);
             self.ask(&thing, &material, .{ .ground = several });
         }
+        if (self.own and renderer.pipeline.sparing) for (world.entitiesWith(components.Water)) |entity| {
+            self.has_water = self.has_water or water_ahead.isEngines(world.getComponent(entity, components.Water).?);
+        };
         for (world.entitiesWith(components.Cloth)) |entity| {
             const cloth = world.getComponent(entity, components.Cloth).?;
             const thing = Thing.of(self, world, entity, cloth.getMaterial(), false);
@@ -508,8 +519,11 @@ const Walk = struct {
         const kinds = [2]bool{ self.pictures.begins(false), self.pictures.begins(true) };
         // With no memory for them the frame makes them.
         const makings: []custom_ahead.Making = custom_ahead.begin(renderer, self.arena, self.shaders.items, kinds, self.pictures.mirrors > 0) catch &.{};
-        lit_ahead.makeWith(&renderer.pipeline, &self.shown, makings);
-        const mirrors = custom_ahead.end(renderer, makings);
+        const waters: []water_ahead.Making = if (self.has_water) water_ahead.begin(renderer, self.arena, kinds) catch &.{} else &.{};
+        lit_ahead.makeWith(&renderer.pipeline, &self.shown, makings, waters);
+        const refused = custom_ahead.anyRefused(makings) or water_ahead.anyRefused(waters);
+        water_ahead.end(waters, refused);
+        const mirrors = custom_ahead.end(renderer, makings, refused);
         // The only glossy thing in view may have a shader of its own.
         if (mirrors and self.pictures.mirrors > 0 and renderer.reflections == null)
             renderer.reflections = .init(renderer.device, renderer.queue);

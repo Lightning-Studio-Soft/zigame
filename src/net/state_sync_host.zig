@@ -35,6 +35,7 @@ const net_settings = @import("../project/net_settings.zig");
 const description = @import("description.zig");
 const roster = @import("roster.zig");
 const HostRoster = @import("host_roster.zig").HostRoster;
+const scene_clock = @import("scene_clock.zig");
 const scene_record = @import("scene_record.zig");
 const SceneRecord = scene_record.SceneRecord;
 const state_sync_part = @import("state_sync_part.zig");
@@ -185,6 +186,8 @@ pub const Link = struct {
     rated: std.AutoHashMapUnmanaged(Entity, Rated) = .empty,
     /// What it has of the world, and what it is told of it.
     roster: HostRoster,
+    /// Which snapshots say the scene's clock.
+    clock: scene_clock.Teller = .{},
     /// Where its player is and what they see: who is told of what (`relevance.zig`).
     viewer: relevance.Viewer,
     /// The digest of every snapshot sent, by seq (the stream check).
@@ -255,6 +258,7 @@ pub const Link = struct {
         self.rated.clearRetainingCapacity();
         self.roster.startAgain();
         self.began = 0;
+        self.clock = .{};
     }
 
     /// The client as its cues are decided and sent.
@@ -998,7 +1002,7 @@ pub const Host = struct {
             });
         }
         for (self.links.items) |*link| {
-            try self.sendSnapshot(link, current.items);
+            try self.sendSnapshot(link, current.items, session.sceneClock());
             try self.cues.send(session, self.net, link.hearer(), self.tick);
         }
         self.cues.sweep(self.tick);
@@ -1105,9 +1109,11 @@ pub const Host = struct {
         return found.value_ptr;
     }
 
-    fn sendSnapshot(self: *Host, link: *Link, current: []const Current) error{OutOfMemory}!void {
+    /// `seconds`: the scene's clock.
+    fn sendSnapshot(self: *Host, link: *Link, current: []const Current, seconds: f32) error{OutOfMemory}!void {
         const seq = link.seq;
         link.seq +%= 1;
+        const says_clock = link.clock.says(seconds);
         // Looked for just now, for who is told of what (`lookAround`).
         const anchor = link.viewer.anchor;
         const answered_within = self.answeredWithin(link);
@@ -1234,6 +1240,7 @@ pub const Host = struct {
         message.varint(self.tick);
         message.varint(if (self.lastApplied()) |tick| tick + 1 else 0);
         appendBits(&message, &answers_buffer, answers.bit);
+        scene_clock.write(&message, if (says_clock) seconds else null);
         message.varint(count);
         appendBits(&message, &body_buffer, body.bit);
         if (message.overflow) return;

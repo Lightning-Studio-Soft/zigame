@@ -170,7 +170,7 @@ pub fn opSetEnvironment(ctx: *anyopaque, json: []const u8) api.Error!void {
     const self = from(ctx);
     const weather_mod = @import("../components/weather.zig");
     const had_weather = weather_mod.owner(&self.world) != null;
-    const clouds_way = @import("../environment/clouds.zig").ownWay(&self.world, self.elapsed) orelse .{ 0, 0 };
+    const clouds_way = @import("../environment/clouds.zig").ownWay(&self.world, self.sceneClock()) orelse .{ 0, 0 };
     _ = try @import("environment_ops.zig").apply(self.allocator, &self.world, &self.registry, json);
     // A game that plays sees it come, over `blend_seconds`.
     if (had_weather or self.play_state == .stopped) return;

@@ -117,6 +117,7 @@ pub const plain = [_]Mined{
     .{ .ask = "check if two things touch", .hits = &.{"zigame.physics.overlaps"} },
     .{ .ask = "save game to a slot", .hits = &.{"zigame.save.write"} },
     .{ .ask = "water the player can swim in", .hits = &.{"Buoyancy"} },
+    .{ .ask = "how high is the water here", .hits = &.{"zigame.water.height"} },
     .{ .ask = "publish to itch", .hits = &.{"plan_publish"} },
     .{ .ask = "import a glb model", .hits = &.{ "import_asset", "import_assets" } },
     .{ .ask = "an npc that follows the player", .hits = &.{ "NavAgent", "zigame.nav.go_to" } },

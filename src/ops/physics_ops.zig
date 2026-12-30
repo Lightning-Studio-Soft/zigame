@@ -37,6 +37,7 @@ pub fn resetPhysics(self: *Session) void {
     if (self.kit) |*kit| kit.reset();
     self.crowds.reset();
     self.cloths.reset();
+    self.waters.reset();
     self.nav.reset();
     self.nav_asking.reset();
     self.effects.clear();

@@ -22,6 +22,8 @@ const FrameSize = @import("render_scale.zig").FrameSize;
 const velocity_pass_mod = @import("velocity_pass.zig");
 const culling = @import("culling.zig");
 const transparency = @import("transparency.zig");
+const world_water = @import("world_water.zig");
+const GpuLight = @import("../scene/light/light.zig").GpuLight;
 const Vec = math.Vec;
 const Mat = math.Mat;
 const InstanceData = gpu_types.InstanceData;
@@ -274,7 +276,7 @@ pub fn crossSortedParticleDraws(self: *const WorldRenderer) u32 {
 /// additive ones) each emitter keeps its own run, sorted alone when it
 /// blends `alpha`, exactly as before cross-emitter sorting existed: a
 /// scene with one emitter renders byte for byte as it did.
-pub fn collectParticles(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
+pub fn collectParticles(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec, lights: []const GpuLight) !void {
     const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
     defer self.work.end(.drawn_particles, began);
     self.particle_instances.clearRetainingCapacity();
@@ -327,6 +329,18 @@ pub fn collectParticles(self: *WorldRenderer, arena: std.mem.Allocator, world: *
             .count = run_count,
             .bind_group = self.assets.materialGroup(maps, .linear),
             .blend = blend,
+        });
+    }
+    // What whoever wades throws up (docs/RENDERING.md → "Wading").
+    const drops_from: u32 = @intCast(self.particle_instances.items.len);
+    const drops = try world_water.addDrops(self, lights);
+    if (drops > 0) {
+        any_alpha = true;
+        try runs.append(arena, .{
+            .offset = drops_from,
+            .count = drops,
+            .bind_group = self.assets.materialGroup(.{ .base_color = &self.particle_pipeline.default_dot_texture }, .linear),
+            .blend = .alpha,
         });
     }
     if (runs.items.len == 0) return;
@@ -441,7 +455,7 @@ pub fn noteBillboardDepths(self: *WorldRenderer, camera_pos: Vec) void {
         const run = self.particle_instances.items[draw.instance_offset..][0..draw.instance_count];
         for (run) |instance| centre += math.vec3(instance.position[0], instance.position[1], instance.position[2]);
         if (run.len > 0) centre /= math.splat(@floatFromInt(run.len));
-        self.particle_depths.appendAssumeCapacity(math.length3(centre - camera_pos)[0]);
+        self.particle_depths.appendAssumeCapacity(self.looks.depthOf(centre, math.length3(centre - camera_pos)[0]));
     }
 }
 

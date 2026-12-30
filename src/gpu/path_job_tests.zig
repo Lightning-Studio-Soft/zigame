@@ -195,24 +195,44 @@ test "path_job: a game's smoke goes on after a picture of a moment that is over"
     try testing.expect(alive[2] >= alive[1]);
 }
 
+/// Whether `thing` still points at what a system made for it.
+fn holdsMade(world: anytype, thing: u32) bool {
+    inline for (.{ @import("../cloth/cloth.zig").Handle, @import("../crowd/crowd.zig").Handle, @import("../water/water.zig").Handle }) |Held| {
+        if (world.getComponent(thing, Held) != null) return true;
+    }
+    return false;
+}
+
 test "path_job: a picture whose play is stopped before its end draws nothing that is gone" {
-    for ([_]bool{ false, true }) |swarm| {
+    for ([_]enum { cloth, crowd, water }{ .cloth, .crowd, .water }) |kind| {
         var sandbox = try Sandbox.open();
         defer sandbox.close();
         const world = &sandbox.session.world;
         const thing = try world.createEntity();
         try world.setComponent(thing, Transform, .{ .position = math.vec3(0, 2, 0) });
-        if (swarm) {
-            try world.setComponent(thing, components.Crowd, .{ .capacity = 64, .spawn_at_start = 32, .spawn_radius = 2, .region_size = 40, .radius = 0.4, .unit_height = 1 });
-        } else {
-            try world.setComponent(thing, components.Cloth, .{ .cols = 8, .rows = 8, .width = 2, .height = 2 });
+        switch (kind) {
+            .crowd => try world.setComponent(thing, components.Crowd, .{ .capacity = 64, .spawn_at_start = 32, .spawn_radius = 2, .region_size = 40, .radius = 0.4, .unit_height = 1 }),
+            .cloth => try world.setComponent(thing, components.Cloth, .{ .cols = 8, .rows = 8, .width = 2, .height = 2 }),
+            // And something in it, that stirs it.
+            .water => {
+                try world.setComponent(thing, components.Water, .{ .size = .{ 12, 12, 0, 0 }, .clarity = 4 });
+                const buoy = try world.createEntity();
+                try world.setComponent(buoy, Transform, .{ .position = math.vec3(0, 2, 0) });
+                try world.setComponent(buoy, components.RigidBody, .{});
+                try world.setComponent(buoy, components.Collider, .{ .shape = .sphere, .radius = 0.5 });
+            },
         }
         try sandbox.session.ops().setPlayState(.playing);
         for (0..3) |_| _ = sandbox.session.advance(1.0 / 60.0);
         try sandbox.frame();
         try sandbox.start();
+        try testing.expect(holdsMade(world, thing));
         // Somebody presses Stop while its paths are followed.
         try sandbox.session.ops().setPlayState(.stopped);
+        var copy: ?@TypeOf(world.*) = null;
+        defer if (copy) |*made| made.deinit();
+        const then = try sandbox.renderer.world.bounced.job.?.moment.?.worldThen(allocator, world, &copy);
+        try testing.expect(then != world and !holdsMade(then, thing));
         try sandbox.frame();
         while (!try sandbox.follow(5 * std.time.ns_per_ms)) {}
         const pixels = try sandbox.draw(.end);

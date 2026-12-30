@@ -251,6 +251,9 @@ pub const PhysicsWorld = struct {
     /// The world's `write_revision` when `sync` last ran: an entity born
     /// after it whose id still has a body is a new entity on a reused id.
     synced_revision: u64 = 0,
+    /// The scene's clock (`Session.elapsed`), handed over before each `sync`: the
+    /// waves a body floats on are where it says.
+    scene_time: f32 = 0,
     /// **Told before a call below changes how a body or a character moves**
     /// (a velocity, an impulse, a jump, a teleport), for whoever may have to
     /// put it back (`ops/action_undo.zig`), and handed the pushes for the next
@@ -1010,6 +1013,7 @@ pub const PhysicsWorld = struct {
         switch (self.use()) {
             inline else => |backend| {
                 backend.forgetReborn(world, self.synced_revision);
+                backend.scene_time = self.scene_time;
                 backend.sync(world);
             },
         }

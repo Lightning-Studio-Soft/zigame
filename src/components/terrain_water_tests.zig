@@ -45,21 +45,32 @@ test "Occluder defaults to enabled and describes one field" {
     try std.testing.expectEqual(@as(usize, 1), occluder_mod.fields.len);
 }
 
-test "Water defaults describe eight fields" {
+test "Water defaults: the flat water of 1.0, and what it is made of beyond that is left out of a file and of the state" {
     const water = water_mod.Water{};
     try std.testing.expectEqual(@as(u32, 64), water.resolution);
     try std.testing.expect(water.color[3] < 1);
-    try std.testing.expectEqual(@as(usize, 8), water_mod.fields.len);
+    try std.testing.expect(!water.isDeep());
+    try std.testing.expect(!(water_mod.Water{ .clarity = std.math.nan(f32) }).isDeep());
+    try std.testing.expect((water_mod.Water{ .clarity = 0.5 }).isDeep());
+    try std.testing.expectEqual(@as(usize, 24), water_mod.fields.len);
+    for (water_mod.fields[8..]) |field| {
+        errdefer std.debug.print("{s}\n", .{field.name});
+        // How high it stands and where it flows is play: a boat goes by it.
+        const plays = for ([_][]const u8{ "depth", "tide", "tide_time", "current" }) |name| {
+            if (std.mem.eql(u8, name, field.name)) break true;
+        } else false;
+        try std.testing.expect(field.omit_default and field.presentation != plays);
+    }
 }
 
 test "the waves stay within wave_height from trough to crest, and still water is flat" {
     var water = water_mod.Water{ .wave_height = 0.6, .wave_length = 4 };
-    const waves = water_mod.waves(&water);
+    const waves = water_mod.waves(.steady, &water);
     var lowest: f32 = std.math.inf(f32);
     var highest: f32 = -std.math.inf(f32);
     for (0..50) |step_x| {
         for (0..50) |step_z| {
-            const sample = water_mod.surfaceAt(&waves, @as(f32, @floatFromInt(step_x)) * 0.37, @as(f32, @floatFromInt(step_z)) * 0.41, 3.2);
+            const sample = water_mod.surfaceAt(.steady, &waves, @as(f32, @floatFromInt(step_x)) * 0.37, @as(f32, @floatFromInt(step_z)) * 0.41, 3.2);
             lowest = @min(lowest, sample.height);
             highest = @max(highest, sample.height);
             const length = @sqrt(sample.normal[0] * sample.normal[0] + sample.normal[1] * sample.normal[1] + sample.normal[2] * sample.normal[2]);
@@ -72,24 +83,24 @@ test "the waves stay within wave_height from trough to crest, and still water is
     try std.testing.expect(highest - lowest > 0.3);
 
     water.wave_height = 0;
-    const still = water_mod.waves(&water);
-    const flat = water_mod.surfaceAt(&still, 1.3, -2.1, 7);
+    const still = water_mod.waves(.steady, &water);
+    const flat = water_mod.surfaceAt(.steady, &still, 1.3, -2.1, 7);
     try std.testing.expectEqual(@as(f32, 0), flat.height);
     try std.testing.expectEqual(@as(f32, 1), flat.normal[1]);
 }
 
 test "the waves travel: the same point rises and falls with time, and the same time gives the same water" {
     const water = water_mod.Water{};
-    const waves = water_mod.waves(&water);
-    const early = water_mod.surfaceAt(&waves, 2, 3, 0);
-    const later = water_mod.surfaceAt(&waves, 2, 3, 0.7);
+    const waves = water_mod.waves(.steady, &water);
+    const early = water_mod.surfaceAt(.steady, &waves, 2, 3, 0);
+    const later = water_mod.surfaceAt(.steady, &waves, 2, 3, 0.7);
     try std.testing.expect(early.height != later.height);
-    const again = water_mod.surfaceAt(&waves, 2, 3, 0.7);
+    const again = water_mod.surfaceAt(.steady, &waves, 2, 3, 0.7);
     try std.testing.expectEqual(later.height, again.height);
     // A slope's normal leans against it: the surface's derivative, checked
     // against a finite difference.
     const step: f32 = 0.001;
-    const ahead = water_mod.surfaceAt(&waves, 2 + step, 3, 0.7);
+    const ahead = water_mod.surfaceAt(.steady, &waves, 2 + step, 3, 0.7);
     const slope = (ahead.height - later.height) / step;
     try std.testing.expectApproxEqAbs(-slope, later.normal[0] / later.normal[1], 0.01);
 }

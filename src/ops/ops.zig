@@ -150,6 +150,7 @@ const fighting = @import("../fighting/fighting.zig");
 const crowd_mod = @import("../crowd/crowd.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_mod = @import("../cloth/cloth.zig");
+const water_mod = @import("../water/water.zig");
 const navmesh_mod = @import("../nav/navmesh.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const effect_ops = @import("effect_ops.zig");
@@ -289,7 +290,7 @@ pub const Renderer = struct {
     /// Render a session's world and its screen stack when supported by the host.
     pub fn renderSession(self: Renderer, allocator: Allocator, session: *Session, camera: api.CameraChoice, width: u32, height: u32) anyerror![]u8 {
         if (self.vtable.renderSession) |draw| return draw(self.ctx, allocator, session, camera, width, height);
-        return self.render(allocator, &session.world, camera, width, height, session.elapsed);
+        return self.render(allocator, &session.world, camera, width, height, session.sceneClock());
     }
 
     pub fn invalidateAsset(self: Renderer, path: []const u8) void {
@@ -443,6 +444,9 @@ pub const Session = struct {
     start_quests: ?play_ops.StartQuests = null,
     /// Simulated seconds since Play (shader time; screenshots use it too).
     elapsed: f32 = 0,
+    /// How far the scene's clock is before that: on a client of a state-sync match,
+    /// whose clock is the host's (`net/scene_clock.zig`).
+    clock_ahead: f32 = 0,
     /// **Plays begun since the session opened** (`play_ops.beginRun`). The
     /// editor tells a new run from the last by it, even when a Stop and a
     /// Play land in one frame (an agent's restart), so what the last run
@@ -720,6 +724,9 @@ pub const Session = struct {
     /// and constraints in a side table keyed by entity, reset with physics and
     /// folded into `stateDigest` when any cloth exists.
     cloths: cloth_mod.Cloths,
+    /// The ripples on every water one sees into that the camera is near, for the eye
+    /// only: reset with physics, in no digest and no save (docs/RENDERING.md → "Wading").
+    waters: water_mod.Waters,
     /// The walkable ground of the level and the agents on it
     /// (docs/NAVIGATION.md), reset with physics; empty until a scene has a
     /// `NavAgent` or something asks about the ground.
@@ -1256,6 +1263,7 @@ pub const Session = struct {
             .crowds = undefined,
             .nav = undefined,
             .cloths = undefined,
+            .waters = undefined,
             .effects = undefined,
             .event_log = event_log,
             .seed = project.manifest().seed orelse default_seed,
@@ -1323,6 +1331,7 @@ pub const Session = struct {
         self.crowds = crowd_mod.Crowds.init(self.allocator, io);
         // Real-time XPBD cloth garments side table.
         self.cloths = cloth_mod.Cloths.init(self.allocator, io);
+        self.waters = .init(self.allocator);
         // The pool's threads make tiles and ways in memory of their own.
         self.nav = .init(self.allocator, self.host_allocator);
         self.stories = story_ops.Stories.init(self.allocator, self.project.root);
@@ -1453,6 +1462,7 @@ pub const Session = struct {
             scripts.time_hook = .{
                 .ctx = self,
                 .elapsed = script_ops.scriptTimeElapsed,
+                .scene = script_ops.scriptSceneClock,
                 .frame = script_ops.scriptTimeFrame,
                 .scale = script_ops.scriptTimeScale,
                 .setScale = script_ops.scriptSetTimeScale,
@@ -1563,6 +1573,7 @@ pub const Session = struct {
         self.nav_asking.deinit(self.allocator);
         self.crowds.deinit();
         self.cloths.deinit();
+        self.waters.deinit();
         self.stories.deinit();
         self.effects.deinit();
         if (self.audio) |sound| sound.destroy();
@@ -1814,6 +1825,7 @@ pub const Session = struct {
     pub const presentationAt = tick_ops.presentationAt;
     pub const presentation = tick_ops.presentation;
     pub const shownElapsed = tick_ops.shownElapsed;
+    pub const sceneClock = tick_ops.sceneClock;
     pub const shownNanoseconds = tick_ops.shownNanoseconds;
     pub const sceneFade = tick_ops.sceneFade;
 
@@ -2931,6 +2943,7 @@ test {
     _ = @import("stream4_upgrades_tests.zig");
     _ = @import("stream5_upgrades_tests.zig");
     _ = @import("cloth_ops_tests.zig");
+    _ = @import("water_ops.zig");
     _ = @import("story_ops.zig");
     _ = @import("animation_states_ops_tests.zig");
     _ = @import("animation_graph_ops.zig");

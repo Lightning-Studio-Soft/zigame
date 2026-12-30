@@ -91,6 +91,7 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
             try restoreSnapshot(self);
             self.play_state = .stopped;
             self.elapsed = 0;
+            self.clock_ahead = 0;
             self.scene_fade = .{};
             self.screens.settle();
             // Settings a hand edit of project.json changed while the
@@ -155,6 +156,7 @@ fn takeSnapshot(self: *Session) api.Error!void {
     if (self.snapshot) |old| self.allocator.free(old);
     self.snapshot = json;
     self.elapsed = 0;
+    self.clock_ahead = 0;
     // Which scenes are loaded and who belongs to which: the scene
     // JSON holds registered components only, so this travels beside it.
     dropSceneSetSnapshot(self);

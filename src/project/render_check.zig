@@ -163,6 +163,21 @@ pub fn check(
         try checkPicture(collector, project, rel, label, "PostProcess.shader_texture1", post.shader_texture1[0..post.shader_texture1_len]);
         try checkPicture(collector, project, rel, label, "PostProcess.shader_texture2", post.shader_texture2[0..post.shader_texture2_len]);
     }
+    for (world.entitiesWith(components.Water)) |entity| {
+        const water = world.getComponent(entity, components.Water) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkShader(allocator, collector, project, rel, label, water.getShader(), "Water");
+        try checkPicture(collector, project, rel, label, "Water.shader_texture1", water.shader_texture1[0..water.shader_texture1_len]);
+        try checkPicture(collector, project, rel, label, "Water.shader_texture2", water.shader_texture2[0..water.shader_texture2_len]);
+        if (water.shader_len > 0 and !water.isDeep()) {
+            try collector.add(.warn, rel, null, "{s}: Water.shader draws nothing while Water.clarity is 0", .{label});
+        }
+    }
+    for (world.entitiesWith(components.Buoyancy)) |entity| {
+        const pool = world.getComponent(entity, components.Buoyancy) orelse continue;
+        if (!pool.follow_water or world.hasComponent(entity, components.Water)) continue;
+        try collector.add(.warn, rel, null, "{s}: Buoyancy.follow_water needs a Water on the same entity; nothing floats in this one", .{labelOf(world, entity, &label_buffer)});
+    }
     const has_lights_2d = world.entitiesWith(components.Light2D).len > 0;
     for (world.entitiesWith(components.SpriteLighting)) |entity| {
         const lighting = world.getComponent(entity, components.SpriteLighting) orelse continue;
@@ -196,7 +211,13 @@ pub fn checkMaterial(
 }
 
 fn checkShader(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, rel: []const u8, label: []const u8, path: []const u8, comptime owner: []const u8) error{OutOfMemory}!void {
-    const screen = comptime std.mem.eql(u8, owner, "PostProcess");
+    // What the file has to declare, and a word for that.
+    const contract, const role_name = comptime if (std.mem.eql(u8, owner, "PostProcess"))
+        .{ shader_check.checkScreen, "screen:" }
+    else if (std.mem.eql(u8, owner, "Water"))
+        .{ shader_check.checkWater, "water:" }
+    else
+        .{ shader_check.check, "" };
     if (path.len == 0) return;
     if (asset_path.escapesProject(path)) {
         return collector.add(.err, rel, null, "{s}: " ++ owner ++ ".shader \"{s}\" leaves the project (..)", .{ label, path });
@@ -207,16 +228,16 @@ fn checkShader(allocator: std.mem.Allocator, collector: anytype, project: *const
     if (!project.exists(path)) {
         return collector.add(.err, rel, null, "{s}: " ++ owner ++ ".shader \"{s}\" does not exist", .{ label, path });
     }
-    // The same file can be named by both components. Check both contracts.
-    var key: [asset_path.max_path_len + "screen:".len]u8 = undefined;
-    const role = if (screen) std.fmt.bufPrint(&key, "screen:{s}", .{path}) catch return else path;
+    // The same file can be named by more than one of them. Check each contract.
+    var key: [asset_path.max_path_len + role_name.len]u8 = undefined;
+    const role = std.fmt.bufPrint(&key, role_name ++ "{s}", .{path}) catch return;
     if (!try collector.isFirstLook(role)) return;
     const source = project.readFile(allocator, path, shader_check.max_bytes + 1) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, rel, null, "{s}: " ++ owner ++ ".shader \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),
     };
     defer allocator.free(source);
-    if (if (screen) shader_check.checkScreen(source) else shader_check.check(source)) |finding| {
+    if (contract(source)) |finding| {
         const line: ?u32 = if (finding.line == 0) null else @intCast(finding.line);
         return collector.add(.err, path, line, "{f}", .{finding});
     }

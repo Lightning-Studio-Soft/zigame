@@ -124,3 +124,30 @@ test "screen shader contract checks the actual function, ignoring nested comment
     try testing.expect(shader_check.checkScreen("// " ++ good) != null);
     try testing.expect(shader_check.checkScreen(toon_fixtures.stripes_wgsl) != null);
 }
+
+test "a water's shader says how high it is, how it looks or both, and names nothing of the engine's" {
+    const look = "fn water(in: Water) -> vec4<f32> { return vec4<f32>(in.color, 1.0); }";
+    const height = "fn water_height ( at : vec2f, ) -> f32 { return sin(at.x); }";
+    try testing.expect(shader_check.checkWater(look) == null);
+    try testing.expect(shader_check.checkWater(height) == null);
+    try testing.expect(shader_check.checkWater(height ++ "\n" ++ look) == null);
+    try testing.expectEqual(true, shader_check.waterParts(look).look);
+    try testing.expectEqual(false, shader_check.waterParts(look).height);
+    try testing.expectEqual(true, shader_check.waterParts("// fn water(\n" ++ height).height);
+    try testing.expectEqual(false, shader_check.waterParts("// fn water(\n" ++ height).look);
+    for ([_][]const u8{
+        "fn water_height(at: vec2<f32>) -> vec2<f32> { return at; }",
+        "fn water_height(at: vec3<f32>) -> f32 { return at.y; }",
+        "const water_value = 1.0;",
+        "@group(3) @binding(0) var mine: sampler;",
+        "@fragment fn other() {}",
+        "struct Water { bad: i32 }",
+        look,
+    }) |extra| {
+        const file = try std.mem.concat(testing.allocator, u8, &.{ look, "\n\n", extra });
+        defer testing.allocator.free(file);
+        const finding = shader_check.checkWater(file) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(3, finding.line);
+    }
+    try testing.expect(shader_check.checkWater("fn screen(in: Screen) -> vec3<f32> { return in.color; }") != null);
+}

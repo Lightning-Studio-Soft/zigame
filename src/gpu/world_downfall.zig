@@ -281,11 +281,17 @@ pub fn lost(self: *WorldRenderer) void {
     if (self.downfall) |*state| state.downfall.lost();
 }
 
+/// Whether the map from above is drawn this frame, and wants the grid of every water
+/// that blends.
+pub fn takesWater(self: *const WorldRenderer) bool {
+    return if (self.downfall) |*state| state.downfall.redraw != null else false;
+}
+
 /// A `Water` that blends casts no shadow, and what falls ends at it all the same:
 /// the map from above takes it by itself, seen or not.
 pub fn addWater(self: *WorldRenderer, mesh: *const forward.MeshBuffer, model: math.Mat, material: world_materials.ResolvedMaterial) !void {
-    const state = if (self.downfall) |*held| held else return;
-    if (state.downfall.redraw == null) return;
+    if (!takesWater(self)) return;
+    const state = &self.downfall.?;
     var made = self.madeDraw(mesh, model, material, .{}, false);
     made.draw.instance_offset = @intCast(self.instances.items.len);
     made.draw.cast_shadows = true;
@@ -374,6 +380,8 @@ fn groundMark(self: *const WorldRenderer, state: *State, world: *const World, te
         const placed = math.matToBytes(self.world_matrices.worldOf(entity));
         hasher.update(&placed);
         std.hash.autoHash(&hasher, [2]u32{ @bitCast(water.size[0]), @bitCast(water.size[1]) });
+        // A tide is a map every few seconds, not one a frame.
+        std.hash.autoHash(&hasher, steps(water.tideAt(self.frame_time), 8));
     }
     // What grows by rule is no kept draw either: a new cell of it over the
     // ground of the map, or another rule.

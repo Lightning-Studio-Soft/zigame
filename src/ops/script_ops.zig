@@ -311,6 +311,10 @@ pub fn scriptTimeElapsed(ctx: *anyopaque) f64 {
     return from(ctx).elapsed;
 }
 
+pub fn scriptSceneClock(ctx: *anyopaque) f64 {
+    return from(ctx).sceneClock();
+}
+
 pub fn scriptTimeFrame(ctx: *anyopaque) u64 {
     return from(ctx).frame;
 }

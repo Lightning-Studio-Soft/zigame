@@ -67,6 +67,29 @@ test "a GPU error marks only the work recorded before the next submit" {
     try std.testing.expectEqual(@as(u32, 1), gpu_errors.count());
 }
 
+test "a GPU error on a thread that makes something for later is that thread's own, and drops nobody's work" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    var aside: gpu_errors.Aside = .{};
+    const Maker = struct {
+        fn make(own: *gpu_errors.Aside) void {
+            own.begin();
+            defer own.end();
+            gpu_errors.report("validation", "no such entry");
+            gpu_errors.report("validation", "and what came of it");
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, Maker.make, .{&aside});
+    thread.join();
+    try std.testing.expectEqualStrings("no such entry", aside.message());
+    try std.testing.expectEqual(0, gpu_errors.count());
+    try std.testing.expect(!gpu_errors.takeSuspect());
+    // Here it is a frame's again.
+    gpu_errors.test_expects_errors = true;
+    gpu_errors.report("validation", "a frame's own");
+    try std.testing.expect(gpu_errors.takeSuspect());
+}
+
 test "a frame in pieces of which a GPU error dropped one is dropped from there on" {
     const device = try headless.sharedDevice();
     gpu_errors.resetForTest();

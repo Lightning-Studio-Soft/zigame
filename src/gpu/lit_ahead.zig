@@ -16,6 +16,7 @@ const loading = @import("../assets/loader.zig");
 const jobs = @import("../util/jobs.zig");
 const named_looks = @import("../project/named_looks.zig");
 const custom_ahead = @import("custom_ahead.zig");
+const water_ahead = @import("water_ahead.zig");
 const forward = @import("forward_pipeline.zig");
 const meanwhile = @import("meanwhile.zig");
 const pipeline_share = @import("pipeline_share.zig");
@@ -229,14 +230,14 @@ pub fn ensureFor(owner: *ForwardPipeline, draws: []const forward.DrawCommand, hd
 
 /// Have every one of `asked` there when this returns.
 pub fn make(owner: *ForwardPipeline, asked: *const Set) void {
-    makeWith(owner, asked, &.{});
+    makeWith(owner, asked, &.{}, &.{});
 }
 
-/// `make`, and with them some of a game's own shaders: all together, on several
-/// threads, as one wait of the frame.
-pub fn makeWith(owner: *ForwardPipeline, asked: *const Set, shaders: []custom_ahead.Making) void {
+/// `make`, and with them some of a game's own shaders and the scene's water: all
+/// together, on several threads, as one wait of the frame.
+pub fn makeWith(owner: *ForwardPipeline, asked: *const Set, shaders: []custom_ahead.Making, waters: []water_ahead.Making) void {
     if (comptime !possible) return;
-    var batch = Batch{ .owner = owner, .shaders = shaders };
+    var batch = Batch{ .owner = owner, .shaders = shaders, .waters = waters };
     var places = asked.iterator(.{});
     while (places.next()) |place| {
         const variant = variantAt(place);
@@ -263,14 +264,21 @@ pub fn makeWith(owner: *ForwardPipeline, asked: *const Set, shaders: []custom_ah
 const Batch = struct {
     owner: *ForwardPipeline,
     shaders: []custom_ahead.Making,
+    waters: []water_ahead.Making,
     modules: [Set.bit_length]wgpu.WGPUShaderModule = undefined,
     variants: [Set.bit_length]LitVariant = undefined,
     made: [Set.bit_length]wgpu.WGPURenderPipeline = undefined,
     count: usize = 0,
     next: std.atomic.Value(usize) = .init(0),
 
+    /// What takes the longest is begun first: water, then a game's own, each of
+    /// which holds the whole lit shader and more.
+    fn total(self: *const Batch) usize {
+        return self.waters.len + self.shaders.len + self.count;
+    }
+
     fn make(self: *Batch) void {
-        const all = self.shaders.len + self.count;
+        const all = self.total();
         if (all == 0) return;
         const waited: pipeline_share.Wait = .begin();
         defer waited.end();
@@ -279,7 +287,7 @@ const Batch = struct {
     }
 
     pub fn run(self: *Batch) void {
-        const all = self.shaders.len + self.count;
+        const all = self.total();
         var helpers: [jobs.max_threads - 1]std.Thread = undefined;
         var helping: usize = 0;
         // This thread works too, so a machine that has none to spare is only
@@ -297,16 +305,20 @@ const Batch = struct {
         pipeline_share.ordered = true;
         defer pipeline_share.ordered = ordered;
         while (true) {
-            const index = self.next.fetchAdd(1, .monotonic);
-            // A game's own first: each holds the whole lit shader and more.
+            var index = self.next.fetchAdd(1, .monotonic);
+            if (index < self.waters.len) {
+                self.waters[index].make();
+                continue;
+            }
+            index -= self.waters.len;
             if (index < self.shaders.len) {
                 self.shaders[index].make();
                 continue;
             }
-            const place = index - self.shaders.len;
-            if (place >= self.count) return;
-            const variant = self.variants[place];
-            self.made[place] = self.owner.base().createLit(self.modules[place], variant);
+            index -= self.shaders.len;
+            if (index >= self.count) return;
+            const variant = self.variants[index];
+            self.made[index] = self.owner.base().createLit(self.modules[index], variant);
         }
     }
 };

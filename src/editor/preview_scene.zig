@@ -529,10 +529,10 @@ pub const PreviewScene = struct {
 
     const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .isMaking = isMaking, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory, .compileNs = preview_measure.compileNs, .followPaths = followPathsForSession };
 
-    /// Whether a picture of `world` would wait for its screen shader now.
+    /// Whether a picture of `world` would wait for its screen shader or a water's now.
     fn isMaking(ctx: *anyopaque, world: *const @import("../ecs/world.zig").World) bool {
         const self: *PreviewScene = @ptrCast(@alignCast(ctx));
-        return self.renderer.screen_shaders.isMaking(&self.renderer, world);
+        return self.renderer.screen_shaders.isMaking(&self.renderer, world) or self.renderer.water_shaders.isMaking(world);
     }
 
     /// Go on with the path-traced picture the agent waits for, between two frames.

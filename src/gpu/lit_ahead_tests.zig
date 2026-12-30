@@ -23,6 +23,7 @@ const surface_pipeline = @import("surface_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
+const Transform = @import("../math/transform.zig").Transform;
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -687,6 +688,59 @@ test "of several shaders that are made together the one that is refused is magen
     try expectEqual(2, renderer.custom_failures);
     const entry = renderer.custom_pipelines.get("assets/plain.wgsl").?;
     try expect(!entry.failed and entry.unskinned.?.pipelines.kinds[0] != null);
+    try sameAsStill(&window);
+}
+
+fn pond(window: *Window, name: []const u8, x: f32, shader: []const u8) !void {
+    const entity = try window.slab.world.createNamedEntity(name);
+    try window.slab.world.setComponent(entity, Transform, Transform.ident.translate(math.vec3(x, 0.05, 0)));
+    var water = components.Water{ .size = .{ 0.6, 0.6, 0, 0 }, .resolution = 2, .clarity = 1, .wave_height = 0.02, .wave_length = 0.2 };
+    if (shader.len > 0) water.setShader(shader);
+    try window.slab.world.setComponent(entity, components.Water, water);
+}
+
+test "the water of a scene is made with the rest before its first frame, the engine's from over it and from in it, and a project's own" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const own = "assets/lava.wgsl";
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = own, .data = "fn water(in: Water) -> vec4<f32> { return vec4<f32>(water_shaded(in).rgb + vec3<f32>(0.3, 0.05, 0.0), select(0.0, 1.0, in.met)); }\n" });
+    try pond(&window, "Pond", -0.5, "");
+    try pond(&window, "Lava", 0.5, own);
+    renderer.warmScene(&window.slab.world, &window.prefabs, .{}, true);
+    const sides = &renderer.pipeline.water.sides;
+    // For the picture that is drawn, and not for the other.
+    for (sides.values) |lights| try expect(lights[0][0][0].pipeline != null and lights[0][1][0].pipeline == null);
+    const file = &renderer.water_shaders.files;
+    try expect(file.madeOf(own, 0) != null and file.madeOf(own, 1) == null);
+    // Its first frame has them, and makes neither again.
+    const made = [_]wgpu.WGPURenderPipeline{ sides.get(.over)[0][0][0].pipeline, file.madeOf(own, 0) };
+    try window.frame();
+    try std.testing.expectEqualSlices(wgpu.WGPURenderPipeline, &made, &.{ sides.get(.over)[0][0][0].pipeline, file.madeOf(own, 0) });
+    try expectEqual(0, renderer.custom_failures);
+    try sameAsStill(&window);
+}
+
+test "water that is refused takes nothing with it that was made beside it" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/refused.wgsl", .data = "override strength: f32;\nfn water(in: Water) -> vec4<f32> { return vec4<f32>(in.color * strength, 1.0); }\n" });
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/plain.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n" });
+    var look = gray;
+    look.setShader("assets/plain.wgsl");
+    try window.slab.wear(look);
+    try pond(&window, "Pond", -0.5, "");
+    try pond(&window, "Refused", 0.5, "assets/refused.wgsl");
+    try window.frame();
+    try expectEqual(1, renderer.custom_failures);
+    const entry = renderer.custom_pipelines.get("assets/plain.wgsl").?;
+    try expect(!entry.failed and entry.unskinned.?.pipelines.kinds[0] != null);
+    try expect(renderer.pipeline.water.sides.get(.over)[0][0][0].pipeline != null);
+    // The engine's stands in for the one that is refused.
+    try window.frame();
     try sameAsStill(&window);
 }
 

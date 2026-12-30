@@ -52,7 +52,7 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     defer host.world.measured = measured;
     // Warm the same motion history that will draw this picture.
     host.world.warmScene(&session.world, &session.prefabs, settings, true);
-    try host.world.renderWithSettings(&session.world, camera, target, session.elapsed, settings);
+    try host.world.renderWithSettings(&session.world, camera, target, session.sceneClock(), settings);
     if (host.overlay) |live| @import("screen_overlay.zig").draw(session, live, host.world, target.view, width, height);
     timers.end();
     const encoded = clock.now() - began;

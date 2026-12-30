@@ -26,6 +26,7 @@ const particles = @import("../particles/particles.zig");
 const fighting = @import("../fighting/fighting.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const water_ops = @import("water_ops.zig");
 const effect_ops = @import("effect_ops.zig");
 const cue_ops = @import("cue_ops.zig");
 const harness = @import("../harness/harness.zig");
@@ -193,13 +194,20 @@ pub fn presentation(self: *const Session) ?smooth_motion.Presentation {
     return presentationAt(self, self.steps_owed);
 }
 
+/// **The scene's clock**, which its waves and its tide, its clouds and what a shader
+/// moves by itself are drawn, felt and heard by: `elapsed`, or on a client of a
+/// state-sync match the host's (`net/scene_clock.zig`).
+pub fn sceneClock(self: *const Session) f32 {
+    return self.elapsed + self.clock_ahead;
+}
+
 /// **The scene clock a host's frame shows** — `render`'s `time`, which
-/// shader animation and the occluder fade's easing read: `elapsed`, or
+/// shader animation and the occluder fade's easing read: `sceneClock`, or
 /// the point between the last two steps `shown` draws, so water and a
 /// material's own motion move as evenly as the bodies do.
 pub fn shownElapsed(self: *const Session, shown: ?smooth_motion.Presentation) f32 {
-    const view = shown orelse return self.elapsed;
-    return @max(self.elapsed - (1 - view.alpha) * Session.fixed_dt, 0);
+    const view = shown orelse return sceneClock(self);
+    return @max(sceneClock(self) - (1 - view.alpha) * Session.fixed_dt, 0);
 }
 
 /// **The simulated time a host's frame shows**, in nanoseconds since Play:
@@ -336,6 +344,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
             // this frame's sync gives them bodies.
             if (self.kit) |*kit| kit.beforeStep(simulation, &self.world, dt);
             simulation.useModels(&self.animation_library);
+            simulation.scene_time = sceneClock(self);
             simulation.sync(&self.world);
             // A spawner's new copies take the velocity their rows drew.
             spawner_ops.launchCopies(simulation, &self.world);
@@ -438,6 +447,13 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         cloth_ops.tick(self, dt);
         timing.end(.cloth, "", began);
     }
+    // Who wades is where it is drawn now, legs and all. For the eye only: a step
+    // that runs again has stirred the water already.
+    if (!world_frozen and !self.resimulating) {
+        const began = timing.begin(self.waters.instances.count() != 0);
+        water_ops.tick(self, dt);
+        timing.end(.ripples, "", began);
+    }
     cue_ops.keepPlaces(self);
     if (!world_frozen) particles.tickWith(&self.world, script_ops.particleHooks(self), dt);
     // Effects after all that moves: one on a hand is where the hand is.
@@ -471,6 +487,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         // host's retune) is never left asking the old one.
         sound.occluder = audio_ops.audioOccluder(self);
         sound.setWorldPaused(world_frozen);
+        sound.scene_time = sceneClock(self);
         // The mixer plays in real time, and a tick that runs again takes none:
         // it hears the world as the last of them leaves it. So it is with the
         // steps a skipped film's rest is run in.

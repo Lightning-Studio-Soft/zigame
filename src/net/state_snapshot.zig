@@ -286,6 +286,7 @@ pub const StateSnapshot = struct {
         }
         nav_ops.goBack(session, if (self.agents) |*saved| saved else null);
         session.cloths.wentBack(&session.world);
+        session.waters.rebind(&session.world);
         procgen_ops.originWentBack(session, origin);
         session.frame = self.frame;
         session.photos.limits = self.photo_limits;

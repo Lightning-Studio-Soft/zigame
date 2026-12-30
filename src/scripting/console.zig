@@ -69,7 +69,7 @@ const prelude =
     \\local zigame = base.zigame
     \\local world, vars_api, physics, crowd_api, net_api, fight_api = zigame.world, zigame.vars, zigame.physics, zigame.crowd, zigame.net, zigame.fight
     \\local camera_api, animation_api, tilemap_api, ui_api, audio_api, particles_api, time_api, nav_api = zigame.camera, zigame.animation, zigame.tilemap, zigame.ui, zigame.audio, zigame.particles, zigame.time, zigame.nav
-    \\local planet_api, terrain_api, cloth_api = zigame.planet, zigame.terrain, zigame.cloth
+    \\local planet_api, terrain_api, water_api, cloth_api = zigame.planet, zigame.terrain, zigame.water, zigame.cloth
     \\local setmetatable, getmetatable, rawget, rawset = base.setmetatable, base.getmetatable, base.rawget, base.rawset
     \\local type, tostring, pairs, ipairs, select, error = base.type, base.tostring, base.pairs, base.ipairs, base.select, base.error
     \\local string, table, math = base.string, base.table, base.math
@@ -248,6 +248,9 @@ const prelude =
     \\    env.terrain = readonly({
     \\      height = terrain_api.height, normal = terrain_api.normal,
     \\    }, "terrain")
+    \\    env.water = readonly({
+    \\      height = water_api.height, depth = water_api.depth, at = water_api.at,
+    \\    }, "water")
     \\    env.cloth = readonly({
     \\      stats = cloth_api.stats, particle = cloth_api.particle,
     \\    }, "cloth")

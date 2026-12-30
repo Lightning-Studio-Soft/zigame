@@ -2,7 +2,8 @@
 //! a scene of the Phase 17 systems — a pendulum, a limited hinge, a float in a
 //! pool, a car on the throttle — is stepped 240 times in each engine and every
 //! body's final position and rotation is hashed bit for bit, and so is every
-//! step of three characters that fall, lie and get up. The hash is PINNED:
+//! step of a raft and a ball on waves and a tide, and of three characters that
+//! fall, lie and get up. The hash is PINNED:
 //! this same test runs natively (`zig build test`) and as wasm32 under Node
 //! (`zig build web-test`, `build.zig` → `web_jolt_test_filters`), so a native
 //! build and the browser build that disagree by one bit fail here.
@@ -16,6 +17,7 @@ const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
 const Transform = @import("../math/transform.zig").Transform;
+const water_surface = @import("../water/surface.zig");
 
 const animation_system = @import("../animation/system.zig");
 const library_mod = @import("../animation/library.zig");
@@ -32,6 +34,10 @@ const pinned_two_d: u64 = 0x41fa82d72912f9bd;
 /// The same for the second scene: the vehicle layouts and a crouch.
 const pinned_layouts_three_d: u64 = 0x545097d58f8d55df;
 const pinned_layouts_two_d: u64 = 0xb1a5a76bbd81e832;
+
+/// For what floats on waves and a tide.
+const pinned_sea_three_d: u64 = 0x608c007a5b4981f8;
+const pinned_sea_two_d: u64 = 0xd6000e63ff3419ee;
 
 /// And for characters that fall and get up.
 const pinned_falls: u64 = 0x9c9e510a5d5f2c54;
@@ -165,6 +171,54 @@ fn layoutsHash(engine: physics.Engine) !u64 {
     }
     try std.testing.expect(!world.getComponent(sneak, components.CharacterBody).?.isCrouched());
     return hashOf(&world, &.{ bike, tank, truck, sneak });
+}
+
+/// A raft and a ball on a sea with waves, a tide and a current, an hour into a game,
+/// and what a script is told of the water beside them. Every step is in it: two sines
+/// that differ in their last bit may well end on the same place.
+fn seaHash(engine: physics.Engine) !u64 {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const sea = try world.createNamedEntity("Sea");
+    try world.setComponent(sea, Transform, .{ .position = math.vec3(0, 1, 0) });
+    try world.setComponent(sea, components.Water, .{ .size = .{ 200, 200, 0, 0 }, .wave_height = 1.3, .wave_length = 11, .wave_speed = 4, .direction = 25, .depth = 20, .tide = 3, .tide_time = 30, .current = .{ 0.7, -0.2, 0, 0 } });
+    try world.setComponent(sea, components.Buoyancy, .{ .follow_water = true, .buoyancy = 1.8 });
+    const raft = try world.createNamedEntity("Raft");
+    try world.setComponent(raft, Transform, .{ .position = math.vec3(-4, 2, 1) });
+    try world.setComponent(raft, components.RigidBody, .{ .mass = 80 });
+    try world.setComponent(raft, components.Collider, .{ .shape = .box, .size = math.vec3(1.5, 0.2, 1) });
+    const ball = try world.createNamedEntity("Ball");
+    try world.setComponent(ball, Transform, .{ .position = math.vec3(5, 3, -2) });
+    try world.setComponent(ball, components.RigidBody, .{});
+    try world.setComponent(ball, components.Collider, .{ .shape = .sphere, .radius = 0.4 });
+
+    const simulation = try PhysicsWorld.createWith(allocator, engine);
+    defer simulation.destroy();
+    var hasher = std.hash.Wyhash.init(0);
+    for (0..240) |step| {
+        simulation.scene_time = 3600 + @as(f32, @floatFromInt(step)) * physics.fixed_dt;
+        simulation.sync(&world);
+        simulation.step(physics.fixed_dt);
+        simulation.writeBack(&world);
+        hasher.update(std.mem.asBytes(&hashOf(&world, &.{ raft, ball })));
+        const here = water_surface.highest(&world, 3, -7, sea, simulation.scene_time).?;
+        for ([_]f32{ here.height, here.normal[0], here.normal[1], here.normal[2] }) |lane| hasher.update(std.mem.asBytes(&@as(u32, @bitCast(lane))));
+    }
+    // They float, and did not only fall.
+    try std.testing.expect(world.getComponent(ball, Transform).?.position[1] > -3);
+    return hasher.final();
+}
+
+test "a raft and a ball on waves and a tide land on the pinned floats (3D, and the same test in the browser)" {
+    const got = try seaHash(.three_d);
+    if (got != pinned_sea_three_d) std.debug.print("cross-platform sea, 3D: hash 0x{x} (pinned 0x{x})\n", .{ got, pinned_sea_three_d });
+    try std.testing.expectEqual(pinned_sea_three_d, got);
+}
+
+test "a raft and a ball on waves and a tide land on the pinned floats (2D, and the same test in the browser)" {
+    const got = try seaHash(.two_d);
+    if (got != pinned_sea_two_d) std.debug.print("cross-platform sea, 2D: hash 0x{x} (pinned 0x{x})\n", .{ got, pinned_sea_two_d });
+    try std.testing.expectEqual(pinned_sea_two_d, got);
 }
 
 /// A fighter whose arm is pushed and swings back into its clip, then is knocked

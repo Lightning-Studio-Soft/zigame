@@ -121,6 +121,7 @@ pub fn takeSuspect() bool {
 /// callback's body, and the door a test uses to stand in for a driver.
 pub fn report(kind: []const u8, message: []const u8) void {
     defer if (std.mem.indexOf(u8, message, lost_words) != null) markLost(lost_words);
+    if (Aside.current) |aside| return aside.hear(message);
     const number = errors.fetchAdd(1, .acq_rel) + 1;
     suspect.store(true, .release);
     keep(message);
@@ -137,6 +138,37 @@ pub fn report(kind: []const u8, message: []const u8) void {
     }
     note("gpu-error", message);
 }
+
+/// **What goes wrong on a thread that records nothing**, but makes a pipeline for later: it
+/// spoils no frame's work, so none is dropped for it, and whoever made the pipeline tells of
+/// it. For as long as `begin` to `end`, on that thread alone.
+pub const Aside = struct {
+    storage: [max_message_bytes]u8 = undefined,
+    len: usize = 0,
+    before: ?*Aside = null,
+
+    threadlocal var current: ?*Aside = null;
+
+    pub fn begin(self: *Aside) void {
+        self.before = current;
+        current = self;
+    }
+
+    pub fn end(self: *Aside) void {
+        current = self.before;
+    }
+
+    /// The first thing that went wrong; empty for nothing.
+    pub fn message(self: *const Aside) []const u8 {
+        return self.storage[0..self.len];
+    }
+
+    fn hear(self: *Aside, words: []const u8) void {
+        if (self.len > 0) return;
+        self.len = @min(words.len, self.storage.len);
+        @memcpy(self.storage[0..self.len], words[0..self.len]);
+    }
+};
 
 /// Set by a test that makes GPU errors on purpose (this module's own), so
 /// they are logged as warnings instead of failing it. Test-only.

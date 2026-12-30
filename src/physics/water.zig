@@ -1,8 +1,8 @@
 //! **The water both engines float bodies in** (docs/PHYSICS.md → "Buoyancy").
 //!
 //! `gather` reads every enabled `Buoyancy` component into a flat list once per
-//! `sync` — world-space boxes with their surface height — so the step that
-//! applies the forces never touches the ECS. The 3D engine hands each overlap to
+//! `sync` — world-space boxes with their surface height, or the waves of the
+//! `Water` it follows — so the step that applies the forces never touches the ECS. The 3D engine hands each overlap to
 //! Jolt's own `ApplyBuoyancyImpulse`; the 2D engine has no such call, so the
 //! submerged part of a body's polygon or circle, and the same impulse formula
 //! Jolt uses (Game Programming Gems 6, 2.5, with Jolt's quadratic drag), are
@@ -13,6 +13,7 @@ const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const Transform = @import("../math/transform.zig").Transform;
+const surface_mod = @import("../water/surface.zig");
 
 const World = world_mod.World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
@@ -27,10 +28,21 @@ pub const Water = struct {
     linear_drag: f32,
     angular_drag: f32,
     flow: [3]f32,
+    /// The waves it has in the place of a flat top (`Buoyancy.follow_water`); the
+    /// box is then what holds all of them.
+    waves: ?surface_mod.Surface = null,
 
-    /// The height of the surface (the box's top face).
-    pub fn surface(self: Water) f32 {
-        return self.max[1];
+    /// What a body in the box `lo`..`hi` floats on: the box's top face, or the
+    /// waves under it. Null for one beside the water.
+    pub fn bed(self: *const Water, lo: [3]f32, hi: [3]f32) ?surface_mod.Bed {
+        const waves = &(self.waves orelse return .{
+            .point = .{ 0.5 * (lo[0] + hi[0]), self.max[1], 0.5 * (lo[2] + hi[2]) },
+            .normal = .{ 0, 1, 0 },
+            .flow = self.flow,
+        });
+        var out = waves.under(lo, hi) orelse return null;
+        for (&out.flow, self.flow) |*lane, flow| lane.* += flow;
+        return out;
     }
 
     /// Whether a box `lo`..`hi` reaches into this water at all.
@@ -42,9 +54,11 @@ pub const Water = struct {
     }
 };
 
-/// Every enabled `Buoyancy` in entity order, rebuilt into `out`. A pool whose
-/// entity has no `Transform` has no place in the world and is skipped.
-pub fn gather(world: *World, allocator: std.mem.Allocator, out: *std.ArrayList(Water)) void {
+/// Every enabled `Buoyancy` in entity order, rebuilt into `out`, its waves as they
+/// are at `time` of the scene's clock. A pool whose entity has no `Transform` has no
+/// place in the world and is skipped, and so is one that follows a water that is not
+/// there.
+pub fn gather(world: *World, allocator: std.mem.Allocator, out: *std.ArrayList(Water), time: f32) void {
     out.clearRetainingCapacity();
     for (world.entitiesWith(Buoyancy)) |entity| {
         const pool = (world.getComponent(entity, Buoyancy) orelse continue).*;
@@ -62,7 +76,11 @@ pub fn gather(world: *World, allocator: std.mem.Allocator, out: *std.ArrayList(W
             .angular_drag = pool.angular_drag,
             .flow = .{ pool.flow[0], pool.flow[1], pool.flow[2] },
         };
-        for (0..3) |lane| {
+        if (pool.follow_water) {
+            const waves = surface_mod.Surface.of(world, entity, time) orelse continue;
+            water.min, water.max = waves.box();
+            water.waves = waves;
+        } else for (0..3) |lane| {
             water.min[lane] = middle[lane] - @abs(half[lane]);
             water.max[lane] = middle[lane] + @abs(half[lane]);
         }
@@ -162,7 +180,7 @@ pub const Impulse2d = struct {
     angular: f32,
 };
 
-pub fn impulse2d(body: Body2d, water: Water, gravity: [2]f32, dt: f32) ?Impulse2d {
+pub fn impulse2d(body: Body2d, water: Water, flow: [2]f32, gravity: [2]f32, dt: f32) ?Impulse2d {
     if (body.submerged.area <= 0 or body.total_area <= 0 or body.mass <= 0) return null;
     const fluid_density = water.buoyancy * body.mass / body.total_area;
     const lift = -fluid_density * body.submerged.area * body.gravity_scale * dt;
@@ -173,7 +191,7 @@ pub fn impulse2d(body: Body2d, water: Water, gravity: [2]f32, dt: f32) ?Impulse2
         body.velocity[0] - body.angular_velocity * arm[1],
         body.velocity[1] + body.angular_velocity * arm[0],
     };
-    const relative = [2]f32{ water.flow[0] - point_velocity[0], water.flow[1] - point_velocity[1] };
+    const relative = [2]f32{ flow[0] - point_velocity[0], flow[1] - point_velocity[1] };
     const speed_squared = relative[0] * relative[0] + relative[1] * relative[1];
     if (speed_squared > 1.0e-12) {
         const speed = @sqrt(speed_squared);
@@ -232,7 +250,7 @@ test "neutral buoyancy cancels gravity exactly for a body fully under water" {
         .total_area = 1,
         .submerged = .{ .area = 1, .centroid = .{ 0, 0 } },
     };
-    const push = impulse2d(body, water, .{ 0, -9.81 }, 0.5).?;
+    const push = impulse2d(body, water, .{ 0, 0 }, .{ 0, -9.81 }, 0.5).?;
     // m g dt upward: exactly what gravity takes away in the same step.
     try std.testing.expectApproxEqAbs(@as(f32, 3 * 9.81 * 0.5), push.linear[1], 1e-4);
 }

@@ -47,6 +47,7 @@ const toggles_mod = @import("toggles.zig");
 const pen_mod = @import("pen.zig");
 const nav_draw = @import("nav_draw.zig");
 const planet = @import("../procgen/planet.zig");
+const water_surface = @import("../water/surface.zig");
 const ropes_mod = @import("../physics/ropes.zig");
 const net_layers = @import("net_layers.zig");
 
@@ -779,8 +780,15 @@ const Frame = struct {
         for (w.entitiesWith(components.Buoyancy)) |entity| {
             const pool = (w.getComponent(entity, components.Buoyancy) orelse continue).*;
             if (w.getComponent(entity, Transform) == null) continue;
-            const centre = world_matrices.transformOf(w, entity).position + pool.offset;
-            const half = math.vec3(@abs(pool.size[0]), @abs(pool.size[1]), @abs(pool.size[2]));
+            var centre = world_matrices.transformOf(w, entity).position + pool.offset;
+            var half = math.vec3(@abs(pool.size[0]), @abs(pool.size[1]), @abs(pool.size[2]));
+            if (pool.follow_water) {
+                // The box that holds all of its waves, from its floor to their crests.
+                const waves = water_surface.Surface.of(w, entity, 0) orelse continue;
+                const low, const high = waves.box();
+                centre = math.vec3(0.5 * (low[0] + high[0]), 0.5 * (low[1] + high[1]), 0.5 * (low[2] + high[2]));
+                half = math.vec3(0.5 * (high[0] - low[0]), 0.5 * (high[1] - low[1]), 0.5 * (high[2] - low[2]));
+            }
             const color = if (pool.enabled) water_color else inert_color;
             const surface = centre + math.vec3(0, half[1], 0);
             if (self.flat) {

@@ -615,7 +615,7 @@ pub fn renderSessionToPixels(
         renderer.film = was_film;
         renderer.film_number = last_film;
     }
-    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, if (screens) overlay else null, session, if (session.picture == .photo) settings.forPhoto() else settings);
+    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.sceneClock(), if (screens) overlay else null, session, if (session.picture == .photo) settings.forPhoto() else settings);
 }
 
 fn renderWithScreens(

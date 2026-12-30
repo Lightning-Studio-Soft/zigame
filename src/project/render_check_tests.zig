@@ -334,3 +334,40 @@ test "Fur reports missing, unsafe and differently sized maps by field" {
     try std.testing.expect(mentions(mismatch, .err, "has no node named \"MissingEar\""));
     try std.testing.expect(mentions(mismatch, .err, "Fur.color_map (2x1) must match Fur.shape_map (1x1)"));
 }
+
+test "a Water's own shader is held to its contract, and a pool that follows no water is named" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    try project.writeFile("assets/shaders/sea.wgsl", "fn water_height(at: vec2<f32>) -> f32 { return sin(at.x); }\n");
+    try project.writeFile("assets/shaders/wrong.wgsl", "// a sea\nfn water(in: Water) -> vec3<f32> { return in.color; }\n");
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene":1,"entities":[
+        \\{"id":0,"components":{"Camera":{},"Transform":{}}},
+        \\{"id":1,"name":"Good","components":{"Transform":{},"Water":{"clarity":2,"shader":"assets/shaders/sea.wgsl"},"Buoyancy":{"follow_water":true}}},
+        \\{"id":2,"name":"Wrong","components":{"Transform":{},"Water":{"clarity":2,"shader":"assets/shaders/wrong.wgsl","shader_texture1":"assets/none.png"}}},
+        \\{"id":3,"name":"Flat","components":{"Transform":{},"Water":{"shader":"assets/shaders/sea.wgsl"}}},
+        \\{"id":4,"name":"Lost","components":{"Transform":{},"Water":{"clarity":2,"shader":"assets/shaders/none.wgsl"}}},
+        \\{"id":5,"name":"Pool","components":{"Transform":{},"Buoyancy":{"follow_water":true}}}]}
+    );
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    var wrong: usize = 0;
+    for (diagnostics) |one| {
+        if (std.mem.eql(u8, one.path orelse "", "assets/shaders/wrong.wgsl")) {
+            wrong += 1;
+            try std.testing.expectEqual(@as(?u32, 2), one.line);
+        }
+        try std.testing.expect(std.mem.indexOf(u8, one.message, "\"Good\"") == null);
+    }
+    try std.testing.expectEqual(@as(usize, 1), wrong);
+    try std.testing.expect(mentions(diagnostics, .err, "Water.shader_texture1"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Lost\" (id 4): Water.shader \"assets/shaders/none.wgsl\" does not exist"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Flat\" (id 3): Water.shader draws nothing while Water.clarity is 0"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Pool\" (id 5): Buoyancy.follow_water needs a Water"));
+}

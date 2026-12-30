@@ -394,6 +394,16 @@ script and no trigger.
 | `angular_drag` | float | `0.05` | how hard the water slows a body's spin |
 | `flow` | vec3, m/s | `[0, 0, 0]` | the current a floating body drifts with |
 | `enabled` | bool | `true` | off drains the pool without deleting it |
+| `follow_water` | bool | `false` | the water is the `Water` on this entity, not the box (below) |
+
+**On the waves one sees.** With `follow_water` the pool is the `Water` on the same entity: as wide as its
+`size`, as deep as its `depth`, with its large waves, its `tide` and its `current` (and `flow` on top). `size`
+and `offset` are not read. A body lies on the waves under all of it: the plane that fits them best over its
+bounds, so a crate leans with every wave and a ship rides over the small ones and goes with the large. That
+water moves up and down under it, so it is carried up as well as pushed. The small waves of `chop` and a project's own
+`fn water_height` are the picture's alone (docs/RENDERING.md → "How high it is"). In 2D the water is as high
+as the waves are under the body, and level. The waves and the tide are the same to the last bit on every
+platform (`cross_platform_tests.zig` pins them): their sines are zmath's, and never a C library's.
 
 **`buoyancy` is a ratio, not a density**, because that is the number a person can
 reason about: a 1 kg crate and a 1000 kg barge with the same `buoyancy` float the same
@@ -414,7 +424,7 @@ segment formula) and the same impulse are computed in plain arithmetic; a capsul
 floats as the box around it, and only x and y decide whether a body is in a pool.
 
 The pool is a box with no rotation, like every behaviour volume (`components/volume.zig`),
-and its surface is flat. A `CharacterBody` does not float (it is driven, not
+and its surface is flat, unless it follows a `Water`: that one may be turned and lean. A `CharacterBody` does not float (it is driven, not
 simulated), a trigger does not, and a body below the pool's bottom face is outside it.
 The drag is Jolt's quadratic drag, so a floating body bobs down slowly rather than
 stopping dead: in the tests a ball's bob falls tenfold in ten seconds.
@@ -423,8 +433,10 @@ stopping dead: in the tests a ball's bob falls tenfold in ten seconds.
 plunges in and bobs about the surface (tenfold smaller after ten seconds), the same
 ball with no pool falls 10 m, buoyancy 0.5 sinks slower than free fall to the floor, a
 ball at rest in a 1 m/s current is carried more than 2 m in five seconds, a body
-outside the footprint is not buoyed, a plank tipped 30° comes back to within 8°, and
-two runs step to the same floats; `water.zig` has the area formulas' own tests.
+outside the footprint is not buoyed, a plank tipped 30° comes back to within 8°, a ball
+stays on the waves and the tide of the `Water` its pool follows, a raft leans with them, and
+two runs step to the same floats; `water.zig` has the area formulas' own tests,
+`water/surface.zig` those of the waves.
 
 ### `Vehicle`
 
@@ -2218,7 +2230,8 @@ The limits that can be measured are, in `src/physics/limits_tests.zig`.
   belts are neither simulated nor drawn; no gear or rpm on screen unless a script reads
   `zigame.physics.vehicle`; the 2D side view has no gearbox, no lean and no turn on the
   spot. No editor button makes one: the component is added in the drawer.
-- **Buoyancy**: a flat surface in an axis-aligned box — no waves, no rotated pools —
+- **Buoyancy**: a flat surface in an axis-aligned box, or the waves of a `Water` it follows,
+  which in 2D lift a body and do not tip it —
   and a `CharacterBody` does not float (it is driven, not simulated).
 - **`make_ragdoll` has no button** — its editor door is the `/make_ragdoll` chat
   command, not a menu item or a drag from a palette.

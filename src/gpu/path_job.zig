@@ -20,6 +20,7 @@ const light_mod = @import("../scene/light/light.zig");
 const viewer_mod = @import("../ecs/viewer.zig");
 const world_mod = @import("../ecs/world.zig");
 const world_snapshot = @import("../ecs/world_snapshot.zig");
+const wading = @import("../water/water.zig");
 const compute = @import("compute.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -167,7 +168,7 @@ pub const Moment = struct {
         then.behaveLike(world);
         // These point at what a system held then. Of one that it holds no more, or another
         // in its place, there is nothing left to draw.
-        inline for (.{ cloth_mod.Handle, crowd_mod.Handle, height_map.Handle, ground_rules.Masks }) |Held| {
+        inline for (.{ cloth_mod.Handle, crowd_mod.Handle, height_map.Handle, ground_rules.Masks, wading.Handle }) |Held| {
             var left = then.entitiesWith(Held).len;
             while (left > 0) {
                 left -= 1;
