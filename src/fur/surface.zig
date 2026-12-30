@@ -2,6 +2,7 @@
 //! interpolation, random dither or dependence on the graphics backend.
 const std = @import("std");
 const math = @import("../math/vec.zig");
+const zm = @import("zmath");
 const gltf = @import("../assets/gltf.zig");
 const animation = @import("../animation/animation.zig");
 const components = @import("../components/mod.zig");
@@ -90,6 +91,8 @@ pub const Curve = struct {
 
 /// Same lean encoding, cofactor normal, gravity, wind and strand_wave as
 /// shell_vertex. Keep the two evaluations together when changing the shader.
+/// zmath's sines round alike on every machine, a C library's do not, and a
+/// stroke is part of what machines in a match share.
 pub fn curve(coat: *const Fur, matrix: Mat, pos: Vec, rest: Vec, shape: Vec, heavy: f32, seconds: f32) Curve {
     const cofactor = [3]Vec{ cross(matrix[1], matrix[2]), cross(matrix[2], matrix[0]), cross(matrix[0], matrix[1]) };
     const parity: f32 = if (dot(matrix[0], cofactor[0]) < 0) -1 else 1;
@@ -97,9 +100,9 @@ pub fn curve(coat: *const Fur, matrix: Mat, pos: Vec, rest: Vec, shape: Vec, hea
     const rgb = scale(xyz(shape), 2) - math.vec3_one;
     const lean = @select(f32, @abs(rgb) < @as(Vec, @splat(0.004)), zero, rgb);
     const angle = @min(norm(lean), 1) * 1.5707963;
-    const target = scale(rest, @cos(angle)) + scale(unit(tangent(lean, rest)), @sin(angle));
+    const target = scale(rest, zm.cos(angle)) + scale(unit(tangent(lean, rest)), zm.sin(angle));
     const wind = xyz(coat.wind);
-    const breeze = if (dot(wind, wind) == 0) zero else scale(wind, 0.78 + 0.22 * @sin(2.7 * seconds + dot(pos, vec3(4, 2, 3))));
+    const breeze = if (dot(wind, wind) == 0) zero else scale(wind, 0.78 + 0.22 * zm.sin(2.7 * seconds + dot(pos, vec3(4, 2, 3))));
     const force = scale(breeze, 1 - 0.8 * heavy) - vec3(0, coat.gravity + 2.2 * heavy, 0);
     const bend = scale(vec3(dot(cofactor[0], force), dot(cofactor[1], force), dot(cofactor[2], force)), parity);
     const pull = scale(unit(tangent(bend, rest)), norm(tangent(force, normal)));
@@ -108,7 +111,7 @@ pub fn curve(coat: *const Fur, matrix: Mat, pos: Vec, rest: Vec, shape: Vec, hea
     const longer = std.math.clamp((result.reach - 0.010) / 0.030, 0, 1);
     const flat = math.lerpf(0.55, 0.76, longer * longer * (3 - 2 * longer));
     inline for (.{ 0.5, 1.0 }) |level| {
-        const lock = @sin(phase + @as(Vec, @splat(coat.curl * level * 5)));
+        const lock = zm.sin(phase + @as(Vec, @splat(coat.curl * level * 5)));
         const wave = scale(tangent(lock, rest), 0.1 * (coat.clump + coat.curl));
         const turn = target - rest + pull + wave;
         const along = scale(unit(basis(matrix, turn)), @min(norm(turn), math.lerpf(8, 1.3, heavy)));
@@ -239,6 +242,14 @@ pub const Part = struct {
             self.valid[idx] = true;
         }
         return &self.curves[idx];
+    }
+
+    /// The same hair as it stands with only this much of its wetness and its dirt: `kept` is a share of each. `hair` was
+    /// asked for it before.
+    pub fn keeping(self: *const Part, idx: usize, animal: *const Animal, kept: Vec) Curve {
+        const vertex = self.mesh.vertices[idx];
+        const state = animal.maps.state(self.uv(idx)) * kept;
+        return curve(&animal.coat, self.matrix(idx), vec3(vertex.px, vertex.py, vertex.pz), vec3(vertex.nx, vertex.ny, vertex.nz), self.sampled[idx], Maps.weight(state), animal.seconds);
     }
 };
 
@@ -421,10 +432,12 @@ pub inline fn intersection(first: Vec, second: Vec, third: Vec) ?Vec {
 pub const Cache = struct {
     asset_revision: u64 = 0,
     animals: std.AutoHashMapUnmanaged(u32, Animal) = .empty,
+    stencils: maps_mod.Stencils = .{},
     pub fn deinit(self: *Cache, alloc: Allocator) void {
         var it = self.animals.valueIterator();
         while (it.next()) |animal| animal.deinit();
         self.animals.deinit(alloc);
+        self.stencils.deinit(alloc);
         self.* = .{};
     }
     pub fn get(self: *Cache, alloc: Allocator, world: *World, library: *animation.Library, entity: u32, seconds: f32) !*Animal {

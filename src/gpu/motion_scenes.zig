@@ -131,6 +131,17 @@ pub const Scene = struct {
         return headless.renderToPixelsWithSettings(allocator, through, device.instance, &self.world, view.camera(), width, height, self.seconds, null, self.settings);
     }
 
+    /// The thing and all that belongs to it `by` further off. The camera has to go with it.
+    pub fn carryOff(self: *Scene, by: math.Vec) void {
+        self.world.getComponentMut(self.thing, Transform).?.position += by;
+        const crowds = if (self.crowds) |*made| made else return;
+        const units = &crowds.instanceOf(self.thing).?.sim.units;
+        for (units.x[0..units.count], units.z[0..units.count]) |*x, *z| {
+            x.* += by[0];
+            z.* += by[2];
+        }
+    }
+
     /// Move the thing on by one frame.
     pub fn step(self: *Scene) !void {
         self.seconds += step_seconds;

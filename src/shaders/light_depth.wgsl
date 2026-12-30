@@ -23,7 +23,8 @@ struct SeenIn {
 };
 
 struct SeenOut {
-    @builtin(position) clip_position: vec4<f32>,
+    // To the last bit where the scene's own pass puts it (`vertex_io.wgsl`), far out in a world too.
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) alpha: f32,
     @location(2) @interpolate(flat) alpha_cutoff: f32,

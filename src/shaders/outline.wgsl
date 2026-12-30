@@ -50,7 +50,7 @@ struct OutlineSkinIn {
 };
 
 struct OutlineOut {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) color: vec4<f32>,
     // The occluder fade: the hull drops the pixels its mesh drops.
     @location(1) @interpolate(flat) fade: f32,

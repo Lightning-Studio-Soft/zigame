@@ -117,6 +117,19 @@ fn regions(lua: *Lua) ?stroke.Regions {
     return mask;
 }
 
+/// The path of the picture a stroke is made with. Null for the round brush.
+fn picture(lua: *Lua, buffer: []u8) ?[]const u8 {
+    if (lua.typeOf(3) != .table) return null;
+    defer lua.pop(1);
+    const kind = lua.getField(3, "stencil");
+    if (kind == .nil) return null;
+    if (kind != .string) raise(lua, "zigame.fur: stencil must be the path of a picture, not a {s}", .{@tagName(kind)});
+    const text = lua.toString(-1) catch unreachable;
+    if (text.len > buffer.len) raise(lua, "zigame.fur: the path in stencil is longer than {d} letters", .{buffer.len});
+    @memcpy(buffer[0..text.len], text);
+    return buffer[0..text.len];
+}
+
 fn Apply(comptime tool: stroke.Tool) type {
     return struct {
         fn call(lua: *Lua) i32 {
@@ -131,6 +144,9 @@ fn Apply(comptime tool: stroke.Tool) type {
             const hit = surface.Hit{ .point = point, .root = root, .normal = normal, .ray = ray, .uv = math.vec3_zero, .distance = surface.norm(point - ray.origin) };
             var options = stroke.Options{ .tool = tool, .regions = regions(lua), .radius = option(lua, "radius", 0.04), .guard = option(lua, "guard", 0.005), .fade = option(lua, "fade", 0), .strength = std.math.clamp(option(lua, "strength", 1), if (tool == .wet or tool == .dirt) @as(f32, -1) else 0, 1), .center = vector(lua, 3, "center"), .end = vector(lua, 3, "finish"), .color = vector(lua, 3, "color") orelse math.vec3_one, .direction = vector(lua, 3, "direction") orelse math.vec3_down };
             if (vector(lua, 3, "normal")) |axis| options.normal = surface.unit(axis);
+            options.depth_near = option(lua, "depth_near", options.depth_near);
+            options.depth_far = option(lua, "depth_far", options.depth_far);
+            if (options.depth_near > options.depth_far) raise(lua, "zigame.fur: depth_near must not exceed depth_far", .{});
             if (tool == .cut and lua.typeOf(3) == .table) {
                 defer lua.pop(1);
                 if (lua.getField(3, "amount") != .nil) {
@@ -149,7 +165,9 @@ fn Apply(comptime tool: stroke.Tool) type {
             if (options.radius < 0.00001 or options.radius > 1000 or options.guard < 0 or options.fade < 0 or options.fade > 1000 or surface.norm(direction) < 1e-6 or surface.norm(options.normal orelse normal) < 0.5)
                 raise(lua, "zigame.fur: check radius, guard, fade and normal", .{});
             var path: [256]u8 = undefined;
-            const stencil = if (tool == .dye and lua.typeOf(3) == .table) bindings.tableString(lua, 3, "stencil", &path) else null;
+            const paints = tool == .dye or tool == .dirt or tool == .wet;
+            const stencil = if (paints) picture(lua, &path) else null;
+            if (stencil != null) options.turn = option(lua, "turn", 0);
             const animal = get(lua, owner, entity);
             const taken = owner.world.fur_edits.takes("zigame.fur." ++ @tagName(tool));
             const result: stroke.Result = if (!taken) .{} else run(owner, entity, animal, hit, &options, stencil) catch |err| raise(lua, "zigame.fur.{s}: {s}", .{ @tagName(tool), @errorName(err) });
@@ -170,8 +188,7 @@ fn Apply(comptime tool: stroke.Tool) type {
             return 1;
         }
         fn run(owner: *ScriptRuntime, entity: u32, animal: *surface.Animal, hit_context: surface.Hit, options: *stroke.Options, stencil: ?[]const u8) !stroke.Result {
-            if (stencil) |path| options.stencil = try @import("../fur/maps.zig").read(owner.allocator, owner.animation_library.?.root, path, true);
-            defer if (options.stencil) |*image| image.deinit(owner.allocator);
+            if (stencil) |path| options.stencil = try owner.fur_cache.stencils.get(owner.allocator, owner.animation_library.?.root, path);
             return stroke.apply(owner.world, entity, animal, hit_context, options.*);
         }
     };

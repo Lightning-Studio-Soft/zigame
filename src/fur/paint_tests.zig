@@ -54,7 +54,14 @@ const Ball = struct {
         return stroke.apply(&self.world, self.id, try self.animal(), hit, options);
     }
     fn digest(self: *Ball) u64 {
-        return self.world.fur_edits.by_entity.getPtr(self.id).?.digest();
+        // The bytes themselves, not `Patch.digest`: how that one is reckoned may change.
+        const patch = self.world.fur_edits.by_entity.getPtr(self.id).?;
+        var hash = std.hash.Wyhash.init(patch.key);
+        for (patch.tiles, 0..) |slot, at| if (slot) |tile| {
+            hash.update(std.mem.asBytes(&@as(u32, @intCast(at))));
+            hash.update(std.mem.asBytes(&tile.pixels));
+        };
+        return hash.final();
     }
 };
 
@@ -262,7 +269,9 @@ test "Fur Persist, world rewind and in-memory copies retain exact tiles. Bad dat
     const before = try save.write(alloc, &ball.world, &registry, .{});
     defer alloc.free(before);
     try expect(std.mem.indexOf(u8, before, "\"fur\"") == null);
-    _ = try ball.apply(hit, .{ .tool = .dirt });
+    var ink = [_]u8{ 0, 0, 0, 128 };
+    const stamp = stroke.Options{ .tool = .dirt, .stencil = .{ .width = 1, .height = 1, .rgba = &ink } };
+    try expect((try ball.apply(hit, stamp)).changed > 0);
     const digest = ball.digest();
     const text = try save.write(alloc, &ball.world, &registry, .{});
     defer alloc.free(text);
@@ -280,6 +289,9 @@ test "Fur Persist, world rewind and in-memory copies retain exact tiles. Bad dat
     try equal(digest, ball.digest());
     _ = try save.read(alloc, &ball.world, &registry, before);
     try equal(0, ball.world.fur_edits.by_entity.count());
+    _ = try ball.apply(hit, stamp);
+    try equal(digest, ball.digest());
+    _ = try ball.apply(hit, .{ .tool = .wet });
     _ = try save.read(alloc, &ball.world, &registry, text);
     try equal(digest, ball.digest());
     ball.world.destroyEntity(ball.id);
@@ -517,9 +529,8 @@ test "Fur guard on a steep surface does not mistake the same face for a blocker"
     try equal(0, (try ball.apply(hit, opt)).changed);
 }
 
-test "Fur guard resolves a bare occluder's edge between nearby roots in the same depth cell" {
-    var ball = try Ball.init();
-    defer ball.deinit();
+// A plane facing the ray, partly hidden by another plane with its left edge at `edge`.
+fn coveredPlane(ball: *Ball, edge: f32, height: f32) !*surface.Animal {
     var mesh: c.MeshRenderer = .{};
     mesh.setMesh("plane");
     try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
@@ -528,26 +539,141 @@ test "Fur guard resolves a bare occluder's edge between nearby roots in the same
         .scale = vec(0.1, 0.1, 0.1),
     });
     const live = try ball.animal();
-    const hit = try ball.point();
+    const mem = live.arena.allocator();
+    const pair = try mem.alloc(surface.Part, 2);
+    @memset(pair, live.parts[0]);
+    const cover = &pair[1];
+    cover.coated = false;
+    cover.roots = try mem.alloc(m.Vec, 4);
+    cover.projected = try mem.alloc(m.Vec, 4);
+    cover.candidates = try mem.alloc(u32, 2);
+    for (cover.roots, pair[0].roots) |*root, base| root.* = base + vec(0.5 + edge, 0, height);
+    cover.world_min = vec(edge, -0.5, height - 0.001);
+    cover.world_max = vec(1 + edge, 0.5, height + 0.001);
+    live.parts = pair;
+    return live;
+}
+
+test "Fur guard resolves a bare occluder's edge between nearby roots in the same depth cell" {
+    var ball = try Ball.init();
+    defer ball.deinit();
     // The near plane covers x >= 2 mm. The first two texel centres
     // are at 0.98 and 2.93 mm. The depth cell samples at 3.53 mm.
-    var pair = [2]surface.Part{ live.parts[0], live.parts[0] };
-    var roots: [4]m.Vec = undefined;
-    var projected: [4]m.Vec = undefined;
-    var candidates: [2]u32 = undefined;
-    for (&roots, pair[0].roots) |*root, base| root.* = base + vec(0.502, 0, 0.05);
-    pair[1].coated = false;
-    pair[1].roots = &roots;
-    pair[1].projected = &projected;
-    pair[1].candidates = &candidates;
-    pair[1].world_min = vec(0.002, -0.5, 0.049);
-    pair[1].world_max = vec(1.002, 0.5, 0.051);
-    live.parts = &pair;
+    const live = try coveredPlane(&ball, 0.002, 0.05);
+    const hit = try ball.point();
     const result = try ball.apply(hit, .{ .tool = .cut, .radius = 0.12, .guard = 0.014 });
     try expect(result.changed > 0);
     const middle = live.maps.width * 256 + 256;
     try equal(45, live.maps.pixels[0][middle][3]);
     try equal(255, live.maps.pixels[0][middle + 1][3]);
+}
+
+test "Fur stencil reaches tips beyond a covering edge and leaves hidden neighbours alone" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const live = try coveredPlane(&ball, 0.002, 0.12);
+    const part = &live.parts[0];
+    // The tips lean left by 16 texels. Both roots are under the cover,
+    // but their tips land on opposite sides of its edge.
+    for (part.roots, 0..) |_, index| {
+        _ = part.hair(index, live);
+        part.curves[index].tip = vec(-0.03125 / 0.08, 0, 1);
+    }
+    const hit = try ball.point();
+    const exposed = live.maps.width * 256 + 256 + 16;
+    var ink = [_]u8{ 0, 0, 0, 255 };
+    // A 144 mm stamp puts both tips in the same 4 mm cell.
+    const stamp = stroke.Options{ .tool = .dye, .radius = 0.072, .stencil = .{ .width = 1, .height = 1, .rgba = &ink } };
+    try expect((try ball.apply(hit, stamp)).changed > 0);
+    try equal(0, live.maps.pixels[1][exposed][0]);
+    try equal(255, live.maps.pixels[1][exposed + 1][0]);
+}
+
+test "Fur stencil reaches a visible bend between a covered root and tip" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    const live = try coveredPlane(&ball, 0.002, 0.12);
+    const hit = try ball.point();
+    const part = &live.parts[0];
+    // The middle bows left by 16 texels. At the next root to the right
+    // even the widest part of the bend is behind the bare surface.
+    for (part.roots, 0..) |_, index| {
+        _ = part.hair(index, live);
+        part.curves[index].half = vec(-0.03125 / 0.08, 0, 0.5);
+        part.curves[index].tip = vec(0, 0, 1);
+    }
+    const exposed = live.maps.width * 256 + 256 + 16;
+    var ink = [_]u8{ 0, 0, 0, 255 };
+    const stamp = stroke.Options{ .tool = .dye, .radius = 0.072, .stencil = .{ .width = 1, .height = 1, .rgba = &ink } };
+    _ = try ball.apply(hit, stamp);
+    try equal(0, live.maps.pixels[1][exposed][0]);
+    try equal(255, live.maps.pixels[1][exposed + 1][0]);
+}
+
+test "Fur stencil paints hair that was cut to nothing, also far from the origin" {
+    var ink = [_]u8{ 0, 0, 0, 255 };
+    for ([_]f32{ 0, 5000 }) |away| {
+        var painted: [2]u32 = undefined;
+        for ([_]f32{ 0, 0.0005 }, &painted) |guard, *count| {
+            var ball = try Ball.init();
+            defer ball.deinit();
+            try ball.world.setComponent(ball.id, c.Transform, .{ .position = vec(away, 0, 0) });
+            const live = try ball.animal();
+            const hit = live.raycast(surface.Ray.init(vec(away, 0, 2), vec(0, 0, -4)), 3) orelse return error.NoHit;
+            _ = try ball.apply(hit, .{ .tool = .cut, .radius = 0.3, .guard = guard });
+            count.* = (try ball.apply(hit, .{ .tool = .dye, .radius = 0.1, .stencil = .{ .width = 1, .height = 1, .rgba = &ink } })).changed;
+        }
+        // Half a millimetre moves a few points over the edge of the picture.
+        errdefer std.debug.print("\n{d} m away: {d} points bare, {d} with half a millimetre\n", .{ away, painted[0], painted[1] });
+        try expect(painted[1] > 500);
+        try expect(painted[0] * 100 >= painted[1] * 99);
+    }
+}
+
+test "Fur stencil grid agrees with a look at every face, and a point looks at few of them" {
+    var dice = std.Random.DefaultPrng.init(11);
+    const random = dice.random();
+    const radius = 0.3;
+    // Small faces in no order, as many as a fine model has; and faces that all lie over one another.
+    for ([_]usize{ 20000, 700 }, [_]f32{ 0.02, 0.8 }, [_]f32{ 0, 0.45 }, [_]usize{ 40, 700 }) |count, size, away, most| {
+        var stamp: stroke.StampFaces = .{};
+        defer stamp.deinit(alloc);
+        for (0..count) |_| {
+            var face: [3]m.Vec = undefined;
+            const middle = vec((random.float(f32) * 2 - 1) * radius, (random.float(f32) * 2 - 1) * radius, away + random.float(f32));
+            for (&face) |*corner| corner.* = middle + vec((random.float(f32) - 0.5) * size, (random.float(f32) - 0.5) * size, (random.float(f32) - 0.5) * size);
+            try stamp.faces.append(alloc, face);
+        }
+        try stamp.sort(alloc, radius);
+        // However they lie, the lists stay within a few megabytes.
+        try expect(stamp.order.len <= 32 * count);
+        for (stamp.cells[0 .. stamp.cells.len - 1], stamp.cells[1..]) |cell, next| try expect(next.first - cell.first <= most);
+        var hidden: usize = 0;
+        for (0..2000) |_| {
+            const point = vec((random.float(f32) * 2 - 1) * radius, (random.float(f32) * 2 - 1) * radius, random.float(f32) * 0.6);
+            const every = for (stamp.faces.items) |face| {
+                if (stroke.inFront(face, point)) break true;
+            } else false;
+            try equal(every, stamp.hide(point));
+            hidden += @intFromBool(every);
+        }
+        try expect(hidden > 400 and hidden < 1600);
+    }
+    // No face at all hides nothing.
+    const none: stroke.StampFaces = .{};
+    try expect(!none.hide(vec(0, 0, 1)));
+}
+
+test "Fur stencil grid stays small where every face of a large mesh lies over the whole picture" {
+    var stamp: stroke.StampFaces = .{};
+    defer stamp.deinit(alloc);
+    // On its finest grid their lists would have 2^35 entries, which is nothing at all in the 32 bits a browser counts in.
+    const count = 1 << 17;
+    try stamp.faces.appendNTimes(alloc, .{ vec(-9, -9, 0), vec(9, -9, 0), vec(0, 9, 0) }, count);
+    try stamp.sort(alloc, 0.3);
+    try equal(@as(u32, 4), stamp.side);
+    try equal(count * 16, stamp.order.len);
+    try expect(stamp.hide(vec(0.1, -0.2, 0.1)) and !stamp.hide(vec(0.1, -0.2, -0.1)));
 }
 
 test "Fur short hair stands up and long hair does not, a blade still leaves it at the plane, and grown hair lies down again" {
@@ -710,4 +836,302 @@ test "Fur cut with a fade leave a slope, and a second pass takes nothing more" {
     const digest = ball.digest();
     try equal(0, (try ball.apply(hit, opt)).changed);
     try equal(digest, ball.digest());
+}
+
+test "Fur wetness and dirt follow bent tips and scale both signs of strength by stencil alpha alone" {
+    var ball = try Ball.init();
+    defer ball.deinit();
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("plane");
+    try ball.world.setComponent(ball.id, c.MeshRenderer, mesh);
+    try ball.world.setComponent(ball.id, c.Transform, .{
+        .rotation = m.quatFromAxisAngle(vec(1, 0, 0), std.math.pi / 2.0),
+        .scale = vec(0.1, 0.1, 0.1),
+    });
+    try ball.world.setComponent(ball.id, c.Fur, .{ .length = 0.08, .gravity = 1, .clump = 0, .curl = 0 });
+    const live = try ball.animal();
+    const hit = try ball.point();
+    // The tips hang 58 mm below their roots, more than a whole stamp.
+    try expect(hit.root[1] - hit.point[1] > 0.05);
+    var ink = [_]u8{ 0, 0, 0, 128, 255, 255, 255, 0 };
+    var opt = stroke.Options{ .tool = .dye, .radius = 0.0234, .stencil = .{ .width = 2, .height = 1, .rgba = &ink }, .strength = 0.5 };
+    const dyed = try ball.apply(hit, opt);
+    try expect(dyed.changed > 100);
+    for ([_]stroke.Tool{ .wet, .dirt }, 0..) |tool, channel| {
+        opt.tool = tool;
+        opt.strength = 0.5;
+        try equal(dyed.changed, (try ball.apply(hit, opt)).changed);
+        for (live.maps.pixels[1], live.maps.pixels[2]) |color, state| {
+            try equal(@as(u8, if (color[0] == 191) 64 else 0), state[channel]);
+            try equal(0, state[1 - channel]);
+        }
+        opt.strength = -0.25;
+        try equal(dyed.changed, (try ball.apply(hit, opt)).changed);
+        for (live.maps.pixels[1], live.maps.pixels[2]) |color, state| {
+            try equal(@as(u8, if (color[0] == 191) 32 else 0), state[channel]);
+        }
+        try equal(dyed.changed, (try ball.apply(hit, opt)).changed);
+    }
+}
+
+/// An arrow, half as strong in its shaft. Clear around it.
+fn arrowInk() [4 * 16 * 16]u8 {
+    var ink: [4 * 16 * 16]u8 = @splat(255);
+    for (0..16) |y| for (0..16) |x| {
+        const aside = @abs(@as(i32, @intCast(x * 2)) - 15);
+        ink[(y * 16 + x) * 4 + 3] = if (y < 8) (if (aside <= y * 2) 255 else 0) else if (aside <= 5) 128 else 0;
+    };
+    return ink;
+}
+
+test "Fur stencil takes off again all the water and dirt that it laid on" {
+    var ink = arrowInk();
+    for ([_]stroke.Tool{ .wet, .dirt }, [_]stroke.Tool{ .dirt, .wet }) |tool, other| {
+        for ([_]c.Fur{ .{ .length = 0.05, .gravity = 0.8 }, .{ .length = 0.03, .gravity = 0 } }) |coat| {
+            for ([_]bool{ false, true }) |combed| {
+                var ball = try Ball.init();
+                defer ball.deinit();
+                try ball.world.setComponent(ball.id, c.Fur, coat);
+                const live = try ball.animal();
+                const first = try ball.point();
+                if (combed) _ = try ball.apply(first, .{ .tool = .brush, .direction = vec(1, 0.3, 0), .radius = 0.4 });
+                // What lies there already stays.
+                _ = try ball.apply(first, .{ .tool = other, .radius = 0.3, .strength = 0.4 });
+                const hit = try ball.point();
+                const found = try alloc.dupe([4]u8, live.maps.pixels[2]);
+                defer alloc.free(found);
+                var opt = stroke.Options{ .tool = tool, .radius = 0.13, .turn = 0.6, .stencil = .{ .width = 16, .height = 16, .rgba = &ink } };
+                try expect((try ball.apply(hit, opt)).changed > 100);
+                opt.strength = -1;
+                _ = try ball.apply(hit, opt);
+                var left: usize = 0;
+                for (found, live.maps.pixels[2]) |then, now| left += @intFromBool(!std.meta.eql(then, now));
+                errdefer std.debug.print("\n{s}, {d} m, combed {}: {d} texels are left\n", .{ @tagName(tool), coat.length, combed, left });
+                try equal(0, left);
+            }
+        }
+    }
+}
+
+test "Fur stencil dries no more than what it reaches on a wet coat and on a dry one" {
+    var ink = arrowInk();
+    var balls: [3]Ball = undefined;
+    for (&balls) |*ball| ball.* = try Ball.init();
+    defer for (&balls) |*ball| ball.deinit();
+    for (&balls) |*ball| try ball.world.setComponent(ball.id, c.Fur, .{ .length = 0.05, .gravity = 0.8 });
+    const hit = try balls[0].point();
+    const dry = try balls[0].animal();
+    const wet = try balls[1].animal();
+    const dried = try balls[2].animal();
+    for (balls[1..]) |*ball| _ = try ball.apply(hit, .{ .tool = .wet, .radius = 0.4 });
+    const soaked = try alloc.dupe([4]u8, dried.maps.pixels[2]);
+    defer alloc.free(soaked);
+    var opt = stroke.Options{ .tool = .dirt, .radius = 0.13, .turn = 0.6, .stencil = .{ .width = 16, .height = 16, .rgba = &ink } };
+    for (balls[0..2]) |*ball| try expect((try ball.apply(hit, opt)).changed > 100);
+    opt.tool = .wet;
+    opt.strength = -1;
+    try expect((try balls[2].apply(hit, opt)).changed > 100);
+    for (soaked, dried.maps.pixels[2], dry.maps.pixels[2], wet.maps.pixels[2]) |then, now, on_dry, on_wet| {
+        try equal(then[0] > 0 and (on_dry[1] > 0 or on_wet[1] > 0), then[0] != now[0]);
+    }
+}
+
+fn runStampScript(script: []const u8) !void {
+    const support = @import("../scripting/test_support.zig");
+    var library = Library.init(alloc);
+    defer library.deinit();
+    var harness: support.Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    library.setRoot(harness.root());
+    harness.runtime.animation_library = &library;
+    try harness.tmp.dir.createDirPath(std.testing.io, "assets");
+    const red = [4]u8{ 255, 0, 0, 255 };
+    const clear = [4]u8{ 0, 0, 0, 0 };
+    for ([_][]const u8{ "assets/right.png", "assets/top.png" }, [_][4][4]u8{
+        .{ clear, red, clear, red }, .{ red, red, clear, clear },
+    }) |path, pixels| {
+        const png = try @import("../image/png.zig").encodeRgba(alloc, 2, 2, std.mem.sliceAsBytes(&pixels));
+        defer alloc.free(png);
+        try harness.write(path, png);
+    }
+    try harness.write("scripts/stamp.lua", script);
+    const id = try harness.spawnScript("Coat", "scripts/stamp.lua");
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try harness.world.setComponent(id, c.MeshRenderer, mesh);
+    try harness.world.setComponent(id, c.Fur, .{ .gravity = 0, .clump = 0, .curl = 0 });
+    try harness.world.setComponent(id, c.Transform, .{});
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+}
+
+test "Fur dye, wetness and dirt match a quarter turn of the stencil through Lua" {
+    try runStampScript(
+        \\function on_update(self)
+        \\  local f = zigame.fur
+        \\  local h = assert(f.raycast(self,{0,0,2},{0,0,-1}))
+        \\  for _,tool in ipairs({f.dye,f.wet,f.dirt}) do
+        \\    local function stamp(file, turn)
+        \\      f.restore(self,"")
+        \\      assert(tool(self,h,{stencil="assets/"..file..".png",radius=0.12,turn=turn})>0)
+        \\      return f.snapshot(self)
+        \\    end
+        \\    local plain = stamp("right")
+        \\    local turned = stamp("right",math.pi/2)
+        \\    assert(plain ~= turned and turned == stamp("top"))
+        \\    assert(plain == stamp("top",-math.pi/2))
+        \\    assert(not pcall(stamp,"right",math.huge))
+        \\    assert(f.restore(self,turned) and f.snapshot(self) == turned)
+        \\    f.restore(self,"")
+        \\    assert(tool(self,h,{radius=0.1,color={0,0,0}})>0)
+        \\    local round = f.snapshot(self)
+        \\    f.restore(self,"")
+        \\    tool(self,h,{radius=0.1,color={0,0,0},turn=math.pi/2})
+        \\    assert(f.snapshot(self)==round)
+        \\  end
+        \\end
+    );
+}
+
+test "Fur depth limits separate tips of the same region along the ray from the hit" {
+    try runStampScript(
+        \\function on_update(self)
+        \\  local f = zigame.fur
+        \\  local h = assert(f.raycast(self,{0,0,2},{0,0,-1}))
+        \\  for _,tool in ipairs({f.dye,f.wet,f.dirt}) do
+        \\    local function stamp(near,far)
+        \\      f.restore(self,"")
+        \\      return tool(self,h,{stencil="assets/top.png",radius=0.12,region=0,depth_near=near,depth_far=far})
+        \\    end
+        \\    local all = stamp()
+        \\    local front, back = stamp(nil,0.008), stamp(0.008)
+        \\    assert(front > 0 and front < all and back > 0 and back < all)
+        \\    assert(stamp(-0.03,-0.01) == 0 and f.snapshot(self) == "")
+        \\    assert(not pcall(stamp,0.04,0.01))
+        \\    assert(not pcall(stamp,0,math.huge))
+        \\  end
+        \\  assert(f.wet(self,h,{depth_far=0.04}) == 0)
+        \\  assert(f.dye(self,h,{color={0,0,0},depth_far=0.04}) > 0)
+        \\  h.point.z = h.point.z - 0.02
+        \\  assert(f.dirt(self,h,{stencil="assets/top.png",depth_near=-0.03,depth_far=-0.01}) > 0)
+        \\end
+    );
+}
+
+test "Fur stencil stays in memory between strokes and is read again after it changes" {
+    const support = @import("../scripting/test_support.zig");
+    var library = Library.init(alloc);
+    defer library.deinit();
+    var harness: support.Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    library.setRoot(harness.root());
+    harness.runtime.animation_library = &library;
+    try harness.tmp.dir.createDirPath(std.testing.io, "assets");
+    const png = try @import("../image/png.zig").encodeRgba(alloc, 1, 1, &.{ 255, 0, 0, 255 });
+    defer alloc.free(png);
+    try harness.write("assets/dot.png", png);
+    try harness.write("scripts/stamp.lua",
+        \\function on_update(self)
+        \\  local h = assert(zigame.fur.raycast(self,{0,0,2},{0,0,-1}))
+        \\  local ok, changed = pcall(zigame.fur.dirt,self,h,{stencil="assets/dot.png",strength=0.1})
+        \\  self.state.step = (self.state.step or 0) + 1
+        \\  if self.state.step < 3 then assert(ok and changed > 0) else assert(not ok) end
+        \\end
+    );
+    const id = try harness.spawnScript("Coat", "scripts/stamp.lua");
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try harness.world.setComponent(id, c.MeshRenderer, mesh);
+    try harness.world.setComponent(id, c.Fur, .{});
+    try harness.world.setComponent(id, c.Transform, .{});
+    harness.runtime.update(1.0 / 60.0);
+    try harness.tmp.dir.deleteFile(std.testing.io, "assets/dot.png");
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+    library.invalidate("assets/dot.png");
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+}
+
+test "Fur refuses a stencil that is no picture and numbers that are none, and the coat stays as it was" {
+    const support = @import("../scripting/test_support.zig");
+    var library = Library.init(alloc);
+    defer library.deinit();
+    var harness: support.Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    library.setRoot(harness.root());
+    harness.runtime.animation_library = &library;
+    try harness.tmp.dir.createDirPath(std.testing.io, "assets");
+    const png = @import("../image/png.zig");
+    const red: [5][4]u8 = @splat(.{ 200, 40, 60, 255 });
+    const line = try png.encodeRgba(alloc, 5, 1, std.mem.sliceAsBytes(&red));
+    defer alloc.free(line);
+    try harness.write("assets/line.png", line);
+    try harness.write("assets/cut.png", line[0 .. line.len / 2]);
+    try harness.write("assets/none.png", "");
+    try harness.write("assets/words.png", "This is no picture.");
+    // The header says 60000 by 60000 pixels.
+    var huge = try alloc.dupe(u8, line);
+    defer alloc.free(huge);
+    std.mem.writeInt(u32, huge[16..20], 60000, .big);
+    std.mem.writeInt(u32, huge[20..24], 60000, .big);
+    try harness.write("assets/huge.png", huge);
+    try harness.write("scripts/stamp.lua",
+        \\function on_update(self)
+        \\  local f = zigame.fur
+        \\  local h = assert(f.raycast(self,{0,0,2},{0,0,-1}))
+        \\  for _,tool in ipairs({f.dye,f.wet,f.dirt}) do
+        \\    local function stamp(options) return pcall(tool,self,h,options) end
+        \\    for _,file in ipairs({"cut","none","words","huge","missing","../../secret","con/../../up"}) do
+        \\      assert(not stamp({stencil="assets/"..file..".png"}), file)
+        \\    end
+        \\    for kind,value in pairs({number=7,table={},boolean=false,["function"]=print,longer=("a"):rep(300)}) do
+        \\      local ok, why = stamp({stencil=value})
+        \\      assert(not ok and why:find("stencil") and why:find(kind), why)
+        \\    end
+        \\    for _,name in ipairs({"turn","depth_near","depth_far","strength","radius"}) do
+        \\      for _,value in ipairs({0/0,math.huge,-math.huge}) do
+        \\        assert(not stamp({stencil="assets/line.png",[name]=value}), name)
+        \\      end
+        \\    end
+        \\    assert(not stamp({stencil="assets/line.png",depth_near=1,depth_far=-1}))
+        \\    assert(f.snapshot(self) == "")
+        \\    for _,turn in ipairs({1e6,-1e30,3e38}) do
+        \\      local ok, changed = stamp({stencil="assets/line.png",turn=turn})
+        \\      assert(ok and changed > 0, turn)
+        \\      f.restore(self,"")
+        \\    end
+        \\  end
+        \\end
+    );
+    const id = try harness.spawnScript("Coat", "scripts/stamp.lua");
+    var mesh: c.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try harness.world.setComponent(id, c.MeshRenderer, mesh);
+    try harness.world.setComponent(id, c.Fur, .{});
+    try harness.world.setComponent(id, c.Transform, .{});
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+}
+
+test "Fur strokes leave the same bytes on every machine" {
+    var made: [3]u64 = undefined;
+    var ink: [4 * 7 * 5]u8 = undefined;
+    for (&ink, 0..) |*byte, i| byte.* = @truncate(i * 37 + 11);
+    for ([_]stroke.Options{
+        .{ .tool = .dye, .radius = 0.11, .turn = 0.7, .stencil = .{ .width = 7, .height = 5, .rgba = &ink } },
+        .{ .tool = .dirt, .radius = 0.09, .turn = -2.1, .strength = 0.6, .depth_near = -0.02, .depth_far = 0.03, .stencil = .{ .width = 7, .height = 5, .rgba = &ink } },
+        .{ .tool = .cut, .radius = 0.05, .center = vec(0, 0.01, 0.54), .normal = vec(0, 0.6, 0.8) },
+    }, &made) |options, *digest| {
+        var ball = try Ball.init();
+        defer ball.deinit();
+        try ball.world.setComponent(ball.id, c.Fur, .{ .length = 0.08, .gravity = 0.6, .clump = 0.7, .curl = 0.4, .wind = vec(0.3, 0.1, 0) });
+        try expect((try ball.apply(try ball.point(), options)).changed > 100);
+        digest.* = ball.digest();
+    }
+    errdefer std.debug.print("\nthe strokes give 0x{x}, 0x{x}, 0x{x}\n", .{ made[0], made[1], made[2] });
+    try equal([3]u64{ 0x2695a479a77c2ee8, 0xdb7719738a0eecea, 0x05f423db262458ed }, made);
 }

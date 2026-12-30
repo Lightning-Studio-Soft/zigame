@@ -1500,7 +1500,7 @@ path or overwrite a file. Tests, replays, agent runs and headless games use
 `.zigame/test-out/photos/` inside their project and never open a folder.
 They finish the write before the next step. Without a renderer the event
 reports an error. In a browser game it always does: photos work on a desktop. A step repeated in rollback never takes the picture or
-opens the folder again.
+opens the folder again. It gives the same events again.
 
 ## Changing fur while a game runs
 
@@ -1523,17 +1523,33 @@ if h and zigame.input.down("Mouse1") then
 | `zigame.fur.raycast(entity, origin, direction [, max_distance])` | Nearest coat or exposed skin in the current pose, or nil. Gives world `point`, `normal`, `distance`, the skin `root`, `uv.x`, `uv.y`, `region` (0 to 255, zero without a map), the `length` of the hair there in metres, how `wet` it is and how much `dirt` is in it (0 to 1), and the ray. Pass the whole result as `hit` below. Other parts of this mesh can block the ray. Check scenery separately. |
 | `zigame.fur.cut(entity, hit [, options])` | A cut follows the skin and leaves `guard` metres of hair (default 0.005). On a plain cut, `amount` trims up to that many metres per stroke, tapering from the centre to zero at `radius` and stopping at `guard`. Supply `center` or `normal` to cut with a flat circular blade. Supply `center` and `finish` for a capsule between two world points. Add `depth` and it is a straight blade, as of scissors: it stands on that line, `depth` metres into the coat against `normal`, and every hair that crosses it ends at it, `guard` being the least that stays. Returns `changed` texels, `removed` summed metres over those texels, length-weighted sRGB `color` and up to six world `points` for tufts. |
 | `zigame.fur.brush(entity, hit, options)` | Turn the comb toward world `direction` along the skin and smooth the locks. |
-| `zigame.fur.dye(entity, hit, options)` | Paint at projected hair ends. Set `color = {1, 0.2, 0.5}` (sRGB, 0 to 1). Optional `stencil = "assets/stamp.png"` projects an RGB or RGBA picture along the ray. Alpha controls coverage and the colour multiplies the picture. |
-| `zigame.fur.wet(entity, hit [, options])` | Add wetness: the hair falls flat and turns dark and shiny. Negative strength dries it, and it stands up again. |
-| `zigame.fur.dirt(entity, hit [, options])` | Add dirt, up to mud that hides the coat's colour. Negative strength takes it off again. |
+| `zigame.fur.dye(entity, hit, options)` | Paint at projected hair ends. Set `color = {1, 0.2, 0.5}` (sRGB, 0 to 1). With a `stencil`, the colour multiplies the picture. |
+| `zigame.fur.wet(entity, hit [, options])` | Add wetness at the roots, or at the ends with a `stencil`. The hair falls flat and turns dark and shiny. Negative strength dries it. |
+| `zigame.fur.dirt(entity, hit [, options])` | Add dirt, up to mud that hides the coat's colour: at the roots, or at the ends with a `stencil`. Negative strength takes it off again. |
 | `zigame.fur.grow(entity, hit [, options])` | Grow towards the original length at each root. |
 | `zigame.fur.snapshot(entity)` | Copy the edits into a binary Lua string for undo. The empty string is the original coat. Keep it in a local variable outside the update function. |
 | `zigame.fur.restore(entity, snapshot)` | Restore a copy on a matching mesh and map set. Returns true, and false in a rollback match: no script changes fur there, and a stroke changes 0 texels (docs/NETWORKING.md → "Rollback"). |
 
 Each stroke takes a fresh hit and an options table. `radius` defaults to 0.04.
-Except for the blade, strokes have soft edges, take `strength` (0 to 1,
-default 1) and return the number of changed texels. A cut can only shorten
-hair. A plain clip leaves the same length at each visible root within
+Except for cuts, strokes return the number of changed texels and take
+`strength` (default 1, from −1 to 1 for `wet` and `dirt`, 0 to 1 otherwise).
+The round brush has soft edges.
+
+For `dye`, `wet` and `dirt`, `stencil = "assets/stamp.png"` projects an RGB or
+RGBA picture along the ray onto the hair ends. The square is centred on
+`hit.point` and measures twice `radius` across. Set `turn` in radians to rotate
+it about its centre (positive counterclockwise, default 0). Alpha multiplies
+`strength` across the whole square, including its corners. RGB pictures are
+opaque. Only dye uses the picture's colour. For example, a half-opaque pixel
+with `strength = -0.4` removes 0.2 of the water or dirt. The same stroke with
+`strength = -1` takes off all that it laid on, while the coat hasn't moved. A
+`stencil` that isn't a path is an error.
+
+A stamp tests visibility along the bent hair. It can reach a hair that
+leans out from under another surface, even when the root or tip is hidden.
+The tip always picks the picture pixel. Bare surfaces can block a stamp too.
+
+A cut can only shorten hair. A plain clip leaves the same length at each visible root within
 `radius` of the hit root, rounded up to the next step of `Fur.length / 255`.
 With `fade` (metres, default 0) the hair rises from the guard back to its own length over that
 far past `radius`, so a clipped patch has a soft border and no step.
@@ -1542,6 +1558,13 @@ Its default centre is the hit root raised by the guard along the normal.
 The guard sets a minimum length. Overlap strokes for a continuous path.
 Short hair stands up: under four centimetres it leans less the shorter it is cut, so a short
 coat is plush and does not lie flat like the long one. `grow` lays it down again.
+
+All six tools can stay within a layer. Set `depth_near`, `depth_far` or both
+to limit the stroke in metres along `hit.direction`, measured from `hit.point`.
+Negative values are closer to the viewer. Both limits include their endpoints.
+Dye and stencils measure the hair end. Other strokes measure the root. For example,
+`{depth_near = -0.02, depth_far = 0.03}` reaches from 2 cm in front of the
+hit to 3 cm behind it. The limits only narrow the stroke's usual reach.
 
 All six tools take an optional `region`. Pass a number or a list of numbers
 from the read-only `Fur.region_map`. The label belongs to the root even when

@@ -76,6 +76,11 @@ const Counts = extern struct {
 /// How many pixels something solid covers in the last picture of `renderer` or in the depth
 /// before its light, and in how many those two are apart. And how many are said to face another way.
 fn compare(renderer: *WorldRenderer) !Counts {
+    return compareWith(renderer, renderer.pipeline.depth_view);
+}
+
+/// The same with `shown`, another depth of that size, in place of the picture's.
+fn compareWith(renderer: *WorldRenderer, shown: wgpu.WGPUTextureView) !Counts {
     const device = try headless.sharedDevice();
     const flat = wgpu.WGPUTextureViewDimension_2D;
     const room = renderer.light_picture.?.held[0].room.?;
@@ -95,7 +100,7 @@ fn compare(renderer: *WorldRenderer) !Counts {
     const picture = &renderer.light_picture.?;
     const group = trace_pass.bindGroup(device.device, "light_depth_counts", layout, &.{
         trace_pass.viewEntry(0, picture.held[0].depth.?.view),
-        trace_pass.viewEntry(1, renderer.pipeline.depth_view),
+        trace_pass.viewEntry(1, shown),
         trace_pass.bufferEntry(2, counts, 0, @sizeOf(Counts)),
         trace_pass.viewEntry(3, picture.held[0].faces.?.view),
         trace_pass.bufferEntry(4, picture.camera, 0, @sizeOf(shadow_contact.Frame)),
@@ -143,6 +148,37 @@ test "the depth before the light is the scene's, for all that moves or bends" {
         renderer.bounced.rounds = 1;
         allocator.free(try scene.draw(&renderer, device, scene.camera()));
         try expectAlike(&renderer, @tagName(mover));
+    }
+}
+
+test "far out in a world too the depth before the light is the scene's, for what bends and for a crowd" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    // Where a place has no digits left for less than a millimetre, two passes have to round it the same way.
+    const middle = math.vec3(9000, 0, 9000);
+    for ([_]scenes.Mover{ .limb, .crowd, .crowd_walk }) |mover| {
+        var scene = try scenes.Scene.init(mover, .{ .enabled = false });
+        defer scene.deinit();
+        try letLightBounce(&scene.world);
+        scene.world.getComponentMut(scene.thing, Transform).?.position += middle;
+        if (scene.crowds) |*crowds| {
+            const units = &crowds.instanceOf(scene.thing).?.sim.units;
+            for (units.x[0..units.count], units.z[0..units.count]) |*x, *z| {
+                x.* += middle[0];
+                z.* += middle[2];
+            }
+        }
+        var view = scene.camera();
+        view.pos += middle;
+        var renderer = scene.renderer(device);
+        defer renderer.deinit();
+        renderer.bounced.rounds = 1;
+        allocator.free(try scene.draw(&renderer, device, view));
+        const found = try compare(&renderer);
+        support.lab.say("depth before the light, far out, {t}: {}\n", .{ mover, found });
+        errdefer std.debug.print("\n[far out, {t}] {}\n", .{ mover, found });
+        try testing.expect(found.covered > 500);
+        try testing.expect(found.apart * 500 <= found.covered);
     }
 }
 
@@ -325,6 +361,47 @@ test "the depth before the light has every copy of a ModelScatter, drawn from wh
         errdefer for (renderer.height_scatter.models.apart.list.items) |*told| std.debug.print("one by one: {t}\n", .{told.why});
         try testing.expectEqual(kept, growth.picks.items.len > 0);
         try expectAlike(&renderer, if (kept) "kept copies" else "copies one by one");
+    }
+}
+
+test "a coat adds nothing to the depth before the light, and one sees through it where its body fades" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    for ([_]bool{ false, true }) |fades| {
+        var worlds: [2]World = undefined;
+        var renderers: [2]WorldRenderer = undefined;
+        var made: usize = 0;
+        defer for (worlds[0..made], renderers[0..made]) |*world, *renderer| {
+            renderer.deinit();
+            world.deinit();
+        };
+        for (&worlds, &renderers, [_]bool{ false, true }) |*world, *renderer, coated| {
+            world.* = World.init(allocator);
+            renderer.* = WorldRenderer.init(allocator, device.device, device.queue);
+            renderer.bounced.rounds = 1;
+            made += 1;
+            try letLightBounce(world);
+            try stand(world, "cube", "white", .{ .position = math.vec3(0, -0.5, 0), .scale = math.vec3(20, 1, 20) }, .{});
+            const player = try world.createEntity();
+            try world.setComponent(player, Transform, Transform.ident.translate(math.vec3(0, 0.5, 0)));
+            // Between the player and the camera, which fades what stands there.
+            try stand(world, "sphere", "white", .{ .position = math.vec3(0, 1.2, 2.5), .scale = math.vec3(2, 2, 2) }, .{});
+            const meshes = world.entitiesWith(components.MeshRenderer);
+            if (coated) try world.setComponent(meshes[meshes.len - 1], components.Fur, .{ .length = 0.06 });
+            const eye = try world.createEntity();
+            const pitch = std.math.atan2(@as(f32, 0.5 - 2), @as(f32, 6));
+            try world.setComponent(eye, Transform, .{ .position = math.vec3(0, 2, 6), .rotation = math.quatFromAxisAngle(math.vec3_right, pitch) });
+            try world.setComponent(eye, components.CameraComponent, .{ .fov = 55, .active = true });
+            if (fades) try world.setComponent(eye, components.FollowCamera, .{ .target = player });
+            const game = world_renderer.gameCamera(world);
+            allocator.free(try headless.renderToPixels(allocator, renderer, device.instance, world, game.camera(), 256, 192, 0, null));
+            try testing.expectEqual(@as(usize, @intFromBool(coated)), renderer.fur_draws.items.len);
+        }
+        const found = try compareWith(&renderers[0], renderers[1].light_picture.?.held[0].depth.?.view);
+        support.lab.say("depth before the light, a coat, fades {}: {}\n", .{ fades, found });
+        errdefer std.debug.print("\n[a coat, fades {}] {}\n", .{ fades, found });
+        try testing.expect(found.covered > 500);
+        try testing.expectEqual(0, found.apart);
     }
 }
 

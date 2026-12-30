@@ -133,7 +133,9 @@ pub const LightDepth = struct {
         // Whether group 1 holds joints, which every pipeline but a crowd's has there.
         var jointed = false;
         for (draws) |*draw| {
-            if (!holds(draw)) continue;
+            // A coat has the light of the skin under it, and that is a draw of its own. Here the coat's draw would be the
+            // bare body once for every layer, without the holes of a fade.
+            if (!holds(draw) or draw.fur) continue;
             const wanted: Sees = if (draw.indirect != null) .crowd else if (scene.wet or maybeSmoother(draw)) .smoother else .told;
             if (sees != wanted) {
                 const at: u32 = if (wanted == .smoother) @sizeOf(Camera) else 0;

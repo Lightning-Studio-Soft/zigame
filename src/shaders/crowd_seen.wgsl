@@ -14,7 +14,7 @@ struct CrowdSeenIn {
 };
 
 struct CrowdSeenOut {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     // Where it is as seen from the unit's feet (light_depth.wgsl).
     @location(1) place: vec3<f32>,

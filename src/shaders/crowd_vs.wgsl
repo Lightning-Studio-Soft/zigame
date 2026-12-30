@@ -156,7 +156,7 @@ fn vs_crowd_vat_lod(in: CrowdVertexIn) -> VertexOut {
 // so the card is lit by `shade` like the mesh it stands for.
 
 struct ImpostorOut {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     // Where in a cell this point of the card is, [0, 1] across and down.
     @location(1) inside: vec2<f32>,

@@ -441,6 +441,47 @@ test "player photo: rollback restores both waits when play started in the middle
     try testing.expectEqual(null, photos.request(session, null));
 }
 
+test "player photo: a match that goes back past a photo gives its events again and takes no second picture" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const session = scene.session;
+    const ops = session.ops();
+    const Snapshot = @import("../net/state_snapshot.zig").StateSnapshot;
+    try scene.write("scripts/shot.lua",
+        \\function on_start(self)
+        \\  self.state.step, self.state.heard = 0, ""
+        \\  zigame.on("photo_ready", function(p) self.state.heard = self.state.heard..p.texture end)
+        \\  zigame.on("photo", function(p) self.state.heard = self.state.heard..p.file end)
+        \\end
+        \\function on_update(self)
+        \\  self.state.step = self.state.step + 1
+        \\  if self.state.step == 3 then assert(zigame.photo.take({width=32,height=32})) end
+        \\  if self.state.step == 5 then self:set_position(#self.state.heard, 0) end
+        \\end
+    );
+    const actor = try scene.spawn("Shot",
+        \\{"Transform":{},"Script":{"path":"scripts/shot.lua"}}
+    );
+    try ops.setPlayState(.playing);
+    try ops.step(2);
+    const before = try Snapshot.capture(testing.allocator, session);
+    defer before.destroy(session);
+    try ops.step(3);
+    try noErrors(session);
+    const heard = session.world.getComponent(actor, components.Transform).?.position[0];
+    try testing.expect(heard > album.names[0].len);
+    const digest = session.stateDigest();
+    const next = session.photos.album.next;
+    try before.restore(session);
+    session.resimulating = true;
+    defer session.resimulating = false;
+    try ops.step(3);
+    try noErrors(session);
+    try testing.expectEqual(heard, session.world.getComponent(actor, components.Transform).?.position[0]);
+    try testing.expectEqual(digest, session.stateDigest());
+    try testing.expectEqual(next, session.photos.album.next);
+}
+
 test "player photo: a slow window and its replay count the same shutter presses" {
     const harness = @import("../harness/harness.zig");
     var scene = try Scene.init();
