@@ -1951,6 +1951,7 @@ pub const WorldRenderer = struct {
         self.translucent_passes = 0;
         const water_lens = scene_camera.projectionMatrix(aspect);
         const water_scene: world_water.Scene = .{ .picture = picture_view, .width = size.width, .height = size.height, .hdr = hdr, .view_proj = scene_view_proj, .lens = water_lens, .from_clip = zm.inverse(env_uniforms.skyProjection(view, water_lens)), .eye = camera_view.position, .forward = camera_view.forward, .lights = data.gpu_lights[0..data.light_count] };
+        self.pipeline.water.detail = quality.water();
         world_water.begin(self, water_scene);
         if (!one_pass) for (steps) |step| switch (step) {
             .meshes => |range| {

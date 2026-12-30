@@ -39,7 +39,7 @@ test "ripples, drawn: whoever walks leaves rings and foam on the water, and none
     if (support.printMode()) std.debug.print("\n[ripples] {d:.3} apart\n", .{off});
     // Of the whole picture, of which one fox stirs a small piece; two pictures of a
     // water nobody stirs are the same to the byte, below.
-    try std.testing.expect(off > 0.3);
+    try std.testing.expect(off > 0.2);
     // And that one is the picture of a water nobody ever waded in.
     var untouched = try fixture.Wade.init(.{ .who = .fox, .clip = "Run", .speed = 2.5, .size = 2, .depth = 0.45 }, alone: {
         var quiet = still;

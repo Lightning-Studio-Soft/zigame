@@ -352,6 +352,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     // What was not counted above.
     try list.use("the picture before its effects", .{ post.hdr, post.ldr, pipeline.depth_texture, screen });
     if (pipeline.water.made) |*made| try list.use("what is seen through water", .{ made.light, made.depth, made.calm, pipeline.water.passes.buffers(), renderer.looks.fade.before });
+    if (pipeline.water.chops) |*chops| try list.use("the small waves of water", .{ chops.squares, chops.numbers });
     try effects(list, renderer);
     try effectFiles(list, renderer);
     try sky(list, renderer);

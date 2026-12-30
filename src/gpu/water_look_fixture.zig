@@ -4,6 +4,7 @@
 const std = @import("std");
 const stage_fixture = @import("sky_stage_fixture.zig");
 const headless = @import("headless.zig");
+const ForwardPipeline = @import("forward_pipeline.zig").ForwardPipeline;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
@@ -24,6 +25,12 @@ pub const rock = components.MaterialComponent{ .base_color = .{ 0.24, 0.23, 0.21
 /// Under a clear sky, the sun high behind the camera's left.
 pub fn day() !Stage {
     return Stage.init(.{ .sky = .atmosphere, .time_of_day = 11, .sun_tilt = 25 });
+}
+
+/// For a test of what the smallest shader leaves out, or of a soft sun's: Windows' software driver is given no other
+/// (`water_pipeline.Look`).
+pub fn needsAll(owner: *const ForwardPipeline) !void {
+    if (owner.misreads_rays) return error.SkipZigTest;
 }
 
 /// The surface lies at `level`.

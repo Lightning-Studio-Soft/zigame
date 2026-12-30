@@ -156,7 +156,8 @@ test "water look: a box behind the rim of a pool is in one piece" {
     }
     errdefer std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
     if (support.printMode()) std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
-    try std.testing.expect(rows > 10 and furthest <= 2);
+    // Where it isn't bent, less of the box shows over the rim.
+    try std.testing.expect(rows > 6 and furthest <= 2);
 }
 
 test "water look: the shadow beside a rock touches it, with nothing bitten out" {
@@ -445,6 +446,7 @@ test "water look: where the bent light comes from past the picture's edge there 
 test "water look: what stands in it is bent at the surface, and what stands before it is not" {
     var stage = try fixture.day();
     defer stage.deinit();
+    try fixture.needsAll(&stage.renderer.pipeline);
     try stage.thing("cube", .{ 0, -2.5, 0 }, .{ 60, 1, 60 }, fixture.chalk);
     // A plank that leans to the right as it goes down: under water it seems to
     // lean the less.
@@ -480,6 +482,7 @@ fn footOf(pixels: []const u8) u32 {
 test "water look: it mirrors the land across it without asking the camera for reflections" {
     var stage = try fixture.day();
     defer stage.deinit();
+    try fixture.needsAll(&stage.renderer.pipeline);
     try stage.thing("cube", .{ 0, -4.5, 0 }, .{ 80, 1, 80 }, fixture.rock);
     // A wall that glows red, on the far shore.
     try stage.thing("cube", .{ 0, 2, -12 }, .{ 10, 4, 0.5 }, .{ .base_color = .{ 0, 0, 0, 1 }, .emissive = .{ 1, 0.02, 0.02, 1 }, .emissive_strength = 2 });

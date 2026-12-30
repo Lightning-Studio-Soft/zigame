@@ -268,3 +268,10 @@ test "air_quality is saved beside the post-processing, and only by a name it kno
         return error.InvalidSettingsAccepted;
     } else |_| {}
 }
+
+test "picture quality: water one sees into has all of its look but at the lower levels" {
+    const Quality = @import("rendering_settings.zig").Resolution.Quality;
+    for ([_]Quality{ .project, .auto, .standard }) |quality| try std.testing.expectEqual(.full, quality.water());
+    try std.testing.expectEqual(.less, Quality.balanced.water());
+    for ([_]Quality{ .low, .minimum }) |quality| try std.testing.expectEqual(.least, quality.water());
+}

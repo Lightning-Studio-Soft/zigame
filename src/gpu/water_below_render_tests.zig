@@ -10,6 +10,7 @@ const fixture = @import("water_look_fixture.zig");
 const stage_fixture = @import("sky_stage_fixture.zig");
 const reference_picture = @import("reference_picture.zig");
 const support = @import("render_test_support.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 
 const allocator = std.testing.allocator;
 const width = fixture.width;
@@ -122,12 +123,16 @@ test "water, below: what stands over it throws a shadow through it without a pat
     sea.chop = 0.35;
     _ = try fixture.water(&stage, 0, sea);
     stage.view = fixture.lookingFrom(.{ 0, -1.5, 3 }, .{ 1, -2, -6 });
-    const pixels = try stage.picture();
-    defer allocator.free(pixels);
-    const found = dots(pixels);
-    errdefer std.debug.print("\n[below] in the shade: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ found[0], found[1] });
-    if (support.printMode()) std.debug.print("\n[below] in the shade: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ found[0], found[1] });
-    try std.testing.expect(found[0] < 0.6 and found[1] < 6);
+    // Nor a line at the height of the eye, where the fewer steps of a lower quality are further apart.
+    for ([_]rendering_settings.Resolution.Quality{ .standard, .balanced, .low }) |quality| {
+        stage.settings.resolution = .{ .quality = quality };
+        const pixels = try stage.picture();
+        defer allocator.free(pixels);
+        const found = dots(pixels);
+        errdefer std.debug.print("\n[below] in the shade, {t}: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ quality, found[0], found[1] });
+        if (support.printMode()) std.debug.print("\n[below] in the shade, {t}: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ quality, found[0], found[1] });
+        try std.testing.expect(found[0] < 0.6 and found[1] < 6);
+    }
 }
 
 test "water, below: a camera that looks straight down is under water too, and one under its floor is not" {
