@@ -43,7 +43,6 @@ const ops_mod = @import("../ops/ops.zig");
 const world_snapshot = @import("../ecs/world_snapshot.zig");
 const scripting = @import("../scripting/scripting.zig");
 const input_snapshot = @import("../scripting/input.zig");
-const harness = @import("../harness/harness.zig");
 const effects = @import("../effects/effects.zig");
 const event_bus = @import("../components/event_bus.zig");
 const action_ops = @import("../ops/action_ops.zig");
@@ -376,11 +375,6 @@ pub fn physicsRefusal(session: *Session, buffer: []u8) ?[]const u8 {
 
 fn megabytesOf(comptime bytes: usize) usize {
     return comptime std.math.divCeil(usize, bytes, 1024 * 1024) catch unreachable;
-}
-
-/// The world digest of the live session, as the netcode compares them.
-pub fn liveDigest(session: *Session) u64 {
-    return harness.worldDigest(&session.world, &session.registry);
 }
 
 test {

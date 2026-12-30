@@ -68,11 +68,6 @@ pub fn setDefaultFonts(fonts: []const PageFile) void {
     default_fonts = fonts;
 }
 
-/// The faces `build` writes when `Options.fonts` is null.
-pub fn defaultFonts() []const PageFile {
-    return default_fonts;
-}
-
 /// The web folder is `<Name>` plus this, beside a folder bundle's `<Name>`.
 pub const dir_suffix = "-web";
 /// The zip beside it: `<Name>-web.zip`.
@@ -125,7 +120,7 @@ pub const Options = struct {
     /// The page; the embedded one unless a test hands in its own.
     page: []const PageFile = page_files,
     /// The faces written under `fonts/` (names like `fonts/Geist-Regular.ttf`); null is
-    /// `defaultFonts()`.
+    /// what `setDefaultFonts` was given.
     fonts: ?[]const PageFile = null,
     /// What the project's own Zig (`src/root.zig`) may do in this build.
     native: NativeCode = .build,

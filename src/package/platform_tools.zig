@@ -47,10 +47,6 @@ pub const max_output_tail: usize = 2048;
 /// The folder `buildDmg` stages the `.app` in (next to it, deleted after).
 pub const dmg_stage_name = "dmg-stage";
 
-/// Side of the placeholder icon an AppImage gets when the game has none
-/// (`linux.placeholder_icon_size`).
-pub const placeholder_icon_size: u32 = linux.placeholder_icon_size;
-
 // ─── The tools ───────────────────────────────────────────────────────────────
 
 /// A platform tool `zigame build` runs when it is there.

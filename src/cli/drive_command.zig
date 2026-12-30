@@ -30,7 +30,6 @@ pub const Action = @import("args.zig").DriveAction;
 
 /// The driver's door as the editor wrote it (`mcp/driver_tools.zig`).
 pub const Endpoint = driver_tools.Endpoint;
-pub const EndpointError = driver_tools.EndpointError;
 pub const parseEndpoint = driver_tools.parseEndpoint;
 
 /// Read the driver file at `path`.

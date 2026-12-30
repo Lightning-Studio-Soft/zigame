@@ -28,8 +28,6 @@ const Picture = live_mod.Picture;
 
 /// The sheet's tag (tests and the UI dump find it by this).
 pub const sheet_tag = "state-graph-sheet";
-pub const subject_tag = view.subject_tag;
-pub const status_tag = view.status_tag;
 pub const empty_tag = "state-graph.empty";
 
 /// The sheet's size when the preview has room: wide enough for five columns

@@ -74,10 +74,6 @@ pub const CollisionEvent = types.CollisionEvent;
 pub const RaycastHit = types.RaycastHit;
 /// What a spatial query may hit.
 pub const QueryFilter = types.QueryFilter;
-/// What a character is standing on.
-pub const GroundInfo = types.GroundInfo;
-/// What wall a character is pressing against.
-pub const WallInfo = types.WallInfo;
 /// How a body or a character moves at one moment.
 pub const Motion = types.Motion;
 pub const Push = types.Push;
@@ -88,8 +84,6 @@ pub const rewind_capacity = world.rewind_capacity;
 pub const LayerMatrix = layers.Matrix;
 /// The 3D simulation.
 pub const JoltWorld = jolt_world.JoltWorld;
-/// The 2D simulation.
-pub const Box2dWorld = box2d_world.Box2dWorld;
 
 /// The fixed timestep physics is stepped at, matching `ops.Session.fixed_dt`.
 pub const fixed_dt: f32 = 1.0 / 60.0;

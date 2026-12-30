@@ -100,11 +100,6 @@ pub fn current() ?Converter {
     return installed;
 }
 
-/// Whether `path` is a model this program turns into a `.glb` on import.
-pub fn converts(path: []const u8) bool {
-    return installed != null and formatOf(path) != null;
-}
-
 /// The files beside a model on disk.
 pub const DiskFiles = struct {
     /// The model's own folder: nothing outside it is read.

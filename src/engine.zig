@@ -5,7 +5,6 @@
 ///   - scene_mod.zig → Camera, Light, Mesh (no C deps)
 ///   - rendering.zig → GPU pipeline (requires wgpu)
 ///   - platform_mod.zig → Windowing (requires SDL3)
-///   - procgen_mod.zig  → Terrain generation
 ///   - game.zig      → Game interface + runner
 ///
 /// This file re-exports everything for convenience.

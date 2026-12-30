@@ -299,10 +299,6 @@ fn plainTile(token: []const u8) ?i32 {
 
 // ─── Auto-tiling, and what is solid ────────────────────────────────────────
 
-/// How many tiles a bitmask layout takes: one per combination of the four
-/// edge neighbours (north, east, south, west), in that bit order.
-pub const auto_tile_count: u32 = 16;
-
 /// Whether the cell at `(col, row)` holds a tile at all. Out of bounds is
 /// **empty**, so a map's edge auto-tiles as an edge rather than as an interior.
 pub fn filled(grid: *const TileGrid, col: i64, row: i64) bool {

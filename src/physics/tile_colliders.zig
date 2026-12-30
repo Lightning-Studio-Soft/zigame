@@ -263,10 +263,6 @@ pub const Cache = struct {
     }
 };
 
-/// Largest map file the collider side will read: the asset cache's ceiling
-/// (a 4096 x 4096 map of five-digit indices), because it is the same read.
-pub const max_map_bytes: usize = decode.max_tilemap_bytes;
-
 /// Everything one tile map's colliders depend on, in one number, so a body is
 /// rebuilt when — and only when — the map or the rule changed.
 pub fn signature(settings: Tilemap) u64 {
@@ -282,18 +278,8 @@ pub fn signature(settings: Tilemap) u64 {
     return hasher.final() | 1;
 }
 
-/// The boxes one tile map contributes, in its own local space. Answers how many
-/// were written into `out`.
-pub fn boxesOf(
-    cache: *Cache,
-    allocator: std.mem.Allocator,
-    settings: Tilemap,
-    out: []Box,
-) usize {
-    return boxesOfPatched(cache, allocator, settings, null, out);
-}
-
-/// `boxesOf` honoring optional runtime `TilePatch` overrides.
+/// The boxes one tile map contributes, in its own local space, `patch`'s tiles
+/// in place of the file's. Answers how many were written into `out`.
 pub fn boxesOfPatched(
     cache: *Cache,
     allocator: std.mem.Allocator,

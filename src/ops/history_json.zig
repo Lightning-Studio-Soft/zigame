@@ -300,20 +300,6 @@ pub fn writeMakeMainLine(json: *Stringify, result: api.MakeMainLineResult) Strin
     try json.endObject();
 }
 
-/// `keep_both`: the state, named. Nothing happened.
-pub fn writeKeepBoth(json: *Stringify, result: api.KeepBothResult) Stringify.Error!void {
-    try json.beginObject();
-    try json.objectField("main_line");
-    try json.write(result.main_line);
-    try json.objectField("main_tip");
-    try json.write(result.main_tip);
-    try json.objectField("fork_branch");
-    try json.write(result.fork_branch);
-    try json.objectField("fork_tip");
-    try json.write(result.fork_tip);
-    try json.endObject();
-}
-
 /// `compare`: files, then the entity-level diff of every scene among them.
 pub fn writeComparison(json: *Stringify, comparison: api.Comparison) Stringify.Error!void {
     try json.beginObject();

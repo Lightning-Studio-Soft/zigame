@@ -35,7 +35,6 @@ pub const answer = @import("answer.zig");
 
 pub const Entry = entry.Entry;
 pub const Kind = entry.Kind;
-pub const Request = answer.Request;
 
 /// Everything the engine knows, indexed. One a session: built at the first
 /// question (the docs are 1.9 MB), kept until the session closes.

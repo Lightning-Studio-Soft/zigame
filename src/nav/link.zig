@@ -106,11 +106,6 @@ pub const Abilities = struct {
             .ladder, .door, .custom => self.usesKind(kind),
         };
     }
-
-    /// True when any link found by rule could be of use.
-    pub fn leavesGround(self: *const Abilities) bool {
-        return self.jump_far > 0 or self.jump_up > 0 or self.drop > 0;
-    }
 };
 
 const testing = std.testing;

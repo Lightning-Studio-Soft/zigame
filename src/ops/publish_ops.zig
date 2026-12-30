@@ -95,8 +95,6 @@ const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const Target = publish_settings.Target;
 
-/// Where releases go, project-relative: git-ignored by the first publish.
-pub const releases_dir = "dist/releases";
 /// A release's tag is `v<version>` (`v1.0.1`): what GitHub releases and the
 /// D26 workflow's `tags: ["v*"]` build on. `/history`'s named versions live
 /// under `v/<slug>` — a ref namespace no release tag enters (a version never

@@ -15,19 +15,10 @@ pub const system = @import("system.zig");
 pub const Vec3 = math3.Vec3;
 pub const Aabb = math3.Aabb;
 pub const Preset = garment.Preset;
-pub const PinMode = garment.PinMode;
-pub const PresetSpec = garment.PresetSpec;
-pub const GarmentTopology = garment.GarmentTopology;
-pub const AnalyticalKind = colliders.AnalyticalKind;
-pub const AnalyticalCollider = colliders.AnalyticalCollider;
-pub const MeshCollider = colliders.MeshCollider;
-pub const SimSettings = solver.SimSettings;
-pub const Stats = solver.Stats;
 pub const Simulation = solver.Simulation;
 pub const Cloths = system.Cloths;
 pub const Instance = system.Instance;
 pub const Handle = system.Handle;
-pub const ClothStat = system.ClothStat;
 
 test {
     @import("std").testing.refAllDecls(@This());

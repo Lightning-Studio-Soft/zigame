@@ -13,7 +13,6 @@ const field_access = @import("../ecs/field_access.zig");
 
 pub const ComponentMeta = component_meta.ComponentMeta;
 pub const FieldDescriptor = component_meta.FieldDescriptor;
-pub const RowsDescriptor = component_meta.RowsDescriptor;
 
 /// The line that opens the generated block in a Markdown file.
 pub const begin_marker = "<!-- generated: components (zigame docs components) -->";

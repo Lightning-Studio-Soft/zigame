@@ -161,13 +161,6 @@ pub fn onAssetChanged(session: *Session, path: []const u8) void {
     }
 }
 
-/// Whether the mask `path` names is there and is a picture: for `zigame check`.
-pub fn maskReady(session: *Session, path: []const u8) bool {
-    update(session);
-    const file = stateOf(session).find(path) orelse return false;
-    return file.value != null;
-}
-
 // ─── The table ─────────────────────────────────────────────────────────────
 
 fn stateOf(session: *Session) *State {

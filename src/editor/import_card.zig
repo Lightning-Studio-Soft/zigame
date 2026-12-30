@@ -48,7 +48,7 @@ pub const Asset = struct {
 ///
 /// A font is deliberately absent from the components: `Label.font` is a
 /// project font NAME, not a path (docs/ASSETS.md → "Fonts"), so it is resolved
-/// by the caller, which has the project. `fontAsset` is that half.
+/// by the caller, which has the project.
 pub fn assetOf(world: *const World, entity: Entity) ?Asset {
     if (world.getComponent(entity, components.MeshRenderer)) |renderer| {
         const mesh = renderer.getMesh();
@@ -76,14 +76,6 @@ pub fn assetOf(world: *const World, entity: Entity) ?Asset {
         if (isAssetPath(clip)) return .{ .path = clip, .kind = .sound, .component = "AudioSource" };
     }
     return null;
-}
-
-/// The font file a `Label` names, given the project's font table. Separate
-/// from `assetOf` because a font is named, not pathed: the caller looks the
-/// name up and hands the path back here so the card can be built the same way.
-pub fn fontAsset(path: []const u8) ?Asset {
-    if (!isAssetPath(path)) return null;
-    return .{ .path = path, .kind = .font, .component = "Label" };
 }
 
 /// A component field that names a file under `assets/`, rather than a built-in

@@ -107,8 +107,6 @@ pub const web_pictures = @import("web_pictures.zig");
 pub const web = @import("web.zig");
 
 pub const Options = bundle.Options;
-pub const Result = bundle.Result;
-pub const Report = bundle.Report;
 pub const build = bundle.build;
 
 test {

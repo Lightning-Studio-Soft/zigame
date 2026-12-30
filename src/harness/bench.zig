@@ -573,10 +573,6 @@ pub const Header = struct {
     reason: LongText = .{},
 };
 
-/// The format version a baseline header is written with; a newer one is
-/// refused rather than half-read.
-pub const baseline_format: u32 = formats.released(.baseline);
-
 /// Where a project keeps its baseline.
 pub const baseline_path = "bench/baseline.json";
 

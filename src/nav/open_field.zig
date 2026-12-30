@@ -88,10 +88,6 @@ pub const OpenField = struct {
     /// True where the body's centre may be.
     open: []bool,
 
-    pub fn columnSpans(self: *const OpenField, column: u32) []const Span {
-        return self.spans[self.starts[column]..self.starts[column + 1]];
-    }
-
     /// The span one step to `direction` that a body can stand on too, or `none`.
     pub fn openLink(self: *const OpenField, span: u32, direction: u2) u32 {
         const next = self.links[span][direction];

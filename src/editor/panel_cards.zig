@@ -26,12 +26,6 @@
 const std = @import("std");
 const transcript_window = @import("transcript_window.zig");
 
-/// How far past the viewport the panel still draws, in LOGICAL pixels, on each
-/// side: the transcript's two wheel notches (`transcript_window.bandMargin`
-/// says why). A whole viewport each side would draw every card of a maximised
-/// panel.
-pub const band_margin_logical = transcript_window.band_margin_logical;
-
 /// `band_margin_logical` in physical pixels at `scale`.
 pub const bandMargin = transcript_window.bandMargin;
 

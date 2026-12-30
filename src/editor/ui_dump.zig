@@ -18,7 +18,7 @@
 //!  - **tags** — `dvui.Window.tags`, inverted to id → name, so a widget a test
 //!    already aims at by tag is named by that tag in the dump.
 //!  - **text widths** — `textFor`, a small registry a call site may fill
-//!    (`ui_dump.noteTextWidth` / `noteTextBox`) with the text AND how big it
+//!    (`ui_dump.noteTextBox`) with the text AND how big it
 //!    is in its own font, which is what the `clipped` rule reads.
 //!  - **one-line labels** — the ids `theme_dvui.oneLine` drew while the frame
 //!    was captured (`Widget.may_cut`): words that may end in "…", which
@@ -163,20 +163,6 @@ var text_count: usize = 0;
 /// same id (`widget.data().id.asU64()`).
 pub fn noteText(id: u64, text: []const u8) void {
     noteTextBox(id, text, 0, 0);
-}
-
-/// …and how wide that text is, in LOGICAL pixels, **in the font the widget
-/// draws it in**. The width is what makes a text rule possible at all: the lint
-/// is pure arithmetic over a dump and cannot measure a glyph, so the call site —
-/// which has the font in its hand — measures once and writes the answer down.
-///
-/// A width of 0 means "not measured"; `ui_lint.clipped` skips those rather than
-/// guessing.
-///
-///   const font = options.fontGet();
-///   ui_dump.noteTextWidth(entry.data().id.asU64(), shown, font.textSize(shown).w);
-pub fn noteTextWidth(id: u64, text: []const u8, width: f32) void {
-    noteTextBox(id, text, width, 0);
 }
 
 /// **The whole box the text needs**, width and height, in the font the widget

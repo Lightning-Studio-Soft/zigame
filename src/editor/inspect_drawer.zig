@@ -71,9 +71,6 @@ const theme_dvui = @import("theme_dvui.zig");
 const motion = @import("motion.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const scene_set = @import("../scene/scene_set.zig");
-/// Only for `noteTextWidth`: what a field shows and how wide that is, so the
-/// layout lint can say "this box is narrower than its value" (`ui_lint.clipped`).
-const ui_dump = @import("ui_dump.zig");
 const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
 const world_mod = @import("../ecs/world.zig");
@@ -235,7 +232,6 @@ pub const isGroundMesh = drawer_picking.isGroundMesh;
 pub const entitySphere = drawer_picking.entitySphere;
 pub const max_drop = drawer_picking.max_drop;
 pub const meshExtent = drawer_picking.meshExtent;
-pub const localBox = drawer_picking.localBox;
 pub const entityBounds = drawer_picking.entityBounds;
 pub const rayHit = drawer_picking.rayHit;
 pub const Drop = drawer_picking.Drop;
@@ -964,11 +960,6 @@ pub const InspectDrawer = struct {
         return request;
     }
 
-    /// Ask for `entity` to be framed (the preview drains it next frame).
-    pub fn requestFocus(self: *InspectDrawer, entity: Entity) void {
-        self.focus_request = entity;
-    }
-
     /// **For the preview.** Where the add palette drops what it spawns; null
     /// means the origin. Set it to the camera's look point (or the surface
     /// under the pointer) and every palette click lands there instead.
@@ -1301,7 +1292,6 @@ pub const InspectDrawer = struct {
     pub const drawTree = drawer_tree.drawTree;
     pub const dragUnderWay = drawer_tree.dragUnderWay;
     pub const sceneGrouping = drawer_tree.sceneGrouping;
-    pub const sceneGroupOf = drawer_tree.sceneGroupOf;
     pub const drawSceneHeaderRow = drawer_tree.drawSceneHeaderRow;
     pub const drawTreeRow = drawer_tree.drawTreeRow;
     pub const drawRowChip = drawer_tree.drawRowChip;
@@ -1336,8 +1326,6 @@ pub const InspectDrawer = struct {
     pub const panelCards = drawer_panel.panelCards;
     pub const drawEveryCard = drawer_panel.drawEveryCard;
     pub const drawCard = drawer_panel.drawCard;
-    pub const cardRowSrc = drawer_panel.cardRowSrc;
-    pub const hasImportCard = drawer_panel.hasImportCard;
     pub const refreshPrefabInfo = drawer_panel.refreshPrefabInfo;
     pub const drawPrefabCard = drawer_panel.drawPrefabCard;
     pub const fieldIsOverride = drawer_panel.fieldIsOverride;
@@ -1386,10 +1374,8 @@ pub const InspectDrawer = struct {
 
     // In `drawer_field_rows.zig`; re-declared as methods.
     pub const drawScriptFields = drawer_field_rows.drawScriptFields;
-    pub const fieldColumnWidth = drawer_field_rows.fieldColumnWidth;
     pub const panelColumnWidth = drawer_field_rows.panelColumnWidth;
     pub const drawField = drawer_field_rows.drawField;
-    pub const drawFieldLabel = drawer_field_rows.drawFieldLabel;
     pub const drawFloat = drawer_field_rows.drawFloat;
     pub const numberField = drawer_field_rows.numberField;
     pub const intField = drawer_field_rows.intField;

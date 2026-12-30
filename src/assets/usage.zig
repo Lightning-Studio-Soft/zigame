@@ -49,8 +49,6 @@ const Allocator = std.mem.Allocator;
 pub const scenes_dir = "scenes";
 /// Directory prefab files live in (docs/PROJECT_FORMAT.md → "Prefabs").
 pub const prefabs_dir = "prefabs";
-/// Directory reusable material files live in (docs/ASSETS.md → "Materials as files").
-pub const materials_dir = "assets/materials";
 /// Directories its time lines and its conversations live in (docs/STORY.md).
 const timelines_dir = "timelines";
 const talks_dir = "talks";

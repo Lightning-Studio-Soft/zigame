@@ -108,9 +108,6 @@ pub const github_result_tag = "publish.github-result";
 /// Gatekeeper reality.
 pub const signing_tag = "publish.signing";
 
-/// The op the "Publish from GitHub" button calls (the cross-platform
-/// stream's).
-pub const github_op = "write_publish_workflow";
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 640;
 pub const sheet_height: f32 = 640;

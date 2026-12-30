@@ -501,14 +501,6 @@ pub const Native = struct {
         self.library_path = null;
     }
 
-    /// Drop this module's registrations from `registry` (natives only).
-    pub fn unregister(self: *Native, registry: *ComponentRegistry) void {
-        const base = self.registry_base orelse return;
-        registry.truncate(base);
-        self.unshadow(registry) catch |err| log.warn("a built-in component stays out of reach ({s})", .{@errorName(err)});
-        self.registry_base = registry.count();
-    }
-
     /// `src/` changed on disk: the loaded build is stale until someone builds
     /// (the watcher never builds, D30 (7)).
     pub fn noteSourceChanged(self: *Native) void {

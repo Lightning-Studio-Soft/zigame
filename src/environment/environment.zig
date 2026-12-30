@@ -28,7 +28,6 @@ pub const wet_ground = @import("wet_ground.zig");
 pub const sky_model = @import("sky_model.zig");
 
 pub const Preset = presets.Preset;
-pub const EnvUniforms = uniforms.EnvUniforms;
 
 test {
     std.testing.refAllDecls(@This());

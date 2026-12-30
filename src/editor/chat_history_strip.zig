@@ -39,14 +39,6 @@ pub fn historyIcon(kind: history_cards.RowKind) ds.Source {
     };
 }
 
-/// True when the pointer is inside `rect`. dvui reports `hovered` only for
-/// the widget holding the mouse capture, so anything that wants to know
-/// "is the pointer over me" has to ask geometrically (the same rule that
-/// makes the scene tree's drag-to-reparent find its target by geometry).
-pub fn pointerOver(rect: dvui.Rect.Physical) bool {
-    return rect.contains(dvui.currentWindow().mouse_pt);
-}
-
 /// Undo and Redo, enabled by exactly the reading `Ctrl+Z` and `Ctrl+Y` use
 /// — `Model.stack`, which walks the RUN of subjects rather than reading
 /// HEAD's alone. HEAD is a `Revert "…"` after one undo, so the old reading

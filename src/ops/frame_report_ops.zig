@@ -541,10 +541,6 @@ fn msOf(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
 }
 
-fn spanOf(from: i96, to: i96) u64 {
-    return @intCast(@max(to - from, 0));
-}
-
 /// The dearest script files one by one, and what the others come to.
 fn addScripts(arena: Allocator, session: *const Session, window: *const Window, facts: *report.Facts) error{OutOfMemory}!void {
     const scripts = session.scripts orelse return;

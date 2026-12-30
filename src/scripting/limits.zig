@@ -14,7 +14,7 @@ const Alignment = std.mem.Alignment;
 /// and then loops 2^62 times, and `table.move` walks any range; a
 /// `zigame.fields` default of `(""):rep(1e18)` hung the editor at project open.
 /// Run once in a new state, before any script (`installBounds`); both keep
-/// their answers for every count up to `max_repeats`.
+/// their answers for every count up to its `limit`.
 pub const bounded_libraries =
     \\local rep, move, error, tonumber = string.rep, table.move, error, tonumber
     \\local limit = 16777216
@@ -29,9 +29,6 @@ pub const bounded_libraries =
     \\  return move(a1, f, e, t, a2)
     \\end
 ;
-
-/// The most repeats `string.rep` and elements `table.move` take.
-pub const max_repeats: u32 = 16777216;
 
 /// Replace `string.rep` and `table.move` in `lua`'s own libraries with the
 /// bounded ones (`bounded_libraries`). The string metatable's `__index` is the

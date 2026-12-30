@@ -53,7 +53,6 @@ pub const map = @import("map.zig");
 pub const words = @import("words.zig");
 pub const shown = @import("shown.zig");
 
-pub const AgentSize = settings.AgentSize;
 pub const Settings = settings.Settings;
 
 test {

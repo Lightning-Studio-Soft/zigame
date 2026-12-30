@@ -55,15 +55,12 @@ pub const transparency_tag = appearance_page_mod.transparency_tag;
 pub const motion_tag = appearance_page_mod.motion_tag;
 pub const ui_smaller_tag = appearance_page_mod.ui_smaller_tag;
 pub const ui_larger_tag = appearance_page_mod.ui_larger_tag;
-pub const ui_scale_readout_tag = appearance_page_mod.ui_scale_readout_tag;
 pub const high_contrast_tag = appearance_page_mod.high_contrast_tag;
 pub const crash_reports_tag = privacy_page_mod.crash_reports_tag;
-pub const max_trusted_rows = privacy_page_mod.max_trusted_rows;
 pub const trusted_remove_tags = privacy_page_mod.trusted_remove_tags;
 pub const agent_compact_tags = agent_page_mod.agent_compact_tags;
 pub const sign_in_again_tag = agent_page_mod.sign_in_again_tag;
 pub const Provider = agent_page_mod.Provider;
-pub const blender_tag = art_page_mod.blender_tag;
 
 pub const Bus = settings_mix.Bus;
 pub const max_volume = settings_mix.max_volume;

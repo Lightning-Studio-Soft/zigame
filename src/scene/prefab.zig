@@ -2293,15 +2293,6 @@ pub const Info = struct {
         allocator.free(self.marks);
         allocator.free(self.problem);
     }
-
-    /// Whether `component.field` (field "" for the component itself) is overridden.
-    pub fn isMarked(self: *const Info, component: []const u8, field: []const u8) bool {
-        for (self.marks) |mark| {
-            if (!std.mem.eql(u8, mark.component, component)) continue;
-            if (field.len == 0 or mark.field.len == 0 or std.mem.eql(u8, mark.field, field)) return true;
-        }
-        return false;
-    }
 };
 
 /// **Where `entity` sits in an instance and what it overrides**, or null when

@@ -161,7 +161,7 @@ const Fixture = struct {
     }
 
     /// The number fields the frame actually recorded, so a green run cannot be
-    /// green because nothing was measured (`ui_dump.noteTextWidth`).
+    /// green because nothing was measured (`ui_dump.noteTextBox`).
     fn measuredFields(self: *Fixture) !usize {
         var dump = try self.run.capture(allocator);
         defer dump.deinit();
@@ -252,7 +252,7 @@ fn sweep(scale: f32) !void {
     }
 
     // A sweep that measured nothing would pass for the wrong reason: the fields
-    // have to be telling the dump what they show (`ui_dump.noteTextWidth`).
+    // have to be telling the dump what they show (`ui_dump.noteTextBox`).
     if (measured == 0) {
         std.debug.print("no field recorded its text at scale {d:.2}\n", .{scale});
         return error.NothingMeasured;

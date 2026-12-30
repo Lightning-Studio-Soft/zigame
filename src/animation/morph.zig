@@ -83,11 +83,6 @@ pub fn weightsUnder(
     return if (movesAny(morph, weights)) weights else &.{};
 }
 
-/// `weightsUnder` for an entity with no layers and no more than a `Morph`.
-pub fn weightsFor(arena: Allocator, model: *const gltf.Model, recipe: ?*const motion.Recipe, primitive: *const gltf.Primitive, extra: ?*const components.Morph) error{OutOfMemory}![]const f32 {
-    return weightsUnder(arena, model, recipe, &.{}, primitive, .{ .morph = extra });
-}
-
 /// Whether a clip that plays, by itself or in a layer, moves shapes.
 pub fn playsShapes(model: *const gltf.Model, recipe: ?*const motion.Recipe, layers: []const layers_mod.Playing) bool {
     if (recipe) |plan| if (recipePlaysShapes(model, plan)) return true;

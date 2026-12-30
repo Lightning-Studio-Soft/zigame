@@ -111,11 +111,6 @@ pub const Trailer = struct {
     /// The payload's SHA-256 as `pack` computed it (version 2); null for a
     /// version 1 file, which carries none.
     digest: ?[digest_len]u8 = null,
-
-    /// Bytes between the payload's end and the trailer's end.
-    pub fn tailBytes(self: Trailer) u64 {
-        return tailLenOf(self.version) orelse trailer_len;
-    }
 };
 
 /// Digest + trailer for a version, or null for a version this reader does not

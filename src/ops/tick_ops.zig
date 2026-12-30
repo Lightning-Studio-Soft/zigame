@@ -585,13 +585,6 @@ pub fn queueScene(self: *Session, request: *const reactions_mod.SceneRequest) vo
     self.pending_scene_count += 1;
 }
 
-/// Ask to replace everything with `path` after the frame (a row on a
-/// screen with no mode, a save picker).
-fn requestScene(self: *Session, path: []const u8) void {
-    const request = reactions_mod.SceneRequest.init(path, .replace) orelse return;
-    queueScene(self, &request);
-}
-
 /// Perform the frame's scene changes, in order, once the frame is over. A
 /// `replace` stops play and resets the harness like every load always has
 /// (docs/PROJECT_FORMAT.md → "Hot reload"), so the next scene starts from

@@ -77,12 +77,7 @@ pub const patience = @import("patience.zig");
 pub const stack_depth = @import("stack_depth.zig");
 pub const open_files = @import("open_files.zig");
 
-pub const EventLog = events.EventLog;
-pub const EventKind = events.Kind;
-pub const InjectedInput = input.InjectedInput;
 pub const Replay = replay.Replay;
-pub const FrameBudget = bench.FrameBudget;
-pub const SystemTimings = bench.SystemTimings;
 pub const FrameSpans = frame_spans.FrameSpans;
 pub const WorkClock = work_clock.WorkClock;
 

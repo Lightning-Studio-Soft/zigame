@@ -9,8 +9,6 @@
 const std = @import("std");
 const definition_mod = @import("definition.zig");
 
-/// The share of a frame's budget effects have when the project does not say.
-pub const usual_share = 0.25;
 /// The least of an effect's particles that is drawn, as long as it is drawn.
 pub const least_share = 0.12;
 /// An emitter with fewer particles than this is drawn whole: a flash is one.

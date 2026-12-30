@@ -60,7 +60,6 @@ pub const WallInfo = types.WallInfo;
 pub const Motion = types.Motion;
 pub const Push = types.Push;
 pub const Engine = types.Engine;
-pub const LayerMatrix = layers.Matrix;
 /// The ground of a height map as one collision shape (docs/PHYSICS.md ->
 /// "Height maps"). A build without Jolt has none to make.
 pub const HeightField = if (has_jolt) jolt_height_field.HeightField else struct {
@@ -128,7 +127,6 @@ pub const Question = ground_question.Question;
 pub const Piece = ground_question.Piece;
 pub const Mover = types.Mover;
 pub const Held = types.Held;
-pub const Sweep = types.Sweep;
 pub const Box = types.Box;
 
 /// The most memory a world that can go back may have: what a save copies is
@@ -1563,13 +1561,6 @@ fn readManifest(allocator: std.mem.Allocator, project_dir: []const u8) ?[]u8 {
         .limited(max_manifest_bytes),
     ) catch return null;
     return @import("../project/manifest.zig").ownedToday(allocator, bytes) catch null;
-}
-
-/// The engine `project_dir`'s manifest asks for (tests read it directly).
-pub fn engineFor(allocator: std.mem.Allocator, project_dir: []const u8) Engine {
-    const bytes = readManifest(allocator, project_dir) orelse return .three_d;
-    defer allocator.free(bytes);
-    return engineFromManifest(allocator, bytes);
 }
 
 /// The engine a manifest's JSON names. Split out so it can be tested without a

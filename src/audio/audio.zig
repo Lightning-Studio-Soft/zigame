@@ -43,8 +43,6 @@ pub const nodes = @import("nodes.zig");
 pub const buses = @import("buses.zig");
 /// One strip of the mixer.
 pub const Bus = buses.Bus;
-/// Every bus a project has.
-pub const BusTable = buses.Table;
 
 /// The miniaudio version this tree is built against, as the library reports it.
 pub fn version() []const u8 {

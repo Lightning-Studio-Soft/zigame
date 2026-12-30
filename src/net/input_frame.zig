@@ -33,7 +33,6 @@ pub const page_buttons: usize = 64;
 pub const page_axes: usize = 8;
 /// One page's axis actions (the names a frame of one page had).
 pub const max_axes: usize = page_axes;
-pub const max_buttons: usize = page_buttons;
 /// Bytes of one page written whole (`InputFrame.encode`): a digest's food,
 /// not the wire's (`Shape.encode` writes a map's own length).
 pub const wire_len: usize = 8 + 2 * page_axes;

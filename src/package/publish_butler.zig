@@ -63,8 +63,6 @@ const log = @import("../util/log.zig").scoped(.publish);
 
 const is_windows = builtin.os.tag == .windows;
 
-/// Where butler's own install page is.
-pub const install_url = butler_install.install_url;
 /// The environment variable naming butler's path.
 pub const path_variable = "ZIGAME_BUTLER";
 /// The environment variable butler reads an API key from instead of a login.
