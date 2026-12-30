@@ -69,6 +69,8 @@ pub const Options = struct {
     tile: u32 = 64,
     /// Build meshes off the frame.
     background: bool = true,
+    /// Each look is for a picture that knows of none before it (`trace_scene.Options.alone`).
+    alone: bool = false,
     /// The most things the scene has room for (`trace_scene.Options.most`).
     most: u32 = trace_scene.most_instances,
 };
@@ -200,7 +202,7 @@ pub const Collector = struct {
         return .{
             .allocator = allocator,
             .options = options,
-            .scene = .init(allocator, device, queue, .{ .tile = options.tile, .background = options.background, .large_glow_only = !options.exact, .most = options.most }),
+            .scene = .init(allocator, device, queue, .{ .tile = options.tile, .background = options.background, .alone = options.alone, .large_glow_only = !options.exact, .most = options.most }),
         };
     }
 

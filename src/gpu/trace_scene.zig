@@ -507,6 +507,9 @@ pub const Options = struct {
     tile: u32 = 64,
     /// Build off the frame. False builds every mesh before `commit` answers.
     background: bool = true,
+    /// Every commit is for a picture that knows of none before it, a still. Nothing has moved there or gone dark, and all
+    /// of it is in the still tree and waited for. Only its meshes are built off the frame.
+    alone: bool = false,
     /// What glows and is small gives rays no light, for those who send too few to find it
     /// (`glow_share.zig`).
     large_glow_only: bool = false,
@@ -719,6 +722,11 @@ pub const TraceScene = struct {
         return mesh;
     }
 
+    /// Whether a commit goes on from the one before it. If not, all there is stands where it was put.
+    fn goesOn(self: *const TraceScene) bool {
+        return self.options.background and !self.options.alone;
+    }
+
     fn build(self: *TraceScene, mesh: *Mesh) void {
         if (self.options.background) if (self.builder()) |loader| {
             mesh.sent = true;
@@ -884,7 +892,7 @@ pub const TraceScene = struct {
         // It may have grown, and be a wall where it stops.
         instance.roams = instance.roams and instance.isBody();
         if (stood) self.turnover += 1 else self.wandered += 1;
-        instance.moves = self.options.background;
+        instance.moves = self.goesOn();
         const now = placeOf(matrix);
         const apart = @as(@Vector(3, f32), now) - @as(@Vector(3, f32), instance.left);
         if (!(@reduce(.Add, apart * apart) < a_step * a_step)) {
@@ -1176,7 +1184,7 @@ pub const TraceScene = struct {
         while (index < self.glowing.items.len) {
             const id = self.glowing.items[index];
             const instance = &self.instances.items[id];
-            if (instance.brightness() > least_glow) instance.glowed_at = self.clock;
+            if (!self.options.alone and instance.brightness() > least_glow) instance.glowed_at = self.clock;
             if (instance.isAsked(self.clock)) {
                 index += 1;
                 continue;
@@ -1302,7 +1310,7 @@ pub const TraceScene = struct {
     /// is in `changes` afterwards is the caller's to read and clear. One that fails
     /// for want of memory is made good by the next.
     pub fn commit(self: *TraceScene) Allocator.Error!void {
-        try self.commitWith(if (self.options.background) glow_pairs else null);
+        try self.commitWith(if (self.goesOn()) glow_pairs else null);
     }
 
     fn commitWith(self: *TraceScene, most_pairs: ?usize) Allocator.Error!void {
@@ -1313,7 +1321,7 @@ pub const TraceScene = struct {
         self.slack = 0;
         self.pool.may_grow = trace_pass.asksAgain(self.commits, self.pool.lost);
         self.buildAgain();
-        if (self.options.background) self.takeBuilt() else self.finishBuilding(null);
+        if (self.goesOn()) self.takeBuilt() else self.finishBuilding(null);
         if (self.commits % 16 == 0) self.dropUnused(keep_commits);
         self.findRoom();
         self.standUp();
@@ -1369,7 +1377,7 @@ pub const TraceScene = struct {
 
     /// Whether an instance of the moving tree belongs in the still one.
     fn rests(self: *const TraceScene, instance: *const Instance) bool {
-        return !self.options.background or instance.fresh or (instance.moved + rest_commits <= self.commits and !instance.goes);
+        return !self.goesOn() or instance.fresh or (instance.moved + rest_commits <= self.commits and !instance.goes);
     }
 
     /// Of what has stood long enough, rays no longer hear that it moves. Of somebody who walked there they go on
@@ -1401,7 +1409,7 @@ pub const TraceScene = struct {
         var rested: usize = 0;
         for (self.loose.items) |id| rested += @intFromBool(self.rests(&self.instances.items[id]));
         const few = rested < fewest_to_settle or rested * 16 < self.still.count;
-        if (rested == 0 or (few and self.options.background and self.still.count > 0)) return;
+        if (rested == 0 or (few and self.goesOn() and self.still.count > 0)) return;
 
         const total = self.still.count + rested;
         const job = StillJob.create(self.allocator, total) catch {
@@ -1417,7 +1425,7 @@ pub const TraceScene = struct {
             count += 1;
         }
         std.debug.assert(count == total);
-        if (self.options.background and total > self.options.still_at_once) if (self.builder()) |loader| {
+        if (self.goesOn() and total > self.options.still_at_once) if (self.builder()) |loader| {
             self.still_job = job;
             loader.submit(&job.job);
             // Nobody waits for a tree that may not come this time either.

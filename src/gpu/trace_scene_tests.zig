@@ -232,6 +232,28 @@ test "trace_scene: things that stand elsewhere are another level, somebody who r
     for (scene.instances.items) |*instance| try testing.expect(!instance.moves);
 }
 
+// ⚠ In a still what the world before had elsewhere under the same number counted as something that moves, and what had glowed there was asked for
+// its light. So the picture was another than without the one before it.
+test "trace_scene: a picture that stands alone knows of nothing before it, and still has its meshes built off the frame" {
+    var scene = try support.sceneWith(allocator, .{ .alone = true });
+    defer scene.deinit();
+    const shapes = try addShapes(&scene);
+    try testing.expect(scene.loader != null);
+    var generator: std.Random.DefaultPrng = .init(23);
+    const random = generator.random();
+    var ids: [60]trace_scene.InstanceId = undefined;
+    for (&ids, 0..) |*id, number| id.* = try scene.place(shapes[number % 3], randomPlace(random, 6), if (number < 2) .{ .glow = .{ 2, 2, 2 } } else .{});
+    try scene.commitWhole();
+    try testing.expectEqual(2, scene.glowing.items.len);
+    // Of the next one's things a few stand elsewhere, as few as wait among what moves otherwise, and one that glowed is dark.
+    for (ids[10..15]) |id| scene.move(id, randomPlace(random, 6));
+    scene.repaint(ids[0], .{});
+    try scene.commitWhole();
+    try testing.expectEqual(@as(u32, 60), scene.still.count);
+    for (scene.instances.items) |*instance| try testing.expect(!instance.moves);
+    try testing.expectEqualSlices(trace_scene.InstanceId, ids[1..2], scene.glowing.items);
+}
+
 test "trace_scene: a level that goes is told to the graphics card in one piece" {
     var scene = try support.sceneWith(allocator, .{ .background = false });
     defer scene.deinit();

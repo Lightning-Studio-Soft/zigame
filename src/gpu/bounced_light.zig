@@ -405,7 +405,7 @@ pub const Field = struct {
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
-            .collector = .init(allocator, device, queue, .{}),
+            .collector = .init(allocator, device, queue, .{ .alone = use == .still }),
             .probes = undefined,
             .quality = wanted,
             .use = use,
