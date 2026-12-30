@@ -412,6 +412,7 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
     let leans = max(probe_flat(pick, vec2<i32>(large), contact_metres(depth), PROBE_LARGE_ROUGH), select(0.0, PROBE_ALONE_LEANS, count == 1));
     let faces = normalize(mix(free.xyz, normal, leans));
     probe_sides_wanted = !PROBE_PLAIN && turn == 0 && pick.turns;
+    probe_picks_from = select(probe_ask_turn(texel).x, 0.0, alone || turn > 0 || whole);
     let frame = probe_leans(normal, right_of, up_of, -contact.forward.xyz);
     probe_sides_from = ProbeSides(normal, normalize(back), frame);
     var wide = 0.0;

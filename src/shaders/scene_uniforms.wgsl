@@ -323,7 +323,7 @@ struct EnvUniforms {
     // probe's), .yz one texel of the probes' texture.
     probe_flags: vec4<f32>,
     // The part of each level surfaces ask: .xyz its middle, .w how far it has
-    // drawn in from the level's edges, 0 to 1.
+    // drawn in from the level's edges, 0 to 1. For who stands the finest has `probe_rest`.
     probe_bands: array<vec4<f32>, 5>,
     // .xyz where the levels' grids begin: not at the world's zero once its
     // origin has moved. .w how much of their light isn't here yet (`probe_lacks`).
@@ -344,6 +344,10 @@ struct EnvUniforms {
     // the probes himself as well: .z the brightest that one may say it is around, .w how many times four numbers
     // the scene's lamps have (`lamp_number`).
     probe_toon: vec4<f32>,
+    // The part of the finest level surfaces ask for who stands: .xyz its middle.
+    probe_rest: vec4<f32>,
+    // .xyz how far that reaches from there, in the level's steps, .w 0 for who stands and 1 for who walks.
+    probe_reach: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;

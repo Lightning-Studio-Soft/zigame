@@ -1,4 +1,4 @@
-//! The `Environment` component as the shader reads it: one 1040-byte uniform
+//! The `Environment` component as the shader reads it: one 1072-byte uniform
 //! block (`EnvUniforms`, `shaders/scene_uniforms.wgsl`'s `EnvUniforms`, group 0
 //! binding 8), plus the CPU mirror of the fog formula the shaders apply.
 //!
@@ -113,10 +113,14 @@ pub const EnvUniforms = extern struct {
     /// none, `.y` how many pixels a texel of it is wide and high, `.z` the brightest that a probe may say it is
     /// around, `.w` how many times four numbers the scene's lamps have (`gpu/lamp_numbers.zig`), 0 where toon surfaces ask nothing.
     probe_toon: [4]f32 = @splat(0),
+    /// The part of the finest level that surfaces ask for who stands: `.xyz` its middle.
+    probe_rest: [4]f32 = @splat(0),
+    /// `.xyz` how far that reaches from there, in the level's steps, `.w` 0 for who stands and 1 for who walks.
+    probe_reach: [4]f32 = @splat(0),
 };
 
 comptime {
-    std.debug.assert(@sizeOf(EnvUniforms) == 1040);
+    std.debug.assert(@sizeOf(EnvUniforms) == 1072);
     std.debug.assert(@offsetOf(EnvUniforms, "sky_zenith") == 64);
     std.debug.assert(@offsetOf(EnvUniforms, "lighting") == 128);
     std.debug.assert(@offsetOf(EnvUniforms, "fog_color") == 144);

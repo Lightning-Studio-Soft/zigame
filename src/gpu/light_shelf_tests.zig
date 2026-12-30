@@ -666,6 +666,18 @@ test "light_shelf: takes_over: where finer probes take over no wall gets lighter
         .{ "up to a window, the wall under its sill", .low, true, .{ -5.8, 1.5, 0.2 }, .{ -0.8, 1.5, 0.2 }, 0 },
         // The sill hides that wall from who stands close by.
         .{ "away from a window, the wall under its sill", .low, true, .{ 1, 1.5, 0.2 }, .{ -5.8, 1.5, 0.2 }, 1.5 },
+        // Whoever stands sees farther with the finest probes, and that wall is where they end.
+        .{ "setting off away from a window, 5 m from it", .low, true, .{ -2.8, 1.5, 0.2 }, .{ -4, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a window, 5.5 m from it", .low, true, .{ -3.3, 1.5, 0.2 }, .{ -4.5, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a window, 6 m from it", .low, true, .{ -3.8, 1.5, 0.2 }, .{ -5, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a window, 6.5 m from it", .low, true, .{ -4.3, 1.5, 0.2 }, .{ -5.5, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 5 m from it", .low, true, .{ -2.8, 1.5, 0.2 }, .{ -1.6, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 5.5 m from it", .low, true, .{ -3.3, 1.5, 0.2 }, .{ -2.1, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 6 m from it", .low, true, .{ -3.8, 1.5, 0.2 }, .{ -2.6, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 6.5 m from it", .low, true, .{ -4.3, 1.5, 0.2 }, .{ -3.1, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a sofa, 5.5 m from it", .medium, false, .{ 0.8, 1.65, 2 }, .{ 0.8, 1.65, 3.2 }, 0 },
+        .{ "setting off away from a sofa, 5.8 m from it", .medium, false, .{ 0.8, 1.65, 2.3 }, .{ 0.8, 1.65, 3.4 }, 0 },
+        .{ "setting off away from a sofa, 6.2 m from it", .medium, false, .{ 0.8, 1.65, 2.7 }, .{ 0.8, 1.65, 3.6 }, 0 },
         .{ "up to a sofa, the wall beside its arm", .medium, false, .{ 0.8, 1.65, 3.4 }, .{ 0.97, 1.65, 0.4 }, 0 },
     }) |walk| {
         const words, const quality, const in_long, const begins, const ends, const hidden = walk;

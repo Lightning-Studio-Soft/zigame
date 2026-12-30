@@ -1698,6 +1698,54 @@ test "light_probes: who walks sees no level give way to the next at once" {
     }
 }
 
+test "light_probes: who stands has all of the finest level, and no end of it that they see moves when they set off" {
+    const device = try headless.sharedDevice();
+    const step = 1.4 / 60.0;
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for (0..3) |axis| {
+        const size: f32 = @floatFromInt(quality.shape().size[axis]);
+        var fastest: f32 = 0;
+        // They set off from eight places between two steps of the level, one way and the other. Up and down they only walk towards what
+        // they see: nobody climbs backwards.
+        for (0..if (axis == 1) 16 else 32) |start| {
+            var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+            defer probes.deinit();
+            var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
+            const spacing = probes.spacingOf(0);
+            const way: f32 = if (start % 16 < 8) 1 else -1;
+            const looks: f32 = if (start < 16) way else -way;
+            probes.looks[axis] = looks;
+            var eye = [3]f32{ 0.3, 1.2, 0.7 };
+            eye[axis] += @as(f32, @floatFromInt(start % 8)) / 8 * light_probes.strides[axis] * spacing;
+            var was: f32 = 0;
+            var pace: f32 = 0;
+            // A second at rest, two and a half of walking, two at rest.
+            for (0..330) |picture| {
+                const walks = picture >= 60 and picture < 210;
+                if (walks) eye[axis] += step * way;
+                probes.follow(eye);
+                probes.describe(&uniforms);
+                // The ends of what the level's probes answer for, and of the parts for who stands and who walks.
+                const lowest = @as(f32, @floatFromInt(probes.levels[0].low[axis])) + light_probes.shift[axis] + 0.25;
+                const holds = if (looks > 0) lowest + size - 1.5 else lowest;
+                const end = uniforms.probe_rest[axis] / spacing + looks * uniforms.probe_reach[axis];
+                const walking = eye[axis] / spacing + looks * (size / 2 - 0.75 - light_probes.sway[axis]);
+                if (picture == 59 or picture == 329) try testing.expectApproxEqAbs(holds, end, 0.01);
+                try testing.expect((holds - end) * looks > -0.01);
+                if (axis != 1) try testing.expect((holds - walking) * looks > -0.01);
+                // Once somebody has walked two steps the part for who stands counts for nothing, and is anywhere.
+                if (walks and @max(pace, uniforms.probe_reach[3]) < 1) fastest = @max(fastest, @abs(end - was) * spacing / step);
+                was = end;
+                pace = uniforms.probe_reach[3];
+                if (picture == 209) try testing.expectEqual(1, pace);
+            }
+            try testing.expectEqual(0, pace);
+        }
+        // It used to come in ten times as fast as they walked, and before every step of the level.
+        say("{t}, along {d}: the end of the finest level that somebody sees runs {d:.2} times as fast as they walk\n", .{ quality, axis, fastest });
+        try testing.expect(fastest < 0.05);
+    };
+}
+
 test "light_probes: who comes in from a level's rim learns again, and nobody else" {
     const device = try headless.sharedDevice();
     for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| {

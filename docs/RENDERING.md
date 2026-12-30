@@ -4979,12 +4979,23 @@ the camera's side of it. It takes the eight probes around the point, each by how
   them far off in the sun brings the day into a shed, but at least a fifth of what the surest has
   (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
   claim, or the day comes under a low stage. So it is in the picture; a ray takes all grids in one sum.
-- **The finest grid takes over at the pace somebody walks.** Its share grows across the last eighth of its width (`PROBE_FADE`), by the
-  square of how far in the place is. Finer probes see more of a place and count several times as much, so evenly across one step half of
-  all that changes had changed within a hand's breadth: the wall beside a sofa went dark in a third of a second. Up and down it is one
-  step, for a grid is half as high as it is wide, and at `low` a ceiling would have next to nothing of the finest.
-  - ⚠ A grid moves a whole step at once, and what surfaces ask of the finest is no larger while it is ahead (`LightProbes.describe`): it
-    would have to give those rows up again before it moves, and its edge ran over the walls ten times as fast as who walked by.
+- **The finest grid takes over at the pace somebody walks.** For them its share grows evenly across the last eighth of its width
+  (`PROBE_FADE`). Across less than half as much, half of all that changes had changed within a hand's breadth, and the wall beside a sofa
+  went dark in a third of a second. Up and down it is one step, for a grid is half as high as it is wide, and at `low` a ceiling would
+  have next to nothing of the finest. ⚠ Not wider than it has to be: the next grid is surely right less often, and each place that asks
+  it costs more.
+  - ⚠ A grid moves a whole step at once, so while somebody walks surfaces ask no more of the finest than it has wherever it lies
+    (`LightProbes.describe`). When it had more while it was ahead it had to give those rows up again before it moved, and its edge ran
+    over the walls ten times as fast as who walked by.
+  - Who stands has all of it, up to where it ends (`probe_rest`, `probe_reach`): it knows what a door seven metres away does sooner than
+    the next grid, and the gap over a cupboard five metres away was 42 of 255 too light with that one's light. Over their first two steps
+    somebody who sets off passes from this part to the one for who walks, and within a second and a half of standing back
+    (`LightProbes.reachOut`). ⚠ Its ends stay where they are in the world meanwhile, or a wall changes at a stroke. Who walks backwards
+    sees the far end, which would go along with the grid: so the grid waits with its move until they have passed over (`longest_wait`).
+  - In the picture of the light each texel in between asks one of the two grids, not both: which one goes by its place among the sixteen
+    that share their light, and together they have as much of each as if all had asked both (`probe_picks_from`). Asking both cost up to
+    1.1 ms on an M5 in a furnished room at 1920 x 1080, for its far wall lies there. ⚠ Each of the sixteen goes over across a
+    sixteenth of the way: at once, a whole wall that somebody walks straight up to changed by a sixteenth from picture to picture.
   - ⚠ A probe's own rays have all of it (`PROBE_TOLD`). By the part that surfaces ask, probes in a dark corridor learned from the next
     grid, which has the light of the lit rooms beside it: for who ran through, its floor was up to 23 of 255 too light.
   - ⚠ The wider grids give way across one step, evenly. Past them rays light a place, and few of those find much of many lamps: a wall
