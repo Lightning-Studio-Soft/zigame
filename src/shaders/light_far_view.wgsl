@@ -9,7 +9,8 @@ struct ProbeFarView {
     // .x the pictures so far, .y the rays of a texel at most, .z how often one that looks around itself does, more than once
     // in a picture alone, in which all of them do, .w how many rays there are for all.
     now: vec4<u32>,
-    // As `moved.w`, for the light: .x where it changes, .y where one has just become another, and .z where nothing does.
+    // As `moved.w`, for the light: .x where it changes, .y where one has just become another, and .z where nothing does. And .w after
+    // how many pictures a texel asks again.
     ages: vec4<f32>,
     // Where that is, from the eye, and how far from there. 0 past the last.
     leaps: array<vec4<f32>, 8>,
@@ -87,9 +88,8 @@ const PROBE_FAR_SOON: f32 = 0.25;
 // How much of the light of a place rays have, in x: all of it where only the wide grids know the place, up to where nobody asks
 // any more. And in y how far it is past the last of them, to any distance: there the sky has the open ground.
 fn probe_far_share(place: vec3<f32>) -> vec2<f32> {
-    let last = env.probe_size.w - 1.0;
     let ends = 1.0 - smoothstep(PROBE_FAR_ENDS.x, PROBE_FAR_ENDS.y, length(place - contact.eye.xyz));
-    return vec2<f32>(probe_far_past(PROBE_FAR_STEP, place) * ends, 1.0 - probe_within(last, place));
+    return vec2<f32>(probe_far_past(PROBE_FAR_STEP, place) * ends, probe_past(place));
 }
 
 // What rays say of the light so many metres away, where the wide grids have `share` of it. What has just come into view has few
@@ -140,6 +140,18 @@ fn probe_far_open(sky: f32, faces: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(PROBE_FAR_COVERED.x, PROBE_FAR_COVERED.y, covered);
 }
 
+// The age of a texel (`probe_aged` in light_picture.wgsl).
+fn probe_age(texel: vec4<u32>) -> u32 {
+    return ((texel.x >> 15u) & 1u) | ((texel.x >> 30u) & 2u) | ((texel.y >> 13u) & 4u) | ((texel.y >> 28u) & 8u);
+}
+
+// Beside its age: it has what the picture before had, and with it the light of what is far away.
+const PROBE_TAKEN_OVER: u32 = 8u;
+
+fn probe_taken_over(texel: vec4<u32>) -> bool {
+    return (probe_age(texel) & PROBE_TAKEN_OVER) != 0u;
+}
+
 // Whether the rule for those seen from indoors holds for one, by its first word.
 fn probe_far_within(first: u32) -> bool {
     return (first & PROBE_FAR_WITHIN) != 0u;
@@ -159,6 +171,34 @@ fn probe_far_rays(first: u32, most: u32, turn: u32) -> u32 {
     return select(rays, 1u, probe_far_within(first) && (turn & PROBE_FAR_STILL) == 0u);
 }
 
+// What a texel's rays have found has beside it how many they were, and for how many pictures it is known, fewer than this: no turn is
+// longer (`probe_far_share_of`).
+const PROBE_FAR_AGES: u32 = 32u;
+
+// As one number that a half float holds whole, up to 2,048. A window's texel sends at most eight rays for each of the four pictures since it
+// last asked, and one in a still picture sixty-four at once, which nobody keeps.
+fn probe_far_said(rays: u32, age: u32) -> f32 {
+    return f32(rays * PROBE_FAR_AGES + min(age, PROBE_FAR_AGES - 1u));
+}
+
+// The same a picture later. ⚠ What is older than an age can tell is no find any more: one that had just come into view took what was found
+// minutes ago, by a lamp that had gone out since.
+fn probe_far_later(said: u32) -> f32 {
+    let age = said % PROBE_FAR_AGES + 1u;
+    return probe_far_said(select(0u, said / PROBE_FAR_AGES, age < PROBE_FAR_AGES), age);
+}
+
+// How many pictures ago one on the list has sent its last ones, up to sixteen: as the signs of the light of its mirror, in its last
+// two words, which is never less than nothing.
+fn probe_far_since(first: vec4<u32>) -> u32 {
+    return (((first.z >> 15u) & 1u) | ((first.z >> 30u) & 2u) | ((first.w >> 13u) & 4u) | ((first.w >> 28u) & 8u)) + 1u;
+}
+
+fn probe_far_with_since(mirror: vec2<u32>, since: u32) -> vec2<u32> {
+    let age = clamp(since, 1u, 16u) - 1u;
+    return (mirror & vec2<u32>(0x7fff7fffu)) | vec2<u32>(((age & 1u) << 15u) | ((age & 2u) << 30u), ((age & 4u) << 13u) | ((age & 8u) << 28u));
+}
+
 // Which of the sixty-four a texel is, so that those beside each other have numbers far apart.
 fn probe_far_number(cell: vec2<u32>) -> u32 {
     let x = cell.x & 7u;
@@ -169,20 +209,35 @@ fn probe_far_number(cell: vec2<u32>) -> u32 {
 
 // In one of how many pictures it has its turn, if the others have theirs in one of `share`. Seen from indoors half as often, and
 // close to something that glows in every other one at most: each of its rays finds it, and such places are much of the picture. In
-// the upper half of `share` it is said for those that aren't known for long.
+// the upper half of `share` it is said for those that aren't known for long, and in the byte above the first after how many pictures a
+// texel asks again.
 fn probe_far_share_of(first: u32, share: u32, turn: u32) -> u32 {
-    let known = select(share & 0xffffu, share >> 16u, (first & PROBE_FAR_YOUNG) != 0u);
+    let known = select(share & 0xffu, share >> 16u, (first & PROBE_FAR_YOUNG) != 0u);
     if ((turn & PROBE_FAR_STILL) != 0u) {
         return known;
     }
     return select(known << u32(probe_far_within(first)), max(known, 2u), probe_far_is_close(first));
 }
 
-// Whether one has its turn in this picture, `share` of them until all had one. Those of a block of sixteen by sixteen have it
-// together: what eight by eight of them find then is gathered at once, and in the other pictures nothing is. One that nobody
-// has seen yet has nothing to show until then.
-fn probe_far_turns(cell: vec2<u32>, first: u32, share: u32, turn: u32) -> bool {
-    return (first & PROBE_FAR_FIRST) != 0u || ((probe_far_number(cell >> vec2<u32>(4u)) ^ turn) & (probe_far_share_of(first, share, turn) - 1u)) == 0u;
+// For how many pictures one on the list has rays to send now, in x, and the number of the last of them in y. If every texel asked
+// in every picture each would have its turn in one of `share`, those of a block of sixteen by sixteen together: what eight by
+// eight of them find then is gathered at once, and in the other pictures nothing is. One that nobody has seen yet has nothing to
+// show until then, and has its rays at once.
+// ⚠ One that asks sends those that have become due since it last did, the very same, and none of them twice. A chimney far away
+// whose light still changed asked in three pictures of four, had the same ray each time and counted it three times: it had found
+// nothing, and the chimney went black.
+fn probe_far_due(cell: vec2<u32>, first: vec4<u32>, shares: u32, turn: u32) -> vec2<u32> {
+    let share = probe_far_share_of(first.x, shares, turn);
+    let now = turn & ~PROBE_FAR_STILL;
+    if ((first.x & PROBE_FAR_FIRST) != 0u) {
+        return vec2<u32>(1u, now / share);
+    }
+    let own = i32(now) - i32(probe_far_number(cell >> vec2<u32>(4u)) & (share - 1u));
+    // It may not have been on the list for a while.
+    let since = i32(min(probe_far_since(first), max((shares >> 8u) & 0xffu, share)));
+    let turns = firstTrailingBit(share);
+    let last = own >> turns;
+    return vec2<u32>(u32(last - max((own - since) >> turns, -1)), u32(max(last, 0)));
 }
 
 // Light is never below nothing: its three signs say how much of it is left without a lucky find, by how many halvings.
@@ -223,4 +278,11 @@ fn probe_far_rests(cell: vec2<u32>, place: vec3<f32>) -> bool {
     }
     let turn = probe_far_view.now.x;
     return ((turn ^ (turn >> 2u) ^ (cell.x >> 3u)) & 1u) != 0u || (((turn >> 1u) ^ (turn >> 3u) ^ (cell.y >> 3u)) & 1u) != 0u;
+}
+
+// How many pictures ago it had its last turn (`probe_far_due`), and after how many it has one.
+fn probe_far_since_turn(cell: vec2<u32>, first: vec4<u32>, shares: u32, turn: u32) -> vec2<u32> {
+    let share = probe_far_share_of(first.x, shares, turn);
+    let own = (turn & ~PROBE_FAR_STILL) - (probe_far_number(cell >> vec2<u32>(4u)) & (share - 1u));
+    return select(vec2<u32>(own & (share - 1u), share), vec2<u32>(0u), (first.x & PROBE_FAR_FIRST) != 0u);
 }

@@ -45,10 +45,27 @@ fn probe_packed(texel: ProbeTexel) -> vec4<u32> {
 // The light of a texel that hasn't asked for any: no number there is (`probe_fill`).
 const PROBE_WAITS: u32 = 0xffffffffu;
 
+// In how many pictures a texel has had this light, up to 15: where the signs of its four numbers would be, for none is
+// less than nothing (`probe_kept` in light_keep.wgsl).
+fn probe_aged(texel: vec4<u32>, age: u32) -> vec4<u32> {
+    return vec4<u32>((texel.x & 0x7fff7fffu) | ((age & 1u) << 15u) | ((age & 2u) << 30u), (texel.y & 0x7fff7fffu) | ((age & 4u) << 13u) | ((age & 8u) << 28u), texel.zw);
+}
+
+// The age itself, and beside it: one that asked out of its turn, for nothing was known of it or its light goes on changing.
+const PROBE_AGES: u32 = 3u;
+const PROBE_OUT_OF_TURN: u32 = 4u;
+// In place of an age: it has just come into view and has its light from rays, of which there are few until then. ⚠ Taken over
+// like any other light, what they happened to find stood on a post for three pictures while one turned past it.
+const PROBE_UNSURE: u32 = 1u;
+
+fn probe_unpacked_faces(told: u32) -> vec3<f32> {
+    return normalize(probe_unfold(vec2<f32>((vec2<u32>(told) >> vec2<u32>(0u, 12u)) & vec2<u32>(0xfffu)) * (2.0 / 4094.0) - 1.0));
+}
+
 fn probe_unpacked(texel: vec4<u32>) -> ProbeTexel {
     let parts = vec3<f32>((vec3<u32>(texel.w) >> vec3<u32>(16u, 24u, 31u)) & vec3<u32>(0xffu, 0x7fu, 1u)) / vec3<f32>(255.0, 127.0, 1.0);
-    let faced = vec2<f32>((vec2<u32>(texel.z) >> vec2<u32>(0u, 12u)) & vec2<u32>(0xfffu)) * (2.0 / 4094.0) - 1.0;
-    return ProbeTexel(vec4<f32>(unpack2x16float(texel.x), unpack2x16float(texel.y)), normalize(probe_unfold(faced)), unpack2x16float(texel.w).x, parts.x, parts.y, parts.z, f32(texel.z >> 24u) / 255.0);
+    let light = vec4<f32>(unpack2x16float(texel.x & 0x7fff7fffu), unpack2x16float(texel.y & 0x7fff7fffu));
+    return ProbeTexel(light, probe_unpacked_faces(texel.z), unpack2x16float(texel.w).x, parts.x, parts.y, parts.z, f32(texel.z >> 24u) / 255.0);
 }
 
 // The direction of a texel of what a probe knows.
@@ -368,9 +385,12 @@ fn probe_begins(pick: ProbePick, first: vec2<i32>) -> f32 {
     return max(pick.line + dot(pick.slope, vec2<f32>(first - pick.pixel)), 0.1 * pick.line);
 }
 
+// Whether the texel has the light of the sky and no other, which is known without a question.
+var<private> probe_sky_alone: bool;
+
 // What one of a texel's surfaces has, into the picture: the first all that a texel says, and of the second its light
 // and where it is. `alone` is one that has nobody around it to share with, and `whole` one that looks all around itself.
-fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, turn: i32, alone: bool, whole: bool) {
+fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, turn: i32, alone: bool, whole: bool, later: u32) -> u32 {
     let right_of = normalize(contact.ray_across.xyz);
     let up_of = normalize(contact.ray_up.xyz);
     let depth = contact_depth_at(pick.pixel);
@@ -407,8 +427,8 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
     // asks for side by side goes by how many registers that takes at its most.
     let begins = probe_begins(pick, first);
     let hides = (1.0 - free.w) * select(1.0, 1.0 - PROBE_NARROW_HAS, alone);
-    let texel_waits = u32(texel.x) | (u32(texel.y) << 14u) | (u32(count - 1) << 28u);
-    let pixel_waits = u32(pick.pixel.x) | (u32(pick.pixel.y) << 16u);
+    let texel_waits = u32(texel.x) | (u32(texel.y) << 14u) | ((u32(count - 1) | (later & (PROBE_LATER_AROUND | PROBE_LATER_KNOWN))) << 28u);
+    let pixel_waits = u32(pick.pixel.x) | (u32(pick.pixel.y) << 14u) | (probe_first_age(texel, later, alone || turn != 0) << 28u);
     let normal_waits = pack2x16snorm(probe_fold(normal));
     // Which way the light leans follows from `probe_tilts` by six numbers.
     let ways = probe_ways(probe_tilts_at);
@@ -416,9 +436,13 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
     let leans_one = pack2x16float(vec2<f32>(dot(ways[0], frame.one), dot(ways[0], frame.other)));
     let leans_other = pack2x16float(vec2<f32>(dot(ways[1], frame.one), dot(ways[1], frame.other)));
     let leans_least = pack2x16float(vec2<f32>(dot(lies, frame.one), dot(lies, frame.other)));
-    let found = probe_light(contact.eye.xyz + place + nearer, faces, free.xyz, mirror, turn == 0, back, wide);
+    // Level ground in the open far out has the sky, and needn't ask for it (`probe_keep_open`).
+    var found = ProbeLight(vec4<f32>(0.0, 0.0, 0.0, 0.5 + 0.5 * normal.y), vec4<f32>(0.0, 0.0, 0.0, 1.0), 1.0, 1.0);
+    if (!probe_sky_alone) {
+        found = probe_light(contact.eye.xyz + place + nearer, faces, free.xyz, mirror, turn == 0, back, wide);
+    }
     if (PROBE_PLAIN && probe_asks_on) {
-        return;
+        return texel_waits & ~(1u << 28u);
     }
     // What is a pixel or two wide has lit things right beside it, which light it as well.
     let left = 1.0 - hides * (0.5 + 0.5 * found.seen);
@@ -431,10 +455,11 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
         // And from where it mirrors. What a dull one shows comes from as wide around as its light.
         var shown = left;
         if (!pick.dull) {
-            // `towards` once more: held from above it would take three registers.
-            shown = probe_open_mirror(to, vec2<i32>((vec2<u32>(pixel_waits) >> vec2<u32>(0u, 16u)) & vec2<u32>(0xffffu)), place, around, normalize(back), mirror, contact_metres(depth));
+            // `towards` once more, the depth and the place: held from above they would take seven registers.
+            let pixel = vec2<i32>((vec2<u32>(pixel_waits) >> vec2<u32>(0u, 14u)) & vec2<u32>(0x3fffu));
+            shown = probe_open_mirror(to, pixel, probe_open_place(vec2<f32>(pixel), probe_open_line_at(pixel)), around, normalize(back), mirror, contact_metres(contact_depth_at(pixel)));
         }
-        textureStore(probe_made_texel, to, probe_packed(ProbeTexel(vec4<f32>(found.matte.rgb, found.share), around, begins, left, shown, f32(texel_waits >> 28u), found.matte.w)));
+        textureStore(probe_made_texel, to, probe_aged(probe_packed(ProbeTexel(vec4<f32>(found.matte.rgb, found.share), around, begins, left, shown, f32((texel_waits >> 28u) & 1u), found.matte.w)), pixel_waits >> 28u));
         textureStore(probe_made_mirror, to, found.mirror);
         // How much more light it has, as a share, with a normal that leans to either side, and how much
         // brighter what it mirrors is.
@@ -448,8 +473,10 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
         textureStore(probe_made_way, to, vec4<f32>(leans, brighter));
     } else {
         textureStore(probe_made_mirror, below, found.matte * left);
-        textureStore(probe_made_way, below, vec4<f32>(probe_fold(around), begins, found.share));
+        // The share is a hair less than none at times, and with the age beside it that would be another age and twice all.
+        textureStore(probe_made_way, below, vec4<f32>(probe_fold(around), begins, saturate(found.share) + 2.0 * f32((pixel_waits >> 28u) & PROBE_AGES)));
     }
+    return 0u;
 }
 
 // A texel that shows the sky: nothing is so near that this is its light.
@@ -459,10 +486,11 @@ fn probe_tell_none(texel: vec2<i32>) {
     textureStore(probe_made_way, texel, vec4<f32>(0.0));
 }
 
-// Which of a listed texel's surfaces is still to be asked for: its second one, or its first; and whether there are
-// others around it that show that.
+// Which of a listed texel's surfaces is still to be asked for: its second one, or its first; whether there are
+// others around it that show that; and whether the picture before had it.
 const PROBE_LATER_SECOND: u32 = 1u;
 const PROBE_LATER_AROUND: u32 = 2u;
+const PROBE_LATER_KNOWN: u32 = 4u;
 
 fn probe_list(texel: vec2<i32>, later: u32) {
     let told = vec2<u32>(texel);
@@ -470,10 +498,13 @@ fn probe_list(texel: vec2<i32>, later: u32) {
 }
 
 // One whose light the plain ones couldn't tell: it asks as they do, from the beginning.
-fn probe_list_sharing(texel: vec2<i32>, around: bool) {
+fn probe_list_sharing(texel: vec2<i32>, later: u32) {
     let told = vec2<u32>(texel);
+    probe_list_told(told.x | (told.y << 14u) | (later << 28u));
+}
+fn probe_list_told(told: u32) {
     let place = arrayLength(&probe_few_found.texels) - 1u - atomicAdd(&probe_few_found.sharing, 1u);
-    probe_few_found.texels[place] = told.x | (told.y << 14u) | select(0u, PROBE_LATER_AROUND << 28u, around);
+    probe_few_found.texels[place] = told;
 }
 
 // How many of the four texels beside one that waits show its surface, in x, and how many show anything:
@@ -509,11 +540,24 @@ fn probe_wait(texel: vec2<i32>) {
     let clutter = beside.y > 2 && probe_clutter(picks, fellows, metres);
     let asks = !clutter && (alone || beside.x < 2);
     let count = select(picks.count, 1, clutter);
-    if (count > 1) {
-        probe_list(texel, PROBE_LATER_SECOND);
-    }
+    var kept = ProbeKept(PROBE_KEEP_NONE, false, vec2<i32>(0), 0u);
     if (asks) {
-        probe_list(texel, select(PROBE_LATER_AROUND, 0u, alone));
+        kept = probe_keeps(first, pick, false, alone);
+    }
+    if (count > 1) {
+        let second = probe_keeps(first, picks.all[1], true, true);
+        kept.state = select(second.state, probe_keeps_both(kept, second), asks);
+        if (kept.state == PROBE_KEEP_HAS) {
+            probe_take_second(texel, first, picks.all[1], second);
+        } else {
+            probe_list(texel, PROBE_LATER_SECOND | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN));
+        }
+    }
+    if (asks && kept.state == PROBE_KEEP_HAS) {
+        probe_take(texel, first, pick, count, kept);
+    } else if (asks) {
+        probe_keep_had(texel, kept);
+        probe_list(texel, select(PROBE_LATER_AROUND, 0u, alone) | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN));
     } else {
         let told = probe_packed(ProbeTexel(vec4<f32>(0.0), pick.around, probe_begins(pick, first), 0.0, 0.0, f32(count - 1), 0.0));
         textureStore(probe_made_texel, texel, vec4<u32>(PROBE_WAITS, told.yzw));
@@ -529,12 +573,14 @@ fn cs_probe_picture(@builtin(global_invocation_id) id: vec3<u32>) {
         texel.x = 2 * texel.x + (texel.y & 1);
         let other = vec2<i32>(texel.x ^ 1, texel.y);
         if (all(other < sides)) {
+            textureStore(probe_made_had, other, vec4<u32>(PROBE_HAD_NONE));
             probe_wait(other);
         }
     }
     if (any(texel >= sides)) {
         return;
     }
+    textureStore(probe_made_had, texel, vec4<u32>(PROBE_HAD_NONE));
     let first = texel * probe_texel_pixels();
     let picks = probe_picks(first, probe_texel_pixels());
     if (picks.count == 0) {
@@ -546,20 +592,61 @@ fn cs_probe_picture(@builtin(global_invocation_id) id: vec3<u32>) {
     let fellows = probe_shared(pick, metres);
     let alone = fellows < PROBE_ALONE;
     let clutter = probe_clutter(picks, fellows, metres);
-    if (!clutter && picks.count > 1) {
-        probe_list(texel, PROBE_LATER_SECOND);
+    let count = select(picks.count, 1, clutter);
+    var kept = probe_keeps(first, pick, false, alone);
+    if (count > 1) {
+        let second = probe_keeps(first, picks.all[1], true, true);
+        kept.state = probe_keeps_both(kept, second);
+        if (kept.state == PROBE_KEEP_HAS) {
+            probe_take_second(texel, first, picks.all[1], second);
+        } else {
+            probe_list(texel, PROBE_LATER_SECOND | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN));
+        }
     }
+    if (kept.state == PROBE_KEEP_HAS) {
+        probe_take(texel, first, pick, count, kept);
+        return;
+    }
+    probe_keep_had(texel, kept);
+    let later = select(PROBE_LATER_AROUND, 0u, alone) | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN);
     if (!clutter && alone) {
-        probe_list(texel, 0u);
-    } else {
-        // The four looks to the sides of what mirrors are none of the plain ones.
-        probe_asks_on = PROBE_PLAIN && pick.turns;
-        if (!probe_asks_on) {
-            probe_ask(texel, first, pick, select(picks.count, 1, clutter), 0, alone, false);
-        }
-        if (probe_asks_on) {
-            probe_list_sharing(texel, !alone);
-        }
+        probe_list(texel, later);
+        return;
+    }
+    let open = probe_keep_open(probe_open_place(vec2<f32>(first), probe_begins(pick, first)), pick.around);
+    if (!open && probe_plain_fails(pick)) {
+        probe_list_sharing(texel, later);
+        return;
+    }
+    let told = vec2<u32>(texel);
+    probe_asks_found.texels[atomicAdd(&probe_asks_found.count, 1u)] = told.x | (told.y << 14u) | ((later | select(0u, PROBE_ASKS_ONE, count == 1) | select(0u, PROBE_ASKS_OPEN, open)) << 28u);
+}
+
+// Whether the plain looks (`PROBE_PLAIN`) surely can't tell what a pixel shows, so it needn't be asked for twice: where its
+// normal map turns what it mirrors, and past the last grid. Outdoors that is half of the picture and more.
+fn probe_plain_fails(pick: ProbePick) -> bool {
+    return pick.turns || probe_past(contact.eye.xyz + probe_open_place(vec2<f32>(pick.pixel), pick.line)) > 0.0;
+}
+
+// Those that share what they find, side by side: most of them, with the plain looks.
+@compute @workgroup_size(PROBE_FEW_GROUP)
+fn cs_probe_asks(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = probe_few_at(id);
+    if (at >= probe_few[0]) {
+        return;
+    }
+    let told = probe_few[at + 2u];
+    let texel = vec2<i32>(vec2<u32>(told, told >> 14u) & vec2<u32>(0x3fffu));
+    let first = texel * probe_texel_pixels();
+    let picks = probe_picks(first, probe_texel_pixels());
+    let pick = picks.all[0];
+    let later = told >> 28u;
+    let alone = (later & PROBE_LATER_AROUND) == 0u;
+    probe_asks_on = false;
+    probe_sky_alone = (later & PROBE_ASKS_OPEN) != 0u;
+    let again = probe_ask(texel, first, pick, select(picks.count, 1, (later & PROBE_ASKS_ONE) != 0u), 0, alone, false, later);
+    if (probe_asks_on) {
+        probe_list_told(again);
     }
 }
 
@@ -594,7 +681,7 @@ fn cs_probe_few(@builtin(global_invocation_id) id: vec3<u32>) {
     // what it finds with those around it, as if it had been asked there. If there are none it is one of many things
     // a few pixels large, and stands for all of them.
     let alone = (later & PROBE_LATER_AROUND) == 0u;
-    probe_ask(texel, first, pick, select(picks.count, 1, shares && alone), i32(later & PROBE_LATER_SECOND), alone, !shares);
+    _ = probe_ask(texel, first, pick, select(picks.count, 1, shares && alone), i32(later & PROBE_LATER_SECOND), alone, !shares, later);
 }
 
 // ─── What is far away ──────────────────────────────────────────────────────
@@ -604,8 +691,9 @@ fn cs_probe_few(@builtin(global_invocation_id) id: vec3<u32>) {
 // light is new and what it mirrors so far; and all it says so far (`ProbeTexel`).
 struct ProbeFar {
     count: atomic<u32>,
-    rays: u32,
-    // Until it is known, how many of them have just come into view.
+    // Until it is known how many rays each gets, how many are taken over and would be on the list if every texel asked.
+    rays: atomic<u32>,
+    // And until it is known how they share, how many of those that ask have just come into view.
     share: atomic<u32>,
     turn: u32,
     texels: array<vec4<u32>>,
@@ -627,6 +715,7 @@ struct ProbeFar {
 @group(1) @binding(30) var probe_far_known: texture_2d<f32>;
 @group(1) @binding(31) var probe_far_lit: texture_2d<f32>;
 @group(1) @binding(32) var probe_far_tests_before: texture_2d<u32>;
+@group(1) @binding(38) var probe_made_far_before: texture_2d<f32>;
 
 // What something else says for a surface that is too small for any of its own.
 const PROBE_FAR_OTHERS: f32 = 0.001;
@@ -667,8 +756,8 @@ const PROBE_FAR_WITHIN_COUNTS: vec2<f32> = vec2<f32>(8.0, 500.0);
 // dark behind it too, all the time one ran.
 const PROBE_FAR_WITHIN_NEARER: f32 = 16.0;
 // As how many rays the light of the probes counts beside a place that has some, where a lamp lights and nearer than the wide grids: of all that
-// are known, and of those of one picture.
-const PROBE_FAR_PROBES: vec2<f32> = vec2<f32>(512.0, 32.0);
+// are known, and of those of one turn. ⚠ One more than a texel of a window ever sends (`probe_far_said`), and by that it is known.
+const PROBE_FAR_PROBES: vec2<f32> = vec2<f32>(512.0, 33.0);
 // How many of its rays a place keeps that nothing glowing was close to, once a light beside it leaps: they know the light of before, and with all
 // of them the wall under the roof over a sign was too dark for half a second after it came on. With none it came back in patches where it blinks.
 const PROBE_FAR_KEPT: f32 = 24.0;
@@ -918,6 +1007,67 @@ fn probe_far_leapt(place: vec3<f32>) -> bool {
     return leapt;
 }
 
+// What the picture before knew of a place, from the four around it: `looks` as `probe_far_known_before` has it, times how much
+// each counts, which `weights` adds up. And the one of them that counts most, if any does.
+struct ProbeFarKnown {
+    looks: vec3<f32>,
+    weights: f32,
+    // How much of that is of those that aren't known for long.
+    youth: f32,
+    nearest: vec2<i32>,
+};
+
+fn probe_far_knew(place: vec3<f32>, faces: vec3<f32>) -> ProbeFarKnown {
+    let there = place + probe_far_view.moved.xyz;
+    let seen = probe_far_seen(there);
+    var out = ProbeFarKnown(vec3<f32>(0.0), 0.0, 0.0, vec2<i32>(0));
+    var most = 0.0;
+    for (var corner = 0; corner < 4 && seen.z > 0.0; corner++) {
+        let row = i32(floor(seen.y)) + (corner >> 1u);
+        let before = probe_far_before(seen.x, row, corner & 1, there, faces);
+        let weight = before.counts * (1.0 - abs(seen.y - f32(row)));
+        if (weight > 0.0) {
+            let was = textureLoad(probe_far_known_before, before.cell, 0);
+            out.looks += weight * vec3<f32>(abs(was.y), was.z, 1.0) * was.w;
+            out.weights += weight;
+            out.youth += weight * f32(was.y < 0.0);
+            out.nearest = select(out.nearest, before.cell, weight > most);
+            most = max(most, weight);
+        }
+    }
+    return out;
+}
+
+// How much a picture takes from what rays found before it at a place, in the pictures between two turns as well: `newest`, by whether
+// something changes there, and `comes`, by how much nearer one is than before. `heard` where a light has changed.
+struct ProbeFarAge {
+    newest: f32,
+    comes: f32,
+    heard: bool,
+};
+
+// `first` tells whether it is seen from indoors or close to something that glows, and `reach` how far it asks around itself.
+fn probe_far_age(place: vec3<f32>, faces: vec3<f32>, line: f32, reach: f32, comes_soon: bool) -> ProbeFarAge {
+    // Two seconds of them are too few for a wall in the shade of a street: it looked stained, and stood still for good. So they last longer
+    // where nobody has heard of a change. ⚠ What this picture finds says nothing about that: of a small lamp most pictures find nothing.
+    var age = ProbeFarAge(probe_far_view.ages.z, 0.0, false);
+    for (var stir = 0; stir < 8 && probe_far_view.stirs[stir].w > 0.0; stir++) {
+        if (distance(place, probe_far_view.stirs[stir].xyz) < probe_far_view.stirs[stir].w) {
+            age.newest = probe_far_view.ages.x;
+            age.heard = true;
+        }
+    }
+    if (probe_far_leapt(place)) {
+        age.newest = probe_far_view.ages.y;
+        age.heard = true;
+    }
+    // Seen from afar the light before a garage lies on more of the lawn than it does, and who ran there came near with eight seconds of that.
+    let along = PROBE_FAR_ACROSS * probe_far_wide(line) * length(place) / max(abs(dot(place, faces)), 0.02 * length(place));
+    let nearer = 1.0 - length(place) / max(length(place + probe_far_view.moved.xyz), 1.0e-3);
+    age.comes = clamp(select(min(along, reach) / PROBE_FAR_SMALLER, PROBE_FAR_WITHIN_NEARER, comes_soon) * nearer, 0.0, 0.25);
+    return age;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) number: u32) {
     let around = probe_far_around(group.xy);
@@ -991,6 +1141,7 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     let brighter = probe_far_brighter(own.light.rgb);
     let tells = f32(says & 0xffu) / 255.0;
     let near_glow = select(0.0, tells, (says >> 31u) != 0u);
+    let over = !waits && probe_taken_over(raw);
     // Most of what is nearer than the wide grids stands in the open, and did in the picture before: that is all there is to know of it.
     if (wider <= 0.0 && near_glow <= 0.0 && brighter <= 0.0 && found.x <= 0.0 && seen.z > 0.0) {
         let row = i32(round(seen.y));
@@ -998,7 +1149,10 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
         let before = probe_far_before(seen.x, row, i32(fract(across) >= 0.5), there, own.faces);
         if (before.counts >= 0.5) {
             let was = textureLoad(probe_far_known_before, before.cell, 0);
-            if (was.y >= 0.0 && was.y < 0.5 * PROBE_FAR_COVERED.x && was.z > 0.75) {
+            // ⚠ One that is taken over has the light that rays found for it, not the probes'. The lawn beside a lit garage is dark that
+            // way and seems to ask for nothing, and what they know of it would be gone when it asks.
+            let has = over && textureLoad(probe_far_lit_before, before.cell, 0).w != 0.0;
+            if (!has && was.y >= 0.0 && was.y < 0.5 * PROBE_FAR_COVERED.x && was.z > 0.75) {
                 if (asks) {
                     let looks = found.z + was.w * (1.0 - probe_far_view.moved.w / PROBE_FAR_NEAR_LASTS);
                     let keeps = probe_far_rounded(vec4<f32>(0.0, (was.yz * was.w + vec2<f32>(0.0, found.y)) / max(was.w + found.z, 1.0e-6), min(looks, PROBE_FAR_MOST)), cell, probe_far_view.now.x);
@@ -1008,35 +1162,41 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
             }
         }
     }
-    var youth = 0.0;
-    var known = vec4<f32>(0.0);
-    var weights = 0.0;
-    for (var corner = 0; corner < 4 && seen.z > 0.0; corner++) {
-        let row = i32(floor(seen.y)) + (corner >> 1u);
-        let before = probe_far_before(seen.x, row, corner & 1, there, own.faces);
-        let weight = before.counts * (1.0 - abs(seen.y - f32(row)));
-        if (weight > 0.0) {
-            let was = textureLoad(probe_far_known_before, before.cell, 0);
-            known += weight * vec4<f32>(abs(was.y), was.z, 1.0, 0.0) * was.w;
-            weights += weight;
-            youth += weight * f32(was.y < 0.0);
-        }
-    }
+    let knew = probe_far_knew(place, own.faces);
     // Older ones count less and less, whether this picture has any or not.
-    let forgets = probe_far_view.moved.w / select(select(1.0, PROBE_FAR_NEAR_LASTS, wider <= 0.0), PROBE_FAR_WITHIN_LASTS, known.y < 0.5 * known.z);
-    let most = known.z / max(weights, 1.0e-6) * (1.0 - forgets);
+    let forgets = probe_far_view.moved.w / select(select(1.0, PROBE_FAR_NEAR_LASTS, wider <= 0.0), PROBE_FAR_WITHIN_LASTS, knew.looks.y < 0.5 * knew.looks.z);
+    let most = knew.looks.z / max(knew.weights, 1.0e-6) * (1.0 - forgets);
     let looks = found.z + most;
     if (looks <= 0.0) {
         return;
     }
-    let share = (found.xy + known.xy / max(known.z, 1.0e-6) * most) / looks;
-    let young = weights <= 0.0 || (youth > 0.5 * weights && probe_far_chance_at(cell) >= 1.0 / PROBE_FAR_YOUTH);
-    if (asks) {
+    let share = (found.xy + knew.looks.xy / max(knew.looks.z, 1.0e-6) * most) / looks;
+    let young = knew.weights <= 0.0 || (knew.youth > 0.5 * knew.weights && probe_far_chance_at(cell) >= 1.0 / PROBE_FAR_YOUTH);
+    // Somebody who walks brings places out to where only the wide grids are. One that is taken over there sends no rays, so it
+    // stays new and asks in the next picture. ⚠ Known from now on it would have one ray at a time in place of the eight of a new
+    // one, and a trunk kept the light of the fine grid until enough had come together.
+    let enters = over && knew.weights <= 0.0;
+    if (asks && !enters) {
         let keeps = probe_far_rounded(vec4<f32>(0.0, share, min(looks, PROBE_FAR_MOST)), cell, probe_far_view.now.x);
         // Nothing has no sign that is sure to come through.
         textureStore(probe_far_known_now, cell, vec4<f32>(own.line, select(keeps.y, -max(keeps.y, 6.2e-5), young), keeps.zw));
     }
-    let wide = probe_far_say(select(tells, probe_far_share(contact.eye.xyz + place).x, near_glow > 0.0), length(place), weights <= 0.0);
+    // One that is taken over has that light already. What is known there goes on, for when it asks, and from where the place was:
+    // it goes on for as long as the place is seen. Always from the nearest it would stay with the texel instead, while a crown
+    // passes behind a trunk by less than half a texel in each picture, and be seconds behind.
+    var since = 1u;
+    var by_probes = false;
+    if (asks && knew.weights > 0.0 && probe_far_view.ages.w > 1.0) {
+        // And what its own rays have found: one beside it that asks needs those of all around it. With only those that ask
+        // together it would have the same few of the sixty-four numbers every time, and what those few lack for good. One that asks
+        // keeps them too, for as long as no other ones are due (`probe_far_due`).
+        let made = textureLoad(probe_made_far_before, knew.nearest, 0);
+        let said = u32(made.w);
+        since = said % PROBE_FAR_AGES + 1u;
+        by_probes = said / PROBE_FAR_AGES == u32(PROBE_FAR_PROBES.y);
+        textureStore(probe_made_far, cell, vec4<f32>(made.rgb, probe_far_later(said)));
+    }
+    let wide = probe_far_say(select(tells, probe_far_share(contact.eye.xyz + place).x, near_glow > 0.0), length(place), knew.weights <= 0.0);
     // Nothing nearer than the wide grids is past the last one: there it is how unlike the light of the probes around it is, of what a lamp lights.
     let beside = f32((says >> 8u) & 0xffu) / 255.0;
     let is_near = wider < 0.45 && probe_far_from(PROBE_FAR_WIDE_STEP) < env.probe_size.w;
@@ -1069,34 +1229,55 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     let sheltered = max(by_grids, near_glow);
     // Seen from indoors rays have all the light that nobody answers for past the last of them, as that of a house front across the street: else
     // the sky would have it, in a closed hall as well. Less than half a hundredth is what the probes leave over (`probe_light`).
-    let nobody = wide * (1.0 - outdoors) * saturate(200.0 * min(own.light.w, past) - 1.0);
+    // One that is taken over has what rays found in that already, and there it goes by how far out it is alone.
+    let nobody = wide * (1.0 - outdoors) * saturate(200.0 * min(select(own.light.w, 1.0, over), past) - 1.0);
     let takes = vec2<f32>(sheltered, select(0.0, max(sheltered, nobody), past > 0.0));
     // Indoors the grids are asked with care (`PROBE_WARY`), and what they have is what is there, past the last of them as
     // well. In the open that would be the light of the last house on the way: there the sky has all that lies past them.
     let keeps = mix(1.0, min((1.0 - past) / max(1.0 - own.light.w, 1.0e-3), 1.0), outdoors - in_open);
     // Its second surface has the light on the way there, seen from the open as well.
     let keeps_second = mix(1.0, 1.0 - past, outdoors - in_open);
-    let is_right = max(takes.x, takes.y * past) < 0.01 && keeps > 0.99;
-    if (is_right && (own.second == 0.0 || keeps_second > 0.99)) {
-        // Those beside it that ask had only one side of what a lamp lights: the light at the edge of its patch ran along with who ran past.
-        if (asks && is_near && brighter > 0.0) {
-            textureStore(probe_far_lit_now, cell, vec4<f32>(own.light.rgb, -PROBE_FAR_PROBES.x));
-            textureStore(probe_made_far, cell, vec4<f32>(own.light.rgb, PROBE_FAR_PROBES.y));
-        }
-        return;
-    }
     // How much of the sky it sees, for lightning.
     let sky = mix(own.open, (1.0 - share.x) * (0.5 + 0.5 * own.faces.y), outdoors);
     let within = select(0u, PROBE_FAR_WITHIN, outdoors < 0.5);
-    if (!waits && !is_right) {
+    let kind = select(within, PROBE_FAR_LIT_CLOSE, is_close || is_leapt);
+    // What rays know of one that is taken over goes on as it does for one without a turn (`cs_probe_far_gather`).
+    var knows = false;
+    if (over && asks && knew.weights > 0.0) {
+        let glows = is_close || is_leapt;
+        let lit = probe_far_remembered(place, own.faces, glows && probe_far_leapt(place));
+        knows = lit.w > 0.0;
+        let age = probe_far_age(place, own.faces, own.line, reach * mix(1.0, PROBE_FAR_WIDER, probe_far_open(sky, own.faces)), probe_far_within(kind) || probe_far_is_close(kind));
+        let goes_on = probe_far_rounded(vec4<f32>(lit.rgb, lit.w * (1.0 - select(max(age.newest, age.comes), 0.0, glows))), cell, probe_far_view.now.x);
+        textureStore(probe_far_lit_now, cell, vec4<f32>(goes_on.rgb, select(-goes_on.w, goes_on.w, glows)));
+    }
+    let is_right = max(takes.x, takes.y * past) < 0.01 && (keeps > 0.99 || own.light.w >= 1.0);
+    if (is_right) {
+        // It counts among those that ask, though the light that rays found asks for none. ⚠ But not where all that is known is the light of the
+        // probes, as of the ground under a lamp, which never asks: with that half of the picture everybody had rays half as often, and the wall
+        // beside the lamp was darker for good.
+        atomicAdd(&probe_far_found.rays, u32(knows && !by_probes));
+        // Those beside it that ask had only one side of what a lamp lights: the light at the edge of its patch ran along with who ran past.
+        if (asks && !knows && is_near && brighter > 0.0) {
+            textureStore(probe_far_lit_now, cell, vec4<f32>(own.light.rgb, -PROBE_FAR_PROBES.x));
+            textureStore(probe_made_far, cell, vec4<f32>(own.light.rgb, probe_far_said(u32(PROBE_FAR_PROBES.y), 0u)));
+        }
+        if (own.second == 0.0 || keeps_second > 0.99) {
+            return;
+        }
+    } else if (!waits && (!over || enters)) {
         let shares = pack4x8unorm(vec4<f32>(takes, sky, keeps));
         let mirror = min(textureLoad(probe_raw_mirror, texel, 0), vec4<f32>(65000.0));
         let is = vec2<u32>(texel);
         let alike = probe_far_runs(probe_far_view.moved.xyz, probe_far_view.ages.x) * probe_far_lit_by_few(own.light.rgb, place);
         // By chance, in as many texels of 64 as that says.
         let itself = f32((probe_far_number(vec2<u32>(cell)) + probe_far_view.now.x * 37u) & 63u) + 0.5 < alike * 64.0;
-        let marks = select(within, PROBE_FAR_LIT_CLOSE, is_close || is_leapt) | select(0u, PROBE_FAR_YOUNG, is_leapt || (young && !is_close && (wider <= 0.0 || brighter > 0.5) && outdoors >= 0.5)) | select(1u << 31u, 0u, asks) | select(0u, PROBE_FAR_FIRST, weights <= 0.0) | select(0u, PROBE_FAR_ASIDE, aside > covered) | select(0u, PROBE_FAR_ITSELF, itself);
-        probe_far_list(vec4<u32>(is.x | (is.y << 14u) | marks, shares, pack2x16float(mirror.xy), pack2x16float(mirror.zw)), raw);
+        let marks = kind | select(0u, PROBE_FAR_YOUNG, is_leapt || (young && !is_close && (wider <= 0.0 || brighter > 0.5) && outdoors >= 0.5)) | select(1u << 31u, 0u, asks) | select(0u, PROBE_FAR_FIRST, knew.weights <= 0.0 && !enters) | select(0u, PROBE_FAR_ASIDE, aside > covered) | select(0u, PROBE_FAR_ITSELF, itself);
+        let says = probe_far_with_since(vec2<u32>(pack2x16float(mirror.xy), pack2x16float(mirror.zw)), since);
+        // It has the light of the picture before, and nothing is put on that once more.
+        probe_far_list(vec4<u32>(is.x | (is.y << 14u) | marks, select(shares, PROBE_FAR_NOTHING, enters), says), raw);
+    } else if (over) {
+        atomicAdd(&probe_far_found.rays, 1u);
     }
     // A shelf a pixel or two high has no texel of its own that asks: what is found right behind it is its light too. In the
     // open, before a wall, it has a better one itself.
@@ -1106,6 +1287,11 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     let below = texel + vec2<i32>(0, sides.y);
     let kept = textureLoad(probe_raw_way, below, 0);
     if (distance(probe_open_place(vec2<f32>(texel * probe_texel_pixels()), kept.z), place) > PROBE_FAR_TOGETHER) {
+        return;
+    }
+    // It may be taken over as well, whatever the first one is.
+    if (kept.w < 0.0) {
+        atomicAdd(&probe_far_found.rays, 1u);
         return;
     }
     // What nobody answers for in the first is light on the way in this one.
@@ -1129,6 +1315,8 @@ fn cs_probe_far_groups() {
     let count = min(atomicLoad(&probe_far_found.count), arrayLength(&probe_far_found.texels) / 2u);
     atomicStore(&probe_far_found.count, count);
     let room = probe_far_view.now.w;
+    // With those that are taken over: as if every texel asked.
+    let many = count + atomicLoad(&probe_far_found.rays);
     // In a picture alone all of them are new.
     let alone = probe_far_view.moved.w >= 1.0;
     let fresh = select(min(atomicLoad(&probe_far_found.share), count), count, alone);
@@ -1143,19 +1331,19 @@ fn cs_probe_far_groups() {
     let left = room - min(rays * fresh, room / PROBE_FAR_SPARE);
     // Too many for one each: some in this picture, and the others in those after it.
     var share = 1u;
-    while (share < 16u && count - fresh > left * share && !alone) {
+    while (share < 16u && many - fresh > left * share && !alone) {
         share <<= 1u;
     }
     // Who isn't known for long has its turn up to four times as often, while all of them have no more than twice the rays there are for all.
     var soon = share;
-    while (soon > 1u && soon * 4u > share && count <= room * soon) {
+    while (soon > 1u && soon * 4u > share && many <= room * soon) {
         soon >>= 1u;
     }
     // Of one that is known a ray is enough where many ask. A garage far away, with a small lamp that few rays meet, has the
     // more of them the smaller it is in the picture.
-    let known = clamp(room / PROBE_FAR_SPARE / max(count, 1u), 1u, probe_far_view.now.y);
-    probe_far_found.rays = rays | (select(known, max(rays >> 3u, 1u), alone) << 16u);
-    atomicStore(&probe_far_found.share, share | (soon << 16u));
+    let known = clamp(room / PROBE_FAR_SPARE / max(many, 1u), 1u, probe_far_view.now.y);
+    atomicStore(&probe_far_found.rays, rays | (select(known, max(rays >> 3u, 1u), alone) << 16u));
+    atomicStore(&probe_far_found.share, share | (u32(probe_far_view.ages.w) << 8u) | (soon << 16u));
     probe_far_found.turn = (probe_far_view.now.x & ~PROBE_FAR_STILL) | select(0u, PROBE_FAR_STILL, alone);
     probe_few_groups[0] = (count + PROBE_FEW_GROUP - 1u) / PROBE_FEW_GROUP;
     probe_few_groups[1] = 1u;
@@ -1165,7 +1353,7 @@ fn cs_probe_far_groups() {
 
 // After those of all of them, the groups that one part of the rays has.
 fn probe_far_part_groups() {
-    let head = vec4<u32>(atomicLoad(&probe_far_found.count), probe_far_found.rays, 0u, probe_far_found.turn);
+    let head = vec4<u32>(atomicLoad(&probe_far_found.count), atomicLoad(&probe_far_found.rays), 0u, probe_far_found.turn);
     let shared_by = probe_far_cut(head, probe_far_part).y;
     probe_few_groups[3] = (probe_few_groups[0] + shared_by - 1u) / shared_by;
     probe_few_groups[4] = 1u;
@@ -1178,6 +1366,10 @@ fn cs_probe_far_again() {
     probe_far_found.turn += 1u;
     probe_far_part_groups();
 }
+
+// The shares of one that takes nothing new and keeps all that it has, for it asks in the next picture. No other one on the list has
+// them.
+const PROBE_FAR_NOTHING: u32 = 0xff000000u;
 
 struct ProbeFarAsks {
     texel: vec2<i32>,
@@ -1209,11 +1401,16 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let cells = vec2<i32>(textureDimensions(probe_far_tests));
     let place = probe_open_place(vec2<f32>(told.texel * probe_texel_pixels()), own.line);
     let cell = probe_far_own(told.texel);
-    let is_new = (probe_far[1u + id.x * 2u].x & PROBE_FAR_FIRST) != 0u;
+    let first = probe_far[1u + id.x * 2u];
+    let is_new = (first.x & PROBE_FAR_FIRST) != 0u;
     let reach = PROBE_FAR_REACH * probe_far_wide(own.line) * select(mix(1.0, PROBE_FAR_WIDER, probe_far_open(told.sky, own.faces)), 1.0, is_new);
     // Where it has no turn nothing new was found around it: it keeps what is known.
-    let turns = probe_far_turns(vec2<u32>(cell), probe_far[1u + id.x * 2u].x, probe_far[0].z, probe_far[0].w);
-    let asked = select(0u, 64u, turns);
+    // What is older than the last time it did this it had then, and that may be longer ago than its four bits tell. One that is new had nothing, and
+    // takes what is a quarter of a second old at most. ⚠ Both in one number: the loop below is where this pass holds the most, and one number
+    // more there has fewer groups of it run side by side.
+    let since = probe_far_since(first);
+    let due_since = probe_far_due(vec2<u32>(cell), first, probe_far[0].z, probe_far[0].w).x | (select(select(since, PROBE_FAR_AGES, since == 16u), 16u, is_new) << 16u);
+    let asked = select(0u, 64u, (due_since & 0xffffu) > 0u);
     // Which of them show this surface, a bit each. The floor on both sides of a wall is one plane: what lies behind
     // something else, seen from here, is another place.
     var shows = vec2<u32>(0u);
@@ -1226,11 +1423,12 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     var light = vec4<f32>(0.0);
     var brightest = vec4<f32>(0.0);
     var second = vec4<f32>(0.0);
-    // What of either is a lucky find of something that has just come into view, and how many texels of this surface have rays of
-    // this picture. A post's edge has a few and nobody to hold such a find against, a wall or a gallery nearly all.
+    // What of either is a lucky find of something that has just come into view, and how many texels of this surface have rays that
+    // count here. A post's edge has a few and nobody to hold such a find against, a wall or a gallery nearly all.
+    // Of the brightest two only which part, for the same reason.
     var lucky = vec3<f32>(0.0);
-    var brightest_lucky = vec3<f32>(0.0);
-    var second_lucky = vec3<f32>(0.0);
+    var brightest_lucky = 0.0;
+    var second_lucky = 0.0;
     var beside = 0u;
     for (var turn = 0; turn < i32(asked); turn++) {
         let by = vec2<i32>(turn & 7, turn >> 3u) - 4;
@@ -1238,9 +1436,11 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         if (any(at < vec2<i32>(0)) || any(at >= cells)) {
             continue;
         }
-        // And in .w with how many rays it found that.
+        // And in .w with how many rays it found that, and when (`probe_far_said`).
         let held = textureLoad(probe_far_light, at, 0);
-        if (held.w <= 0.0) {
+        let said = u32(held.w);
+        let had = f32(said / PROBE_FAR_AGES);
+        if (had == 0.0 || said % PROBE_FAR_AGES >= (due_since >> 16u)) {
             continue;
         }
         let steps = max(abs(by.x), abs(by.y));
@@ -1253,10 +1453,10 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         // ⚠ Each counts for the rays it had itself. What has just come into view sends eight, and with that number for all of
         // them a single ray beside it counted for eight: it had found nothing, and a twig in the light went black.
         let line = textureLoad(probe_far_known, at, 0).x;
-        let one = vec4<f32>(abs(held.rgb), 1.0) * (held.w * probe_far_same(probe_far_texel(at), line, place, own.faces, reach) * select(1.0, PROBE_FAR_OTHERS, apart));
-        let find = one.rgb * (1.0 - probe_far_left(held.rgb));
+        let one = vec4<f32>(abs(held.rgb), 1.0) * (had * probe_far_same(probe_far_texel(at), line, place, own.faces, reach) * select(1.0, PROBE_FAR_OTHERS, apart));
+        let find = 1.0 - probe_far_left(held.rgb);
         light += one;
-        lucky += find;
+        lucky += one.rgb * find;
         let is_most = probe_far_bright(one.rgb) > probe_far_bright(brightest.rgb);
         let is_second = !is_most && probe_far_bright(one.rgb) > probe_far_bright(second.rgb);
         second = select(select(second, one, is_second), brightest, is_most);
@@ -1267,47 +1467,37 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let alone = 1.0 - smoothstep(PROBE_FAR_ALONE.x, PROBE_FAR_ALONE.y, f32(beside));
     light -= vec4<f32>(lucky * alone, 0.0);
-    brightest -= vec4<f32>(brightest_lucky * alone, 0.0);
+    brightest -= vec4<f32>(brightest.rgb * brightest_lucky * alone, 0.0);
+    second -= vec4<f32>(second.rgb * second_lucky * alone, 0.0);
     let rays = light.w;
-    let asks = probe_far[1u + id.x * 2u].x;
-    let has_leapt = probe_far_leapt(place);
+    // All that is still to be known of it, before what is held now grows by what was known.
+    let glows = probe_far_is_close(first.x);
+    let within = probe_far_within(first.x);
+    let due_every = (due_since & 0xffffu) * (1u + (probe_far_share_of(first.x, probe_far[0].z, probe_far[0].w) << 16u));
     // What was close to nothing that glows knows the light of before, and a light beside it has just leapt.
-    let known = probe_far_remembered(place, own.faces, has_leapt && probe_far_is_close(asks));
+    let known = probe_far_remembered(place, own.faces, probe_far_leapt(place) && glows);
+    let due = due_every & 0xffffu;
+    let every = due_every >> 16u;
     // Two rays of one picture may meet the same small thing, and the second got past what holds the first back: the ground far down
     // a street had a bright fleck. So the two brightest are one find, where rays are known to hold them against.
-    brightest += (second - vec4<f32>(second_lucky * alone, 0.0)) * smoothstep(PROBE_FAR_PAIR.x, PROBE_FAR_PAIR.y, known.w);
-    // Two seconds of them are too few for a wall in the shade of a street: it looked stained, and stood still for good. So they last longer
-    // where nobody has heard of a change. ⚠ What this picture finds says nothing about that: of a small lamp most pictures find nothing.
-    var heard = false;
-    var newest = probe_far_view.ages.z;
-    for (var stir = 0; stir < 8 && probe_far_view.stirs[stir].w > 0.0; stir++) {
-        if (distance(place, probe_far_view.stirs[stir].xyz) < probe_far_view.stirs[stir].w) {
-            newest = probe_far_view.ages.x;
-            heard = true;
-        }
-    }
-    if (has_leapt) {
-        newest = probe_far_view.ages.y;
-        heard = true;
-    }
-    // Seen from afar the light before a garage lies on more of the lawn than it does, and who ran there came near with eight seconds of that.
-    let along = PROBE_FAR_ACROSS * probe_far_wide(own.line) * length(place) / max(abs(dot(place, own.faces)), 0.02 * length(place));
-    let nearer = 1.0 - length(place) / max(length(place + probe_far_view.moved.xyz), 1.0e-3);
-    let within = probe_far_within(asks);
-    let comes = clamp(select(min(along, reach) / PROBE_FAR_SMALLER, PROBE_FAR_WITHIN_NEARER, within || probe_far_is_close(asks)) * nearer, 0.0, 0.25);
+    brightest += second * smoothstep(PROBE_FAR_PAIR.x, PROBE_FAR_PAIR.y, known.w);
+    let age = probe_far_age(place, own.faces, own.line, reach, within || glows);
+    var newest = age.newest;
+    var heard = age.heard;
     // Close to something that glows nearly every ray finds it, so what was known may go sooner where it has to: after a light has
     // leapt, and where the rays of one picture say something else, as beside a flame that is carried along a wall. Where they
     // plainly do it goes at once. Else it stays, or the glow would shimmer. A still picture sends its rays over and over, and in it nothing
     // changes: what it forgot was missing, and the floor behind a lit door was too dark by a third.
-    let is_close = probe_far_is_close(asks) && (probe_far[0].w & PROBE_FAR_STILL) == 0u;
+    let is_close = glows && (probe_far[0].w & PROBE_FAR_STILL) == 0u;
     if (is_close) {
         let leapt = newest > probe_far_view.ages.x;
-        let elsewhere = max(min(newest, probe_far_view.ages.x), comes);
+        let elsewhere = max(min(newest, probe_far_view.ages.x), age.comes);
         newest = 0.0;
-        if (turns) {
+        if (due > 0u) {
             // A strip a few pixels wide has a few rays, and they have to last. But after a leap they are enough where they find light:
             // beside a sign that came on such a strip was dark for a second, and where a flame was carried past it stayed bright.
-            let many = smoothstep(PROBE_FAR_LIT_RAYS.x, PROBE_FAR_LIT_RAYS.y, rays);
+            // Of one turn: one that asks in every fourth picture has those of several, was sure of more, and the glow before a garage got darker.
+            let many = smoothstep(PROBE_FAR_LIT_RAYS.x, PROBE_FAR_LIT_RAYS.y, rays / f32(due));
             let finds = probe_far_bright(light.rgb) / max(probe_far_bright(brightest.rgb), 1.0e-20);
             let own = max(many, select(0.0, smoothstep(PROBE_FAR_LIT_FINDS.x, PROBE_FAR_LIT_FINDS.y, finds), leapt));
             // Without the brightest: one lucky find would make all that was known go, and shine alone.
@@ -1319,12 +1509,11 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
             let soon = max(smoothstep(PROBE_FAR_LIT_OTHER.x, PROBE_FAR_LIT_OTHER.y, off), select(0.0, mix(PROBE_FAR_LIT_LEAPT, 1.0, many), leapt));
             // Those between two turns count too. After a leap nothing goes at once: a sign that came back after seconds of darkness had the
             // rays of one picture around it, and those were blotches.
-            let every = f32(probe_far_share_of(asks, probe_far[0].z, probe_far[0].w));
-            let age = min(mix(elsewhere, probe_far_view.ages.y * PROBE_FAR_LIT_SOONER, soon) * every, 0.5);
-            newest = mix(age, 1.0, smoothstep(PROBE_FAR_LIT_OTHER.z, PROBE_FAR_LIT_OTHER.w, off) * select(smoothstep(PROBE_FAR_LIT_KNOWN.x, PROBE_FAR_LIT_KNOWN.y, known.w), 0.0, leapt));
+            let goes = min(mix(elsewhere, probe_far_view.ages.y * PROBE_FAR_LIT_SOONER, soon) * f32(every), 0.5);
+            newest = mix(goes, 1.0, smoothstep(PROBE_FAR_LIT_OTHER.z, PROBE_FAR_LIT_OTHER.w, off) * select(smoothstep(PROBE_FAR_LIT_KNOWN.x, PROBE_FAR_LIT_KNOWN.y, known.w), 0.0, leapt));
         }
-    } else if (comes > newest) {
-        newest = comes;
+    } else if (age.comes > newest) {
+        newest = age.comes;
         // What a post has just uncovered of a wall knew the few rays of those beside it, all too dark alike, and was sure of them.
         heard = heard || !within;
     }
@@ -1333,8 +1522,7 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     // So no more count than the shorter time would have, with as many as now each time it has its turn. Close to something that glows
     // `newest` has that already.
     if (heard && rays > 0.0) {
-        let share = probe_far_share_of(asks, probe_far[0].z, probe_far[0].w);
-        most = min(most, rays / (newest * select(f32(share), 1.0, is_close)));
+        most = min(most, rays / (newest * select(f32(every), 1.0, is_close)));
     }
     let all = rays + most;
     if (all <= 0.0) {
@@ -1356,9 +1544,10 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let least = mix(1.0, share, min(all / PROBE_FAR_ENOUGH, 1.0) * (1.0 - alike)) * min(all, PROBE_FAR_SELDOM) * usual / max(probe_far_bright(brightest.rgb), 1.0e-20);
     let counts = clamp(least, 1.0 - min(sent, 1.0), 1.0);
     let found = (others + brightest.rgb * counts) / all;
+    // By the number of the turn: a still picture comes here several times.
     // The number of rays is below nothing where nothing that glows is close.
     let keeps = probe_far_rounded(vec4<f32>(found, min(all, PROBE_FAR_MOST)), cell, probe_far_view.now.x + probe_far[0].w * 257u);
-    textureStore(probe_far_lit_now, cell, vec4<f32>(keeps.rgb, select(-keeps.w, keeps.w, probe_far_is_close(asks))));
+    textureStore(probe_far_lit_now, cell, vec4<f32>(keeps.rgb, select(-keeps.w, keeps.w, glows)));
 }
 
 // What the probes have, and in w the share of the sky, with what rays found in place of so much of both.
@@ -1370,6 +1559,25 @@ fn probe_far_kept(light: vec4<f32>, keeps: f32) -> vec4<f32> {
     return vec4<f32>(light.rgb * keeps, 1.0 - (1.0 - light.w) * keeps);
 }
 
+// The one whose finds a texel has: itself, or where every other one asks the one beside it that shows its surface. ⚠ Always the one in its
+// own cell, that was the wall of a lit garage for a texel of the dark lawn right behind it, and where the lawn is a few texels wide it had
+// next to no rays: a bright dot came and went there while one walked past.
+fn probe_far_beside_on(texel: vec2<i32>, place: vec3<f32>, faces: vec3<f32>) -> vec2<i32> {
+    var cell = probe_far_own(texel);
+    if (((texel.x + texel.y) & 1) != 0 && probe_every_other() && !probe_far_on(cell, place, faces)) {
+        let sides = vec2<i32>(textureDimensions(probe_far_tests));
+        for (var turn = 0; turn < 4; turn++) {
+            let beside = texel + vec2<i32>(select(0, 1, turn < 2), select(1, 0, turn < 2)) * ((turn & 1) * 2 - 1);
+            let at = probe_far_own(beside);
+            if (all(beside >= vec2<i32>(0)) && all(at < sides) && probe_far_on(at, place, faces)) {
+                cell = at;
+                break;
+            }
+        }
+    }
+    return cell;
+}
+
 // And what those around it have, as the light of each on the list.
 @compute @workgroup_size(PROBE_FEW_GROUP)
 fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -1378,13 +1586,14 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let first = probe_far[1u + id.x * 2u];
     let told = probe_far_asks(first);
-    var own = probe_unpacked(probe_far[2u + id.x * 2u]);
+    let raw = probe_far[2u + id.x * 2u];
+    var own = probe_unpacked(raw);
     let sides = vec2<i32>(textureDimensions(probe_far_lit));
     // The second surface of a texel is as many rows farther down.
     let thin = told.texel.y >= sides.y;
     let texel = told.texel - vec2<i32>(0, select(0, sides.y, thin));
     let place = probe_open_place(vec2<f32>(texel * probe_texel_pixels()), own.line);
-    let cell = probe_far_own(texel);
+    let cell = probe_far_beside_on(texel, place, own.faces);
     let reach = PROBE_FAR_REACH * probe_far_wide(own.line);
     // Close to something that glows what the probes have is what is wrong: a few rays are enough to say so.
     let is_close = probe_far_is_close(first.x);
@@ -1427,8 +1636,8 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     let found = select(light.rgb / max(light.w, 1.0e-20), mine.rgb, borrows);
     own.light = probe_far_kept(own.light, told.keeps);
     // What nobody has found anything for yet has what the probes know, as if they knew all of it: below, the share that they don't know goes
-    // by what rays found, and here that is nothing: it would be too dark for a picture.
-    if (within && light.w <= 0.0 && !borrows) {
+    // by what rays found, and here that is nothing: it would be too dark for a picture. One that has its light from the picture before keeps that.
+    if (within && light.w <= 0.0 && !borrows && first.y != PROBE_FAR_NOTHING) {
         own.light = vec4<f32>(own.light.rgb / max(1.0 - own.light.w, 0.01), 0.0);
     }
     // What the probes have is shown until enough rays are known: a twig has none beside it, and while one runs past it had what
@@ -1448,7 +1657,7 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
         // That they find less may be chance, and ten rays with a third of it were a black dot on a twig for a picture. How
         // likely that is goes by the logarithm, for each ray but those that it sends in one picture: they all leave from one
         // place, and right behind another twig that is a gap where all of them find nothing.
-        let own_rays = f32(probe_far_rays(first.x, probe_far[0].y, probe_far[0].w));
+        let own_rays = f32(probe_far_rays(first.x, probe_far[0].y, probe_far[0].w) * max(probe_far_due(vec2<u32>(cell), first, probe_far[0].z, probe_far[0].w).x, 1u));
         let less = times - 1.0 - log(times);
         let chance = mix(PROBE_FAR_CHANCE, PROBE_FAR_LIT_CHANCE, lit * (1.0 - smoothstep(PROBE_FAR_LIT_LESS.x, PROBE_FAR_LIT_LESS.y, less)));
         enough = max(select(2.0 - lit, 1.0, is_close) * rays / needs, (rays - own_rays) * less / chance);
@@ -1480,9 +1689,13 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // Those rays have met what is close by as well.
     own.left = mix(own.left, 1.0, is_new);
     own.shown = mix(own.shown, 1.0, is_new);
-    textureStore(probe_made_texel, told.texel, probe_packed(own));
-    textureStore(probe_made_mirror, told.texel, probe_far_with(probe_far_kept(vec4<f32>(unpack2x16float(first.z), unpack2x16float(first.w)), told.keeps), found, takes));
+    // Nor is it sure of what the probes know, or of what its cell lends it, where nobody around it has found anything.
+    let unsure = (first.x & PROBE_FAR_FIRST) != 0u || first.y == PROBE_FAR_NOTHING || (within && light.w <= 0.0);
+    let age = select(probe_age(raw) & (PROBE_TAKEN_OVER - 1u), PROBE_UNSURE, unsure);
+    textureStore(probe_made_texel, told.texel, probe_aged(probe_packed(own), age));
+    textureStore(probe_made_mirror, told.texel, probe_far_with(probe_far_kept(vec4<f32>(unpack2x16float(first.z & 0x7fff7fffu), unpack2x16float(first.w & 0x7fff7fffu)), told.keeps), found, takes));
 }
+
 // ─── The air before it ─────────────────────────────────────────────────────
 
 @group(1) @binding(15) var probe_made_air: texture_storage_2d<rgba16float, write>;
@@ -1848,26 +2061,11 @@ fn probe_along(texel: vec2<i32>, sides: vec2<i32>, light: vec4<f32>, own: ProbeT
     return total / weights;
 }
 
-// How the light leans of the texels around a group of eight by eight, 16 by 12, read once for all of them: each needs
-// sixteen, and nearly the same ones as the texel beside it. `probe_show` looks as far as four to the left, three to the
-// right, two up and one down.
-const PROBE_NEAR_FIRST: vec2<i32> = vec2<i32>(-4, -2);
-var<workgroup> probe_near_leans: array<u32, 192>;
-
-// `whole` is for those on a list, which lie anywhere.
-fn probe_leans_of(at: vec2<i32>, texel: vec2<i32>, whole: bool) -> vec2<f32> {
-    if (whole) {
-        return textureLoad(probe_raw_way, at, 0).xy;
-    }
-    let cell = at - (texel & vec2<i32>(-8)) - PROBE_NEAR_FIRST;
-    return unpack2x16float(probe_near_leans[cell.y * 16 + cell.x]);
-}
-
 // Those sixteen together have looked all around, and what they found is the light, and how much of
 // it is left. Into the probes' texture: the light and that of a narrow cone, below them where its surface
 // is and how the light changes with the normal, and below those the same two of something thin. What
 // has a mean along itself as well is left for later without `whole`. Says whether it is done.
-fn probe_show(texel: vec2<i32>, sides: vec2<i32>, whole: bool) -> bool {
+fn probe_show(texel: vec2<i32>, sides: vec2<i32>, whole: bool, corner_of: vec2<i32>) -> bool {
     let told = textureLoad(probe_raw_texel, texel, 0);
     let waits = told.x == PROBE_WAITS;
     var own = probe_unpacked(told);
@@ -1945,13 +2143,20 @@ fn probe_show(texel: vec2<i32>, sides: vec2<i32>, whole: bool) -> bool {
             if (all(at == texel) || any(at < vec2<i32>(0)) || any(at >= sides)) {
                 continue;
             }
+            // Out of what the whole group has read, but for those on a list, which lie anywhere.
+            var told: vec4<u32>;
+            if (whole) {
+                told = textureLoad(probe_gathered, at, 0);
+            } else {
+                told = probe_near_texels[probe_near_at(at - corner_of, half)];
+            }
             // On a floor seen from low down the next texel but one is far away.
-            let there = probe_unpacked(textureLoad(probe_gathered, at, 0));
+            let there = probe_unpacked(told);
             let same = probe_even_same(at, there, place, own, room);
             let weight = same.x * saturate(2.0 - same.z / (0.5 * probe_even_wide()));
             shares += weight * select(1.0, select(2.0, 0.0, turn > 7), half);
             out.light += there.light * weight;
-            leans += vec3<f32>(probe_leans_of(at, texel, whole), 1.0) * (there.light.g * weight);
+            leans += vec3<f32>(textureLoad(probe_raw_way, at, 0).xy, 1.0) * (there.light.g * weight);
             out.shown += there.shown * weight;
             out.faces += there.faces * weight;
             near += vec2<f32>(there.left, 1.0) * weight;
@@ -1978,8 +2183,10 @@ fn probe_show(texel: vec2<i32>, sides: vec2<i32>, whole: bool) -> bool {
             shows = mix(shows, probe_along(texel, sides, shows, own, second.surface, second.there), saturate(2.0 - 0.25 * shares));
         }
         if (second.there) {
+            let kept = textureLoad(probe_raw_way, texel + vec2<i32>(0, sides.y), 0);
+            let left = abs(kept.w) - 2.0 * floor(abs(kept.w) * 0.5);
             textureStore(probe_made_picture, corner + vec2<i32>(0, 2 * sides.y), probe_along(texel, sides, second.light, second.surface, own, true));
-            textureStore(probe_made_picture, corner + vec2<i32>(sides.x, 2 * sides.y), textureLoad(probe_raw_way, texel + vec2<i32>(0, sides.y), 0));
+            textureStore(probe_made_picture, corner + vec2<i32>(sides.x, 2 * sides.y), vec4<f32>(kept.xyz, left));
         }
     }
     textureStore(probe_made_picture, corner, shows);
@@ -1993,17 +2200,34 @@ fn probe_show(texel: vec2<i32>, sides: vec2<i32>, whole: bool) -> bool {
     return true;
 }
 
+// What eight by eight texels read of those around them, each once: eleven by eleven, or every other one of sixteen by eleven, packed as
+// the picture has them. ⚠ The less of this memory a group takes, the more of them a graphics card has side by side: these are just under
+// two kilobytes, and with how their light leans, which each reads for itself, it would be a third fewer.
+const PROBE_NEAR: u32 = 11u;
+var<workgroup> probe_near_texels: array<vec4<u32>, PROBE_NEAR * PROBE_NEAR>;
+
+// The place in those of a texel `at` steps from the first of the group.
+fn probe_near_at(at: vec2<i32>, half: bool) -> u32 {
+    let cell = vec2<u32>(at + vec2<i32>(select(2, 4, half), 2));
+    return select(cell.x + PROBE_NEAR * cell.y, (cell.x >> 1u) + 8u * cell.y, half);
+}
+
 @compute @workgroup_size(8, 8)
-fn cs_probe_show(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) number: u32) {
-    for (var turn = 0u; turn < 3u; turn++) {
-        let one = number + 64u * turn;
-        let at = vec2<i32>(group.xy * 8u + vec2<u32>(one & 15u, one >> 4u)) + PROBE_NEAR_FIRST;
-        probe_near_leans[one] = pack2x16float(textureLoad(probe_raw_way, max(at, vec2<i32>(0)), 0).xy);
-    }
-    workgroupBarrier();
+fn cs_probe_show(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32, @builtin(workgroup_id) group: vec3<u32>) {
     let sides = vec2<i32>(textureDimensions(probe_raw_texel));
     let texel = vec2<i32>(id.xy);
-    if (all(texel < sides) && !probe_show(texel, sides, false)) {
+    let corner_of = vec2<i32>(group.xy * 8u);
+    let half = probe_every_other();
+    for (var number = local; number < select(PROBE_NEAR, 8u, half) * PROBE_NEAR; number += 64u) {
+        var at = corner_of - 2 + vec2<i32>(vec2<u32>(number % PROBE_NEAR, number / PROBE_NEAR));
+        if (half) {
+            at = corner_of - vec2<i32>(4, 2) + vec2<i32>(i32(number & 7u) * 2, i32(number >> 3u));
+            at.x += (at.x + at.y) & 1;
+        }
+        probe_near_texels[number] = textureLoad(probe_gathered, clamp(at, vec2<i32>(0), sides - 1), 0);
+    }
+    workgroupBarrier();
+    if (all(texel < sides) && !probe_show(texel, sides, false, corner_of)) {
         probe_list(texel, 0u);
     }
 }
@@ -2014,6 +2238,6 @@ fn cs_probe_show_few(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = probe_few_at(id);
     if (at < probe_few[0]) {
         let told = probe_few[at + 2u];
-        _ = probe_show(vec2<i32>(vec2<u32>(told, told >> 14u) & vec2<u32>(0x3fffu)), vec2<i32>(textureDimensions(probe_raw_texel)), true);
+        _ = probe_show(vec2<i32>(vec2<u32>(told, told >> 14u) & vec2<u32>(0x3fffu)), vec2<i32>(textureDimensions(probe_raw_texel)), true, vec2<i32>(0));
     }
 }

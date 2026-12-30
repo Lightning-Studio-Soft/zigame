@@ -953,6 +953,65 @@ test "light_probes: one that was pushed off what is gone stands in its own place
     }
 }
 
+test "light_probes: where one goes to another place, as something large has gone from beside it, is told in time" {
+    const device = try headless.sharedDevice();
+    const grey = matte(.{ 0.5, 0.5, 0.5 });
+    var stage = try Stage.init();
+    defer stage.deinit();
+    try stage.lightUp(1);
+    try stage.stand(.{ -60, -0.4, -60 }, .{ 60, -0.2, 60 }, grey);
+    // The probes at 0.4 are in it, and those beside its ends are not.
+    const box = trace_bvh.Box{ .min = .{ -3.2, -0.2, -3.1 }, .max = .{ 3.2, 0.7, 3.1 } };
+    const step = try stage.scene.place(stage.box, zm.mul(zm.scaling(6.4, 0.9, 6.2), zm.translation(0, 0.25, 0)), grey);
+    try stage.scene.commit();
+    var probes = try LightProbes.init(allocator, device.device, device.queue, .{ .size = .{ 12, 6, 12 }, .levels = 2, .spacing = 1, .groups = 256 }, false);
+    defer probes.deinit();
+    probes.matte = true;
+    try learnAll(&stage, &probes, .{ 0, 1.5, 0 });
+    for (probes.placedAnew()) |none| try testing.expect(none.min[0] > none.max[0]);
+    var before = try standings(&stage, &probes);
+    defer allocator.free(before);
+    stage.scene.remove(step);
+    try stage.scene.commit();
+    _ = probes.disturb(&.{.{ .box = box, .size = 6.4, .shape = true, .news = true }});
+    var moved: usize = 0;
+    var told: usize = 0;
+    for (0..60) |update| {
+        try probes.update(stage.inputs());
+        const now = try standings(&stage, &probes);
+        const around = probes.placedAnew()[0];
+        told += @intFromBool(around.min[0] <= around.max[0]);
+        for (now) |is| for (before) |was| {
+            if (!std.mem.eql(f32, &is.point, &was.point) or std.mem.eql(f32, &is.offset, &was.offset)) continue;
+            moved += 1;
+            errdefer std.debug.print("in update {d} the probe at {any} went from {any} to {any}, and what was told is {any}\n", .{ update, is.point, was.offset, is.offset, around });
+            // It lights what is up to a step away.
+            for (is.point, around.min, around.max) |at, least, most| try testing.expect(at - 0.99 >= least and at + 0.99 <= most);
+        };
+        allocator.free(before);
+        before = now;
+    }
+    try testing.expect(moved > 10);
+    // And only then: all around ask in those pictures.
+    try testing.expect(told < 30);
+    // Beside one that came bit by bit and has stopped they take it in a little at a time: that is told from the first update on, and
+    // no longer than it lasts.
+    _ = try stage.scene.place(stage.box, zm.mul(zm.scaling(6.4, 0.9, 6.2), zm.translation(0, 0.25, 0)), grey);
+    try stage.scene.commit();
+    _ = probes.disturb(&.{.{ .box = box, .size = 6.4, .shape = true, .news = true, .stops = true }});
+    var first: usize = 0;
+    var last: usize = 0;
+    for (1..200) |update| {
+        try probes.update(stage.inputs());
+        const around = probes.placedAnew()[0];
+        if (around.min[0] > around.max[0]) continue;
+        if (first == 0) first = update;
+        last = update;
+    }
+    lab.say("placed anew beside what has stopped: told from update {d} to {d}\n", .{ first, last });
+    try testing.expect(first > 0 and first <= 3 and last >= 20 and last < 150);
+}
+
 test "light_probes: one that was pushed off a thing stays there when something else comes to stand beside it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     const device = try headless.sharedDevice();

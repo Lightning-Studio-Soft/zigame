@@ -4336,6 +4336,7 @@ it through windows and with lamps, as a real one.
 | GPU memory, without the scene for the rays | 37 MB | 84 MB | 142 MB |
 | … and for the picture of the light, 1920 × 1080 | 70 MB | 128 MB | 141 MB |
 | … at 3840 × 2160 | 192 MB | 187 MB | 576 MB |
+| … and what is kept of the picture before it, at either size | 12 and 27 MB | 27 MB | 29 and 116 MB |
 
 `medium` is the one to begin with. `low` is for a slow graphics card and for open landscapes, `high`
 for rooms with much in them. It stands on the `Environment` because it takes the place of the
@@ -4931,7 +4932,9 @@ the scene is drawn, in the same submit, but for rays that are too many for one (
 light_depth                  the depth of all that is solid and the way it faces, without its surfaces
 light_air                    the light in the air before that, only where something blends
 light_coarse                 that depth four times over, each half as fine as the one before
-light_asks                   for each texel one question to the probes: the light, the light in a
+light_keeps                  for each texel what the last picture had at the same place, or it is put
+                             on the list of those that ask
+light_asks                   for each of those one question to the probes: the light, the light in a
                              narrow cone, where the surface is and which way it faces; and from
                              that depth how closed in it is by what it touches
 light_few                    the same for the texels that show something narrow, or two things, and for
@@ -5054,7 +5057,54 @@ light_few_shows              the last of those once more for the few that have t
   gets around a wall in the picture either. The farthest places have next to no say, and one brings at most
   sixteen times the light the texel has itself (`PROBE_EVEN_BRINGS`). ⚠ The floor by a door ajar goes on
   outdoors in the sun: where every place counted alike, with all it had, that floor had squares.
-- **Nothing of it is kept for the next picture.** What moves drags no trail.
+- **A texel asks in every fourth picture** (`BouncedLight.kept_pictures`, `gpu/light_keep.zig`,
+  `shaders/light_keep.wgsl`), and takes over what it had in those between. To ask costs more than all else that a texel
+  does, and from one picture to the next hardly any has another answer. It looks up where its place was in the picture
+  before, and takes what the nearest of the four texels there had, if that lay in its plane and faced its way: light,
+  shade, mirror and way, whole, and what rays found for it where it is far away. Where none did, as for all that comes
+  into view, it asks at once. A texel's second surface takes only from second ones: those have the light of what is far
+  away by other rules, which go by what the first one hears, so the two of them ask in one picture. What is slim, a twig or
+  whatever else is a second surface or has few of its own around it, takes only from the texel it was in itself
+  (`PROBE_KEEP_SLIM`): the light of the twig beside it was a dark dot on it for a picture. Slim and new, it asks again in
+  the next picture: its first answer can be too bright, and stood on a dark wall as a streak for three. ⚠ Nothing
+  old is mixed with what is new: that would drag a trail behind whatever moves. What is taken over is three pictures old at most, and
+  then gone. Each texel keeps how old it is in the signs of its light, and new ones begin at different ages
+  (`probe_first_age`), so that not all of them ask again in one picture.
+- **What has just come into view and has its light from rays asks again in the next picture** (`PROBE_UNSURE`): it has few
+  rays until then, and what those happened to find stood on a post for three pictures while one turned past it.
+- **Where the light goes on changing, it asks in every picture.** One that asks keeps what it had until then for one picture
+  more (`probe_made_had`). If the two are more than a twentieth apart (`PROBE_KEEP_STIRS`), it asks again in the next
+  picture, and so do the three beside it, until they no longer are. Without that a room whose door falls shut is 20 of 255
+  brighter than it should be, for three pictures. On a strip a few pixels wide one also asks that lies between those four,
+  and it goes by itself too: handed on unseen, what it had found for a picture stood on a dark wall as a bright streak.
+  It goes by the light and not by what moves: somebody who walks through a street changes the light of a few texels, and
+  those alone ask more often. Around a light that has just become another one or goes somewhere (`gpu/light_leaps.zig`)
+  every texel asks for as long as the probes still learn it: a lamp that is out would light the wall for three pictures
+  more. And so does every texel around probes that hear that something large beside them has opened or closed, or go to
+  another place for it (`LightProbes.placedAnew`): their light leaps in a single picture, some pictures after a door has
+  come to stand, and that is known before it shows. ⚠ With the old light in three of four texels the wall beside a
+  closed door was 19 of 255 off in that picture. Around a door that has stopped they ask for 24 rounds of its probes,
+  about a second, for those take the leaf in a little at a time: without that the light there was up to 5 of 255 behind,
+  for longer than half a second.
+- **A picture asks for all of it** where there is none before it to take from: the first one, a still, the faces of a
+  reflection capture, one of another size, one after the light has moved elsewhere or leapt (`Field.anew`), and one
+  where what is far away begins anew, as in a world that takes another's place. So does every picture of a film, which has
+  to be the same each time, whatever else is drawn meanwhile. With `kept_pictures` at 1 all do, and
+  `gpu/light_keep_render_tests.zig` holds the two side by side: at rest, and while somebody walks by, a door opens, the
+  camera goes on or turns, and a lamp goes out.
+- **What that saves**, on the GPU of an Apple M5 at 1920x1080. Its clock goes up and down with the work, so the last
+  column is what the passes of the light save at one clock, told by three passes that do the same work with and without this:
+
+  | | The picture without it, `low` / `medium` / `high` | Less, as measured | Less at one clock |
+  | --- | --- | --- | --- |
+  | Walking through a street | 13.7 / 21.9 / 26.1 ms | 0.1 / 2.3 / 3.1 ms | 0.7 / 1.7 / 2.6 ms |
+  | Walking over a town | 12.4 / 14.5 / 23.3 ms | 0 / 0.8 / 4.0 ms | 0.9 / 1.7 / 2.8 ms |
+  | Walking past a lit garage at night | 10.1 / 11.9 / 13.4 ms | 0.8 / -0.2 / 0.2 ms | 0.4 / 0.8 / 1.3 ms |
+  | Standing in a furnished room | 12.0 / 18.0 / 23.5 ms | 0 / 1.6 / 2.1 ms | -0.2 / 0.5 / 1.3 ms |
+
+  Indoors at `low` it saves nothing.
+- **Level ground in the open past the last grid has the sky without a question** (`probe_keep_open`), where the looks of the
+  pictures before are sure that nothing shelters it: what the probes there would say counts for nothing.
 - It lies below what the probes know, in their texture, because a lit shader has no slot for another
   (`LightProbes.makeRoom`).
 
@@ -5163,9 +5213,11 @@ once. Everywhere else:
     never what is closer than a step of theirs (`PROBE_FAR_GAP`), there the ray goes on: in the gap between two rocks and the roof
     none of them stands, the one over the roof was asked, and the ceiling had a pale blue patch.
   - What it knew lasts as long as elsewhere, or a wall would shimmer at rest, and goes sooner for who comes nearer, as indoors.
-    It goes many times sooner where the rays of one picture say something else, as when a torch is carried past, and at once
-    where they plainly do. ⚠ Never for one find alone, or that would be all it shows, and only as far as the brightest one
-    can't have made the difference (`PROBE_FAR_LIT_LONE`): a narrow strip of ceiling has few rays, and took chance for news.
+    It goes many times sooner where the rays of one turn say something else, as when a torch is carried past, and at once
+    where they plainly do. ⚠ One that asks in every fourth picture has those of several turns together. Counted as one it was
+    surer than it may be, and the glow before a garage up to 14 of 255 darker while one walked past. ⚠ Never for one find
+    alone, or that would be all it shows, and only as far as the brightest one can't have made the difference
+    (`PROBE_FAR_LIT_LONE`): a narrow strip of ceiling has few rays, and took chance for news.
     One find brings at most a tenth of what is known (`PROBE_FAR_LIT_FIND`), but where all of the light is such finds, as from
     lamps behind the doors of a corridor (`PROBE_FAR_LIT_OFTEN`).
   - ⚠ **What glows and is on its way counts as a light that leaps** (`Field.react`), as far as places ask it. A strip a few
@@ -5181,6 +5233,33 @@ once. Everywhere else:
     in it changes, and the floor behind a lit door was too dark by a third.
 - ⚠ **The probes tell only the light that bounced to a surface.** Where a ray ends at them, the sun and the lamps that shine
   straight on what it met come on top (`probe_straight`). Without them the wall around a sign had a darker disc by day.
+
+A texel that is taken over from the picture before has all of that with it (`probe_taken_over`), so only those that ask
+are on the list. ⚠ It isn't given to one a second time: that would have the same light again and again. **What rays find
+is the same as if every texel asked**, and four things see to that:
+
+- One that asks sends the rays that have become due since it last did (`probe_far_due`), with the same numbers and the same
+  turns as if it had asked in every picture: as a rule those of four pictures from a quarter of the texels. Each has the number
+  of the texel that showed the place at its turn (`probe_far_since_turn`). ⚠ With that of now two texels sent the same ray while
+  somebody walked and nobody sent another, and the glow on the lawn before a lit garage was mottled. How many each gets
+  goes by all of them, taken over or not. ⚠ None goes out twice, however often a texel asks. A ray goes by its number, so one
+  that asked again sent the very same one and counted it as another. A post far away whose one ray had met something dark went
+  black.
+- One that is taken over passes on what its rays have found (`probe_made_far`), for those around it that ask, with how many
+  they were and when. Each of those counts them once: only what is newer than its own last ones. ⚠ What a ray
+  meets after its first bounce goes by its number, and the sixty-four texels that share theirs have a number each. With only
+  those that ask together a texel would always have the same sixteen of them, and far walls stood 3 of 255 off for good.
+- What is known of its place goes on in the pictures in which it doesn't ask, from where that place was
+  (`probe_far_remembered`), as in the others. ⚠ From the nearest texel it stood still on the screen while one walked past a
+  crown by less than half a texel in each picture: 40 of 255 too bright, and right again only seconds after one had stopped.
+- Where somebody walks a place out to where only the wide grids are, it is new to the rays though it was in view before. One
+  that is taken over there leaves it new and asks in the next picture (`PROBE_FAR_NOTHING`), a picture later than if every texel
+  asked. ⚠ Known at once it had one ray at a time in place of the eight that a new one has, and a trunk with seven texels to share
+  theirs kept the light of the fine grid for some pictures more: two or three of 255 too much.
+- What stands in the open nearer than the wide grids takes a short way out of `light_far_pick`. ⚠ Not where rays know its light and it
+  is taken over: its light is theirs then, so the dark lawn beside a lit garage seems to ask for nothing, and what they know of it
+  would be gone when it asks.
+
 - **What was found stays with its place**, not with its texel, so nothing swims while the camera moves or turns, and
   after a second there are some thousands of rays in each. The least that a picture brings is a share of its time
   (`far_light_seconds`). Where nothing changes eight seconds last: with two the shaded wall under an awning was stained,
@@ -5307,7 +5386,7 @@ once. Everywhere else:
 - **The price goes by what is on the list**, and it has a limit (`far_rays`). What has just come into view gets up to
   half of that first, eight rays each at most. A place that is known already gets one ray, or more of them where few
   ask: a garage far away is a few pixels, and few rays meet a small lamp in it. Where there are more texels than rays,
-  blocks of sixteen by sixteen have their turn in one of 2, 4, 8 or 16 pictures (`probe_far_turns`), and nothing is
+  blocks of sixteen by sixteen have their turn in one of 2, 4, 8 or 16 pictures (`probe_far_due`), and nothing is
   gathered for the others. In a room there is only the test. What rays have nearer than the wide grids costs an Apple
   M5 at 1920x1080 no more than 0.2 ms at `low` and `medium` before a lit garage, in a street and in the open field, and
   0.5 to 1 ms while one walks past that garage at night. At `high` it is 0.75 ms before the garage, about one in the
@@ -8215,6 +8294,9 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   refuses that ("as_type cast … of different size"): the pipeline is missing on every Mac and right
   everywhere else. Take it lane by lane (`pair.number.x + 1`). `gpu/shader_write_scan_tests.zig`
   fails on such a line on any machine.
+- ⚠ **A browser has no plain read of an atomic.** wgpu's compiler takes `found.rays` for `atomicLoad(&found.rays)`. Chrome's refuses the
+  whole shader for it, and every pass in that file is missing in a game on the web. The same test fails on such a line. `web-check` compiles
+  no shader: `node tools/web/check.mjs` does.
 - ⚠ **Windows' software driver got the sun's shadow wrong as well.** `tent_axis` returned its structure from two places, and once the
   edge of a shadow was read twice, everything a soft sun shone on was black or random on Direct3D 12, and right everywhere
   else. One way out mended it, and its pipelines compile sooner. It came back when `sun_meets_look`, `sun_meets_soft`

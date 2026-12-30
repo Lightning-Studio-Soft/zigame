@@ -15,6 +15,10 @@
 //! (`out.all[out.count] = other`). Direct3D's older compiler has no such write: it
 //! unrolls the loop around it, and where it can't it refuses the shader ("array
 //! reference cannot be used as an l-value").
+//!
+//! And none reads an atomic without its function (`found.rays` in place of
+//! `atomicLoad(&found.rays)`). wgpu's compiler takes that, and a browser's refuses the
+//! whole shader: WGSL has no such read.
 const std = @import("std");
 const folder_walk = @import("../util/folder_walk.zig");
 
@@ -168,7 +172,78 @@ fn isOfAName(byte: u8) bool {
     return std.ascii.isAlphanumeric(byte) or byte == '_';
 }
 
-test "no shader writes a lane of a local vector or a local structure's array by a running index, nor adds up a structure's whole vec3<i32>" {
+/// The first line of `source` that names an atomic of a buffer or of a group's memory other than by its address, counted from 1, or null.
+fn plainAtomic(source: []const u8) ?usize {
+    // Which structure has it, and its name. Of a variable that is one itself, or an array of them, `field` is empty.
+    const Atomic = struct { of: []const u8, field: []const u8 };
+    var fields: [32]Atomic = undefined;
+    var field_count: usize = 0;
+    var variables: [32]Atomic = undefined;
+    var variable_count: usize = 0;
+    var structure: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = codeOf(raw);
+        if (std.mem.startsWith(u8, raw, "struct ")) structure = nameAt(raw["struct ".len..]);
+        if (std.mem.startsWith(u8, raw, "}")) structure = "";
+        const colon = std.mem.indexOf(u8, line, ": ") orelse continue;
+        const is_atomic = std.mem.indexOf(u8, line[colon..], "atomic<") != null;
+        if (structure.len == 0 or !is_atomic or field_count == fields.len) continue;
+        fields[field_count] = .{ .of = structure, .field = nameAt(line) };
+        field_count += 1;
+    }
+    lines.reset();
+    while (lines.next()) |raw| {
+        const line = codeOf(raw);
+        const at = std.mem.indexOf(u8, line, "var<") orelse continue;
+        const named = std.mem.trimStart(u8, line[std.mem.indexOfScalarPos(u8, line, at, '>') orelse continue ..][1..], " ");
+        const name = nameAt(named);
+        if (!std.mem.startsWith(u8, named[name.len..], ": ")) continue;
+        const kind = named[name.len + 2 ..];
+        if (std.mem.indexOf(u8, kind, "atomic<") != null and variable_count < variables.len) {
+            variables[variable_count] = .{ .of = name, .field = "" };
+            variable_count += 1;
+        }
+        for (fields[0..field_count]) |field| {
+            if (!std.mem.eql(u8, nameAt(kind), field.of) or variable_count == variables.len) continue;
+            variables[variable_count] = .{ .of = name, .field = field.field };
+            variable_count += 1;
+        }
+    }
+    lines.reset();
+    var number: usize = 0;
+    while (lines.next()) |raw| {
+        number += 1;
+        const line = codeOf(raw);
+        if (std.mem.indexOf(u8, line, "var<") != null) continue;
+        for (variables[0..variable_count]) |variable| {
+            var from: usize = 0;
+            while (std.mem.indexOfPos(u8, line, from, variable.of)) |at| {
+                from = at + variable.of.len;
+                if (at > 0 and (isOfAName(line[at - 1]) or std.mem.indexOfScalar(u8, ".&", line[at - 1]) != null)) continue;
+                const after = line[from..];
+                // One that is declared so has only its name, as a field of another structure.
+                if (after.len > 0 and (isOfAName(after[0]) or after[0] == ':')) continue;
+                if (variable.field.len == 0) return number;
+                if (after.len > 0 and after[0] == '.' and std.mem.eql(u8, nameAt(after[1..]), variable.field)) return number;
+            }
+        }
+    }
+    return null;
+}
+
+/// A line without its comment and what is empty around it.
+fn codeOf(raw: []const u8) []const u8 {
+    return std.mem.trim(u8, raw[0 .. std.mem.indexOf(u8, raw, "//") orelse raw.len], " \t\r");
+}
+
+/// The name that `text` begins with.
+fn nameAt(text: []const u8) []const u8 {
+    for (text, 0..) |byte, at| if (!isOfAName(byte)) return text[0..at];
+    return text;
+}
+
+test "no shader writes a lane of a local vector or a local structure's array by a running index, nor adds up a structure's whole vec3<i32>, nor reads an atomic plainly" {
     const io = std.testing.io;
     var dir = try std.Io.Dir.cwd().openDir(io, shader_dir, .{ .iterate = true });
     defer dir.close(io);
@@ -192,6 +267,10 @@ test "no shader writes a lane of a local vector or a local structure's array by 
         if (packedSum(source)) |line| {
             wrong += 1;
             std.debug.print("{s}/{s}:{d}: reckons with a structure's whole vec3<i32>; take it lane by lane (this file says why)\n", .{ shader_dir, entry.path, line });
+        }
+        if (plainAtomic(source)) |line| {
+            wrong += 1;
+            std.debug.print("{s}/{s}:{d}: reads an atomic without its function; use atomicLoad (this file says why)\n", .{ shader_dir, entry.path, line });
         }
     }
     try std.testing.expect(read > 20);
@@ -284,4 +363,33 @@ test "the scan knows the line Metal refused, and what is fine" {
         \\}
     ;
     try std.testing.expectEqual(@as(?usize, null), packedSum(fine));
+}
+
+test "the scan knows the line a browser refuses, and what is fine" {
+    const declared =
+        \\struct Found {
+        \\    count: atomic<u32>,
+        \\    // How many of them.
+        \\    rays: atomic<u32>,
+        \\    turn: u32,
+        \\};
+        \\@group(1) @binding(3) var<storage, read_write> found: Found;
+        \\var<workgroup> marks: array<atomic<u32>, 8>;
+        \\
+    ;
+    try std.testing.expectEqual(@as(?usize, 9), plainAtomic(declared ++ "let head = vec2<u32>(atomicLoad(&found.count), found.rays);"));
+    try std.testing.expectEqual(@as(?usize, 9), plainAtomic(declared ++ "found.count = 0u;"));
+    try std.testing.expectEqual(@as(?usize, 9), plainAtomic(declared ++ "let one = marks[1];"));
+    const fine =
+        \\struct View {
+        \\    marks: u32,
+        \\}
+        \\fn all(picks: Picks) -> u32 {
+        \\    atomicOr(&marks[1], 4u);
+        \\    // Before that found.rays was read.
+        \\    let turn = found.turn + picks.count + picks.found.rays + found_before.rays;
+        \\    return atomicAdd(&found.count, turn) + atomicLoad(&found.rays); // not found.rays
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, null), plainAtomic(declared ++ fine));
 }

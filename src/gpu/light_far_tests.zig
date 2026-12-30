@@ -1420,6 +1420,69 @@ test "light_far: what comes into view beside a lit garage has none of its light"
     try testing.expect(good);
 }
 
+/// How much brighter a spot two pixels large is there than what lies six rows above and below it, at most. `from` its left upper corner.
+fn brightestSpot(picture: []const u8, width: usize, from: [2]usize, sides: [2]usize) f64 {
+    var most: f64 = 0;
+    for (from[1]..from[1] + sides[1]) |row| for (from[0]..from[0] + sides[0]) |column| {
+        var is: [3]f64 = @splat(0);
+        for (&is, [_]usize{ row, row - 6, row + 6 }) |*grey, there| for (0..4) |pixel| {
+            grey.* += Both.grey(picture, (there + pixel / 2) * width + column + pixel % 2) / 4;
+        };
+        most = @max(most, is[0] - @max(is[1], is[2]));
+    };
+    return most;
+}
+
+test "light_far: no bright dot comes and goes behind the edge of a lit garage while one walks past" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // At `medium` every other texel asks, and one between them took what the one in its cell had found. Right behind the garage that was its
+    // wall: the dark lawn there is a few texels wide before the barn, and one of it showed what the probes have, the garage's own light.
+    const size = [2]u32{ 1280, 720 };
+    const Walk = struct {
+        eye: math.Vec,
+        yaw: f32,
+
+        fn at(picture: usize) @This() {
+            const time = @as(f32, @floatFromInt(picture)) / 60;
+            return .{ .eye = math.vec3(-9 + 1.2 * time, 1.65, 24 - 2 * time), .yaw = math.toRadians(20 * @sin(time * std.math.pi / 2.0)) };
+        }
+
+        fn camera(self: @This()) world_renderer.EntityCamera {
+            var from: world_renderer.EntityCamera = .lookingAt(self.eye, self.eye + math.vec3(400 * @sin(self.yaw), 0, -400 * @cos(self.yaw)));
+            from.fov_y = math.toRadians(55.0);
+            return from;
+        }
+
+        /// The column of the picture in which the garage's outer wall ends.
+        fn edge(self: @This()) usize {
+            const off = [2]f32{ -1.8 - self.eye[0], -self.eye[2] };
+            const right = off[0] * @cos(self.yaw) + off[1] * @sin(self.yaw);
+            const ahead = off[0] * @sin(self.yaw) - off[1] * @cos(self.yaw);
+            return @intFromFloat(size[0] / 2 + size[1] / 2 / @tan(math.toRadians(27.5)) * right / ahead);
+        }
+    };
+    const now = try Both.view(besideIt, .medium, size, Walk.at(49).camera());
+    defer now.deinit();
+    try now.frames(300);
+    var most: f64 = 0;
+    var count: usize = 0;
+    for (50..105) |number| {
+        const walk: Walk = .at(number);
+        now.from = walk.camera();
+        try now.frames(1);
+        const picture = try now.shown();
+        defer allocator.free(picture);
+        const spot = brightestSpot(picture, size[0], .{ walk.edge() + 1, 390 }, .{ 24, 12 });
+        count += @intFromBool(spot > 20);
+        if (spot > most) try lab.showPictures("a dot", size[0], size[1], &.{picture});
+        most = @max(most, spot);
+    }
+    const said = "a dot behind the garage's edge, medium: {d} of 55 pictures have one, the brightest by {d:.0} of 255\n";
+    lab.say(said, .{ count, most });
+    errdefer std.debug.print(said, .{ count, most });
+    try testing.expectEqual(0, count);
+}
+
 test "light_far: after a cut the lawn before a lit garage has a soft glow and no patches" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // All probes are new then. One that met the lamp panel by chance counted that for all its rays that had missed it, and around it

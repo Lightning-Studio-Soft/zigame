@@ -97,6 +97,9 @@ pub const BouncedLight = struct {
     behind: light_behind.Behind = .{},
     /// The picture that is read back next has the light that the window shows, and waits for no more (`light_behind.reaches`).
     as_window: bool = false,
+    /// After how many pictures a texel of the picture of the light asks the probes again (`light_keep.zig`). With 1
+    /// every texel asks in every picture, which is what a test holds the others against.
+    kept_pictures: u32 = 4,
 
     /// After `light_behind.Behind.deinit`, which needs the workers.
     pub fn deinit(self: *BouncedLight) void {
@@ -209,6 +212,14 @@ pub const BouncedLight = struct {
         return total;
     }
 };
+
+/// In 32 bits: a browser counts no farther at once.
+fn nextAnew() u32 {
+    const Count = struct {
+        var last: std.atomic.Value(u32) = .init(0);
+    };
+    return Count.last.fetchAdd(1, .monotonic) +% 1;
+}
 
 /// Pictures without bounced light after which its memory is given back: a window's, or
 /// of the kind it is for.
@@ -393,6 +404,9 @@ pub const Field = struct {
     captured: [2]u32 = @splat(0),
     /// How much of its light the camera's picture has, from 0 to 1.
     shows: f32 = 1,
+    /// What a picture takes over from the one before it is of the same light as long as this is the same number: no
+    /// other field has it, and this one gets another when it is somewhere else at once (`light_keep.Memory`).
+    anew: u32 = 0,
 
     /// The picture at `time` has none of it yet, and the ones after it more and more.
     pub fn beginAt(self: *Field, time: f32) void {
@@ -410,6 +424,7 @@ pub const Field = struct {
             .quality = wanted,
             .use = use,
         };
+        self.anew = nextAnew();
         errdefer self.collector.deinit();
         try self.clusters.ensureTotalCapacity(allocator, most_clusters);
         errdefer self.clusters.deinit(allocator);
@@ -557,6 +572,7 @@ pub const Field = struct {
         self.time = time;
         self.since_cut +|= 1;
         if (self.probes.elsewhere or self.leapt) {
+            self.anew = nextAnew();
             self.probes.elsewhere = false;
             if (film or self.since_cut > cut_pause) self.cut = cut_patience;
         }
@@ -996,6 +1012,7 @@ pub fn preparePicture(renderer: *WorldRenderer, view: *const shadow_contact.Cont
         .seconds = renderer.frame_time,
         .leaps = if (photo) @splat(@splat(0)) else field.leaps.next(passed),
         .stirs = if (photo) @splat(@splat(0)) else field.stirs.next(passed),
+        .memory = .{ .of = field.anew, .origin = field.origin, .pictures = if (field.use.waits() or renderer.capturing or photo) 1 else renderer.bounced.kept_pictures, .anew = field.probes.placedAnew() },
         .captured = renderer.capturing,
     });
     renderer.pipeline.light_step = .{ .context = picture, .record = light_picture.LightPicture.record };

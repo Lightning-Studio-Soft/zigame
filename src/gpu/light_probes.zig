@@ -169,6 +169,9 @@ const long_sights = 128;
 const opening_sights = 39;
 /// And for how many it goes on so where that comes slowly (`PROBE_FREE`).
 const gentle_sights = 67;
+/// For how many the light of a probe beside a door that has stopped still leaps from one to the next: as long as it takes the leaf
+/// a little at a time (`PROBE_SHUTS_FOR`), and some more.
+const shutting_sights = 24;
 /// Steps between two places that are another shape, up to which they are one.
 const one_place = 0.5;
 /// Steps from which a probe sees that something is another shape: no surface asks one
@@ -178,7 +181,7 @@ const shape_reach = 2.5;
 /// near it are. Of more it hears where they are together.
 const few_shapes = 8;
 const everywhere = Box{ .min = @splat(-1.0e6), .max = @splat(1.0e6) };
-const nowhere = Box{ .min = @splat(1.0e6), .max = @splat(-1.0e6) };
+pub const nowhere = Box{ .min = @splat(1.0e6), .max = @splat(-1.0e6) };
 /// Groups of rays one probe gets in a round at most.
 const most_each = 4;
 /// Milliseconds from one update to the next, where nobody says how many.
@@ -596,6 +599,9 @@ pub const LightProbes = struct {
     /// What each pair of the batch was before it.
     was: []Pair,
     batches: u32 = 0,
+    /// Where the light of each level's pairs leaps, for something large beside them has opened or closed, in this update
+    /// and in the one before it (`placedAnew`).
+    anew: [2][most_levels]Box = @splat(@splat(nowhere)),
     /// Surfaces are matte and nothing else: a test's.
     matte: bool = false,
     /// Rounds a pair learns for, and then groups of rays until it rests.
@@ -1737,8 +1743,12 @@ pub const LightProbes = struct {
             pair.asked = pair.asked or pair.moves == 0;
             pair.moves = moving_rounds;
         }
+        const number = self.numberOf(level, index);
+        const opens = pair.opens and pair.sights < opening_sights;
+        const shuts = pair.stops and pair.sights < shutting_sights;
+        if (shuts or (opens and (pair.sights == 0 or asks or (pair.asked and pair.moves > 0)))) self.noteAnew(level, number);
         self.batch.appendAssumeCapacity(.{
-            .number = self.numberOf(level, index),
+            .number = number,
             .level = @intCast(level),
             .sights = @floatFromInt(pair.sights),
             .turn = pair.turn +% self.turned,
@@ -1747,7 +1757,7 @@ pub const LightProbes = struct {
                 (if (self.still or pair.jumpy == 0) flag_sure else 0) | (if (quiet and pair.wary > 0) flag_quiet else 0) |
                 (if (renews) flag_renews else 0) | (if (decides) flag_decides else 0) | (if (decides and self.all_new) flag_leapt else 0) |
                 (if (renews and pair.again) flag_again else 0) | (if (renews and self.lost) flag_lost else 0) |
-                (if (pair.opens and pair.sights < opening_sights) flag_opens else 0) |
+                (if (opens) flag_opens else 0) |
                 (if (calm and (late or pair.rounds >= self.keeping)) flag_keeps else 0) | (if (calm and late) flag_late else 0) |
                 (if (gently) flag_gently else 0) | (if (renews and pair.relit) flag_relit else 0) |
                 (if (pair.stops and pair.sights < gentle_sights) flag_stops else 0),
@@ -1779,6 +1789,28 @@ pub const LightProbes = struct {
         if (renews) pair.relit = false;
     }
 
+    /// Where something large has opened or closed (`flag_opens`), all that a pair says is another light at once, for whatever
+    /// lies between it and the probes beside it: in the round in which it hears of it, for then what it knew of how far it
+    /// sees counts for nothing, and in those in which it goes to another place. And where that has come to stand (`flag_stops`) in
+    /// each of the first rounds, for one probe after the other loses what lies behind it.
+    fn noteAnew(self: *LightProbes, level: usize, number: [3]i32) void {
+        var box: Box = undefined;
+        for (&box.min, &box.max, number, [3]f32{ 1, 0, 0 }, 0..) |*least, *most, first, second, axis| {
+            const steps: f32 = @floatFromInt(first);
+            least.* = self.metresTo(level, axis, steps - 1);
+            most.* = self.metresTo(level, axis, steps + second + 1);
+        }
+        self.anew[0][level] = trace_bvh.joined(self.anew[0][level], box);
+    }
+
+    /// Where, for each level, what its probes light has just leapt or may do so in this picture (`noteAnew`): in this update or
+    /// in the one before it. A box without an inside where nothing has.
+    pub fn placedAnew(self: *const LightProbes) [most_levels]Box {
+        var boxes = self.anew[0];
+        for (&boxes, self.anew[1]) |*box, before| box.* = trace_bvh.joined(box.*, before);
+        return boxes;
+    }
+
     /// The round of `batch` never was: its pairs know what they knew before it, and what they had
     /// heard and not taken up yet is news still.
     fn unteach(self: *LightProbes) void {
@@ -1805,6 +1837,7 @@ pub const LightProbes = struct {
         self.clock +%= self.passes;
         self.mark(inputs.scene, 1);
         self.busy *= busy_kept;
+        self.anew = .{ @splat(nowhere), self.anew[0] };
         if (self.catching > 0) {
             return self.hurry(inputs, self.shape.cut, shown_share);
         }

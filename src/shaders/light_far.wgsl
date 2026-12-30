@@ -331,8 +331,9 @@ fn cs_probe_far_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
             // Nearer than the wide grids only what stands under something asks for rays.
             let wider = probe_far_past(PROBE_FAR_WIDE_STEP, contact.eye.xyz + place);
             let near = wider <= 0.0;
-            // Nothing there is past the last grid, and in place of that it tells how unlike its probes are, of what a lamp lights.
-            if (wider < 0.4 && share.x > 0.0 && share.y <= 0.0 && probe_far_brighter(vec3<f32>(unpack2x16float(raw.x), unpack2x16float(raw.y).x)) > 0.0) {
+            // Nothing there is past the last grid, and in place of that it tells how unlike its probes are, of what a lamp lights. One that is taken
+            // over has what rays found, dark where the probes would be wrong, and one beside it that asks goes by its word.
+            if (wider < 0.4 && share.x > 0.0 && share.y <= 0.0 && (probe_taken_over(raw) || probe_far_brighter(vec3<f32>(unpack2x16float(raw.x & 0x7fff7fffu), unpack2x16float(raw.y & 0x7fff7fffu).x)) > 0.0)) {
                 says |= u32(probe_far_unlike(contact.eye.xyz + place, probe_far_normal(raw.z)) * 255.0 + 0.5) << 8u;
             }
             if (every || (!probe_far_rests(id.xy, place) && ((id.x ^ turn) & 1u) == 0u && ((id.y ^ (turn >> 1u)) & 1u) == 0u)) {
@@ -516,8 +517,8 @@ fn cs_probe_far(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     let place = probe_far_shown(vec2<i32>(texel), probe_far_place(vec2<i32>(texel), line), normal);
     let leaves = probe_far_leaves(place, normal);
     let cell = vec2<u32>(select(texel.x, texel.x >> 1u, contact.screen.z > 0.5), texel.y);
-    let own = probe_far_number(cell);
-    if (!probe_far_turns(cell, first.x, head.z, head.w)) {
+    let due = probe_far_due(cell, first, head.z, head.w);
+    if (due.x == 0u) {
         return;
     }
     if (probe_far_inside(place, normal, leaves, (first.x & PROBE_FAR_FIRST) != 0u)) {
@@ -534,12 +535,23 @@ fn cs_probe_far(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
         }
         begins += normal * select(0.5 * over.at, off, over.instance == TRACE_NOTHING);
     }
-    let turned = probe_far_turned((head.w & ~PROBE_FAR_STILL) / probe_far_share_of(first.x, head.z, head.w), cell);
     let bounces = select(PROBE_FAR_BOUNCES.x, PROBE_FAR_BOUNCES.y, (head.w & PROBE_FAR_STILL) != 0u);
     let rays = probe_far_rays(first.x, head.y, head.w);
     // What has just come into view is held against the others and the probes below, and a still picture has rays enough.
     let whole = (first.x & PROBE_FAR_FIRST) != 0u || (head.w & PROBE_FAR_STILL) != 0u;
     let open = select(probe_far_open(unpack4x8unorm(first.y).z, normal), 0.0, whole || (first.x & PROBE_FAR_ITSELF) != 0u);
+    // How far its place goes over the picture from one to the next. A ray that became due some pictures ago has the number of the texel that
+    // showed the place then, as if every texel asked. With the number of now two texels sent the same one while somebody walked, and nobody
+    // sent another: the glow before a lit garage was mottled.
+    // ⚠ By where the texel's first pixel shows its surface, before and now. What it shows of it (`probe_far_shown`) is up to a texel aside,
+    // and held against that everything went over the picture at rest too, sixteen times as far as it was aside.
+    let seen = probe_far_seen(probe_far_place(vec2<i32>(texel), line) + probe_far_view.moved.xyz);
+    let went = pack2x16float(select(vec2<f32>(0.0), seen.xy - vec2<f32>(texel), seen.z > 0.0 && all(abs(seen.xy - vec2<f32>(texel)) < vec2<f32>(64.0)) && !whole));
+    // How many rays it sends for each turn, for how many turns, how long ago the last one was and how far they lie apart: in one number,
+    // for all of this waits while its rays are on their way, and how many texels a graphics card has side by side goes by that.
+    let since_turn = probe_far_since_turn(cell, first, head.z, head.w);
+    let sends = vec4<u32>(rays, due.x, since_turn);
+    let waits = sends.x | (sends.y << 8u) | (sends.z << 16u) | (sends.w << 24u);
     var light = select(vec3<f32>(0.0), probe_far_sums[place_of].rgb, step > 0u);
     // Close to something that glows each ray looks through more of the list than others do: with a third of it two of three wouldn't
     // know of the thing beside them, and in a street with ninety lamps the glow of a sign was grainy. So does one that leaves what a lamp
@@ -547,16 +559,20 @@ fn cs_probe_far(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     // of it counts until hundreds of rays are known, and the upper edge of a wall was too dark for four seconds after a sign came on. Near is
     // what `cs_probe_far_pick` calls so, for it lists these places.
     let is_close = probe_far_is_close(first.x);
-    let by_lamp = probe_far_past(PROBE_FAR_WIDE_STEP, contact.eye.xyz + place) < 0.45 && probe_far_brighter(vec3<f32>(unpack2x16float(told.x), unpack2x16float(told.y).x)) > 0.0;
+    let by_lamp = probe_far_past(PROBE_FAR_WIDE_STEP, contact.eye.xyz + place) < 0.45 && probe_far_brighter(vec3<f32>(unpack2x16float(told.x & 0x7fff7fffu), unpack2x16float(told.y & 0x7fff7fffu).x)) > 0.0;
     let stride = select(probe_glow_stride(), max((trace_frame.glow_count + PROBE_FAR_BESIDE_GLOWS - 1u) / PROBE_FAR_BESIDE_GLOWS, 1u), is_close || by_lamp);
     // The two that found most.
     var most = vec3<f32>(0.0);
     var second = vec3<f32>(0.0);
     let eyes = vec3<f32>(0.2126, 0.7152, 0.0722);
-    let last = rays * (step + 1u) / cut.x;
-    for (var ray = rays * step / cut.x; ray < last; ray++) {
-        let number = ray * 64u + own;
-        let chances = fract(vec2<f32>((f32(number) + 0.5) / f32(rays * 64u), f32(number) * 0.6180339887) + turned);
+    let last = rays * due.x * (step + 1u) / cut.x;
+    for (var ray = rays * due.x * step / cut.x; ray < last; ray++) {
+        let each = waits & 0xffu;
+        let then = vec2<i32>(round(vec2<f32>(texel) + unpack2x16float(went) * f32(((waits >> 16u) & 0xffu) + (waits >> 24u) * (ray / each))));
+        let had = vec2<u32>(vec2<i32>(select(then.x, then.x >> 1u, contact.screen.z > 0.5), then.y));
+        let turned = probe_far_turned(due.y - ray / each, had);
+        let number = (ray % each) * 64u + probe_far_number(had);
+        let chances = fract(vec2<f32>((f32(number) + 0.5) / f32(each * 64u), f32(number) * 0.6180339887) + turned);
         let which = fract(f32(number) * vec2<f32>(0.7548776662, 0.5698402910) + turned.yx);
         let known_from = select(bounces, PROBE_FAR_KNOWN_FROM, probe_far_drawn(number, 126u, turned).x < open);
         let found = min(probe_far_path(begins, normal, which, chances, stride, number, turned, bounces, known_from, is_close), vec3<f32>(1000.0));
@@ -578,12 +594,15 @@ fn cs_probe_far(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     var left = 1.0;
     if ((first.x & PROBE_FAR_FIRST) != 0u && (head.w & PROBE_FAR_STILL) == 0u) {
         let two = dot(most + second, eyes);
-        let guess = vec3<f32>(unpack2x16float(told.x), unpack2x16float(told.y).x);
+        // ⚠ Without the signs, which say how old a texel's light is (`probe_aged`): below nothing it made every find a lucky one,
+        // and a post was dark until its next rays.
+        let guess = vec3<f32>(unpack2x16float(told.x & 0x7fff7fffu), unpack2x16float(told.y & 0x7fff7fffu).x);
         let others = dot(light - most - second + guess, eyes) + 1.0e-4;
         left = 1.0 - max(two - others, 0.0) / max(dot(light, eyes), 1.0e-20);
     }
-    light /= f32(rays);
+    let sent = (waits & 0xffu) * ((waits >> 8u) & 0xffu);
+    light /= f32(sent);
     // What isn't a number is below none: it brings nothing.
     light = select(vec3<f32>(0.0), light, light < vec3<f32>(1.0e30));
-    textureStore(probe_far_made, vec2<i32>(cell), vec4<f32>(probe_far_with_left(light, left), f32(rays)));
+    textureStore(probe_far_made, vec2<i32>(cell), vec4<f32>(probe_far_with_left(light, left), probe_far_said(sent, 0u)));
 }

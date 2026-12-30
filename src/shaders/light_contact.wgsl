@@ -272,10 +272,17 @@ fn probe_open_at(texel: vec2<i32>, pixel: vec2<i32>, place: vec3<f32>, normal: v
         let both = before + probe_open_arc(lean + PROBE_OPEN_PI * 0.5, lean);
         let seen = ProbeOpenWay(aside, lean, before, both);
         var hidden = 0u;
-        // From the farthest look inwards: each has to know what the next one out saw.
+        // From the farthest look inwards: each has to know what the next one out saw. ⚠ The loop ends after as many as there are
+        // at most, whatever `within_reach` is: counted down from there, a software card's compiler (LLVM 21) made one of it that
+        // runs for minutes or for good.
         var ahead = PROBE_OPEN_UNSEEN;
         var behind = PROBE_OPEN_UNSEEN;
-        for (var i = min(i32(ceil(within_reach - start)), i32(PROBE_OPEN_STEPS)) - 1; i >= 0; i--) {
+        let looks = min(i32(ceil(within_reach - start)), i32(PROBE_OPEN_STEPS));
+        for (var number = 1; number <= i32(PROBE_OPEN_STEPS); number++) {
+            let i = looks - number;
+            if (i < 0) {
+                break;
+            }
             // Closer together near the surface: that is where things touch. Each is so many times
             // as far off as the one before it, or in a large picture the first would miss a ball
             // that stands a few pixels away.
