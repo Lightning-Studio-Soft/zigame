@@ -1920,13 +1920,50 @@ fn facingOf(outer: *const Simulation, inner: *const Simulation, pairs: []const C
 }
 
 /// The side of `inner` that `outer` belongs on: 1 where the inner one faces, or -1 where that is the wrong one,
-/// because its mesh is turned around. Their pins tell, which never leave the reference pose: that of a wide skirt
-/// goes through the cape behind it, but not at the waist. Where they don't say it clearly it is 1, as in 1.0.
+/// because its mesh is turned around. A cloth that is pinned all around, as at a waist, has an outside of its own
+/// (`outwardOf`), however narrow the other one is pinned. Two sheets have none: there the pins tell, which never
+/// leave the reference pose, but only where those of both say the same. Else it is 1, as in 1.0.
 fn sideOf(outer: *const Simulation, inner: *const Simulation, facing: f32) f32 {
+    const inner_out = outwardOf(inner);
+    if (@abs(inner_out) > 0.5) return std.math.sign(inner_out);
+    const outer_out = outwardOf(outer);
+    if (@abs(outer_out) > 0.5) return facing * std.math.sign(outer_out);
     const outer_pins = pinsAbove(outer, inner);
     const inner_pins = pinsAbove(inner, outer);
-    const above = outer_pins.above - facing * inner_pins.above;
-    return if (above < -0.3 * (outer_pins.weight + inner_pins.weight)) -1 else 1;
+    const is_behind = outer_pins.above < -0.3 * outer_pins.weight and facing * inner_pins.above > 0.3 * inner_pins.weight;
+    return if (is_behind) -1 else 1;
+}
+
+/// Whether the reference pose of `sim` faces away from the middle of its pins, there where they are: 1 for a skirt,
+/// however flared, -1 for one whose mesh is turned inside out, and 0 for a sheet that hangs from a line or a point.
+fn outwardOf(sim: *const Simulation) f32 {
+    var middle = math3.zero;
+    var pins: usize = 0;
+    for (sim.topology.inv_masses, sim.pin_curr) |inv_mass, pin| {
+        if (inv_mass != 0) continue;
+        middle = math3.add(middle, pin);
+        pins += 1;
+    }
+    if (pins < 3) return 0;
+    middle = math3.scale(middle, 1 / @as(f32, @floatFromInt(pins)));
+    const pin_stride = pins / 12 + 1;
+    const stride = sim.topology.sim_triangles.len / 128 + 1;
+    var sum: f32 = 0;
+    var most: f32 = 0;
+    var looked_at: f32 = 0;
+    var seen: usize = 0;
+    for (sim.topology.inv_masses, sim.pin_curr) |inv_mass, pin| {
+        if (inv_mass != 0) continue;
+        seen += 1;
+        if (seen % pin_stride != 0) continue;
+        const nearest = nearestInPose(sim, stride, pin) orelse return 0;
+        const away = math3.dot(math3.normalizeOr(math3.sub(pin, middle), math3.zero), normalInPose(sim, nearest.index));
+        sum += away;
+        most += @abs(away);
+        looked_at += 1;
+    }
+    // A sheet's pins lie in its own plane; a very flared skirt faces mostly up, but all of it a little outward.
+    return if (most > 0.15 * looked_at) sum / most else 0;
 }
 
 /// How far the pins of `sim` lie above the reference pose of `other`, on the side it faces, against its nearest
@@ -1952,20 +1989,29 @@ fn pinsAbove(sim: *const Simulation, other: *const Simulation) struct { above: f
     return .{ .above = above, .weight = weight };
 }
 
-/// How far two reference poses face the same way where they are nearest, from -1 to 1: the mean over
-/// some triangles of `outer`, each beside the nearest of some of `inner`.
+/// How far two reference poses face the same way, from -1 to 1. What lies near the other cloth counts, not the
+/// far side of a skirt: all around it the directions cancel each other out, and a narrow sheet under it then
+/// faced now this way, now that, from one frame to the next.
 fn facingInPose(outer: *const Simulation, inner: *const Simulation) f32 {
-    const outer_stride = outer.topology.sim_triangles.len / 24 + 1;
-    const inner_stride = inner.topology.sim_triangles.len / 128 + 1;
+    const from_outer = facingBeside(outer, inner);
+    const from_inner = facingBeside(inner, outer);
+    return (from_outer.alike + from_inner.alike) / @max(from_outer.weight + from_inner.weight, 1e-12);
+}
+
+/// The sum over some triangles of `sim`, each beside the nearest of some of `other`; the nearer, the more it counts.
+fn facingBeside(sim: *const Simulation, other: *const Simulation) struct { alike: f32, weight: f32 } {
+    const stride = sim.topology.sim_triangles.len / 24 + 1;
+    const other_stride = other.topology.sim_triangles.len / 128 + 1;
     var sum: f32 = 0;
-    var looked_at: f32 = 0;
+    var weight: f32 = 0;
     var index: usize = 0;
-    while (index < outer.topology.sim_triangles.len) : (index += outer_stride) {
-        const nearest = nearestInPose(inner, inner_stride, middleInPose(outer, index)) orelse break;
-        sum += math3.dot(normalInPose(outer, index), normalInPose(inner, nearest.index));
-        looked_at += 1;
+    while (index < sim.topology.sim_triangles.len) : (index += stride) {
+        const nearest = nearestInPose(other, other_stride, middleInPose(sim, index)) orelse break;
+        const near = 1 / (nearest.dist_sq + 4e-4);
+        sum += near * math3.dot(normalInPose(sim, index), normalInPose(other, nearest.index));
+        weight += near;
     }
-    return sum / @max(looked_at, 1);
+    return .{ .alike = sum, .weight = weight };
 }
 
 /// Of every `stride`th triangle of the reference pose of `sim` the one nearest to `point`; null where it has none.

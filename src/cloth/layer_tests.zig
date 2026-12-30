@@ -253,6 +253,7 @@ fn pointsInside(dressed: *Dressed, turned_around: [2]bool, at: math.Vec) !f32 {
 
 test "cloth layers: a cape stays outside a skirt and a lining behind its curtain, whichever way their meshes face" {
     const skirt: components.Cloth = .{ .preset = .skirt, .top_radius = 0.165, .bottom_radius = 0.65, .height = 0.46 };
+    const wide: components.Cloth = .{ .preset = .skirt, .top_radius = 0.21, .bottom_radius = 0.36, .height = 0.46 };
     const cape: components.Cloth = .{ .preset = .sheet, .layer = 1, .width = 0.4, .height = 0.9 };
     // The wind blows it against its lining, which hangs 3 cm in front.
     const curtain: components.Cloth = .{ .preset = .sheet, .width = 1, .height = 1, .cols = 12, .rows = 12, .drag = 0.1, .wind = .{ 0, 0, 3, 0 } };
@@ -261,6 +262,8 @@ test "cloth layers: a cape stays outside a skirt and a lining behind its curtain
     lining.wind = math.vec3(0, 0, 0);
     const cases = [_]struct { worn: [2]components.Cloth, at: math.Vec, turned: []const [2]bool }{
         .{ .worn = .{ skirt, cape }, .at = math.vec3(0, 0.36, -0.2), .turned = &.{ .{ false, false }, .{ false, true } } },
+        // Pinned far above the skirt, close behind the body: its pose goes through the back of the waist.
+        .{ .worn = .{ wide, cape }, .at = math.vec3(0, 0.36, -0.16), .turned = &.{ .{ false, false }, .{ false, true } } },
         .{ .worn = .{ curtain, lining }, .at = math.vec3(0, 0, 0.03), .turned = &.{ .{ false, false }, .{ false, true }, .{ true, false }, .{ true, true } } },
     };
     for (cases, 0..) |case, index| for (case.turned) |turned_around| {
@@ -272,6 +275,23 @@ test "cloth layers: a cape stays outside a skirt and a lining behind its curtain
         // One of a lining's eighty may lie on the very edge.
         try std.testing.expect(inside < 3);
     };
+}
+
+test "cloth layers: the higher layer ends outside, though its waist is the narrower one" {
+    // The second one is so flared that it faces up more than outward.
+    for ([_]f32{ 0.65, 0.9 }, [_]f32{ 0.46, 0.3 }) |hem, height| {
+        const skirt: components.Cloth = .{ .preset = .skirt, .top_radius = 0.165, .bottom_radius = hem, .height = height };
+        var outer = skirt;
+        outer.layer = 1;
+        outer.top_radius = 0.15;
+        var dressed: Dressed = undefined;
+        try dressed.init(.{ .skirts = &.{ skirt, outer } });
+        defer dressed.deinit();
+        const inside = try pointsInside(&dressed, .{ false, false }, math.vec3(0, 0, 0));
+        errdefer std.debug.print("hem {d}: {d} of a hundred points inside\n", .{ hem, inside });
+        // Its waist is pinned inside the other one, and only that stays there.
+        try std.testing.expect(inside < 10);
+    }
 }
 
 test "cloth layers: a hem that is rolled over does not say which way a mesh faces, though nothing else touches" {
@@ -330,6 +350,32 @@ test "cloth layers: a narrow sheet hangs still under a skirt, whichever way its 
         try std.testing.expect(dressed.longestEdge() < 1.3);
         try std.testing.expect(dressed.meanSpeed() < 0.05);
     };
+}
+
+test "cloth layers: a narrow sheet under a wide skirt faces one way all through a turn" {
+    const narrow: components.Cloth = .{ .preset = .sheet, .width = 0.14, .height = 0.45 };
+    const skirt: components.Cloth = .{ .preset = .skirt, .layer = 1, .top_radius = 0.178, .bottom_radius = 0.65, .height = 0.55 };
+    for ([_]bool{ false, true }) |turned_around| {
+        var dressed: Dressed = undefined;
+        try dressed.init(.{ .skirts = &.{ narrow, skirt } });
+        defer dressed.deinit();
+        var scratch: solver.CrossScratch = .{};
+        defer scratch.deinit(allocator);
+        const inner, const outer = dressed.garments()[0..2].*;
+        for (0..60) |now| {
+            const yaw = std.math.tau * @as(f32, @floatFromInt(now)) / 60;
+            const place = dressed.world.getComponentMut(inner, components.Transform).?;
+            place.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), yaw + @as(f32, if (turned_around) std.math.pi else 0));
+            place.position = math.rotate(math.quatFromAxisAngle(math.vec3(0, 1, 0), yaw), math.vec3(0, 0, -0.14));
+            dressed.world.getComponentMut(outer, components.Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), yaw);
+            try dressed.cloths.tick(&dressed.world, null, tick_dt);
+            try solver.gatherLayerPair(allocator, &dressed.cloths.instanceOf(outer).?.sim, &dressed.cloths.instanceOf(inner).?.sim, 0.036, &scratch);
+            errdefer std.debug.print("turned around {}, tick {d}: facing {d}, side {d}\n", .{ turned_around, now, scratch.facing, scratch.side });
+            // The skirt faces outward. The sheet behind the figure faces the body, or outward where it is turned around.
+            try std.testing.expectEqual(@as(f32, if (turned_around) 1 else -1), scratch.facing);
+            try std.testing.expectEqual(scratch.facing, scratch.side);
+        }
+    }
 }
 
 test "cloth layers: thick skirts over each other stay on a figure that stands" {
