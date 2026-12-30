@@ -4326,8 +4326,8 @@ does nothing for it. `env_weathered` in `pbr.wgsl` changes a surface's numbers b
   hides the material's colour, metal and layers, and the decals on it. It is flat: no raised snow, no footprints.
 - **Under a roof it is dry and bare**, with a soft edge of a hand's breadth: the same map from above. From 33 to 39
   metres from the camera that fades: farther away everything counts as out in the open. An orthographic camera has the
-  map around the middle of its picture instead, at the height of the meshes one sees there, and may stand as far off as it
-  likes; where its picture shows more ground than those 33 metres to each side, the rest is out in the open.
+  map around the middle of its picture instead, at the mean height of the meshes in it (those just outside count a little),
+  and may stand as far off as it likes; where its picture shows more ground than those 33 metres to each side, the rest is out in the open.
 - **Whose:** plain, toon and layered materials, those with depth, a second scale or `SurfaceWear` (what the
   sky leaves lies over the wear), lit decals, terrain with its ground materials, and custom shaders, which get
   it after their own `surface` and need know nothing of it. Skinned bodies and crowds get wet and gather no

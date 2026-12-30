@@ -228,6 +228,17 @@ test "wet ground: without perspective it stays dry and bare under a roof, howeve
     };
 }
 
+/// The most a place of the ground changes from one picture to the next, before a camera that glides `step` pixels to the right.
+fn changed(before: []const u8, now: []const u8, step: usize) u8 {
+    var most: u8 = 0;
+    for (0..stage_fixture.height) |y| for (0..stage_fixture.width - step) |x| for (0..3) |lane| {
+        const one = before[(y * stage_fixture.width + x + step) * 4 + lane];
+        const two = now[(y * stage_fixture.width + x) * 4 + lane];
+        most = @max(most, @max(one, two) - @min(one, two));
+    };
+    return most;
+}
+
 test "wet ground: the dry edge under a roof stands still while a camera without perspective glides along it" {
     var stage = try beside(false);
     defer stage.deinit();
@@ -247,17 +258,36 @@ test "wet ground: the dry edge under a roof stands still while a camera without 
         if (index == 6) bare = shade(now, beforeRoof(0.35, 1.5)) - shade(now, beforeRoof(0.35, -2.5));
         if (before) |last| {
             defer allocator.free(last);
-            for (0..stage_fixture.height) |y| for (0..stage_fixture.width - step) |x| for (0..3) |lane| {
-                const one = last[(y * stage_fixture.width + x + step) * 4 + lane];
-                const two = now[(y * stage_fixture.width + x) * 4 + lane];
-                most = @max(most, @max(one, two) - @min(one, two));
-            };
+            most = @max(most, changed(last, now, step));
         }
         before = now;
     }
     if (support.printMode()) std.debug.print("\nunder a roof that glides by: the most a place changes is {d} of 255, snow is {d:.0} brighter than the ground under it\n", .{ most, bare });
     try expect(bare > 15);
     try expect(most < 8);
+}
+
+test "wet ground: a thing of another height that comes into the picture moves no dry edge" {
+    var stage = try beside(false);
+    defer stage.deinit();
+    stage.settings = .{ .weather_quality = .high };
+    // A long roof at the far end of a picture 24 metres high, where the map from above ends; as many low things as high ones.
+    try stage.block(.{ -150, 3, -33 }, .{ 500, 0.2, 9 }, "#808080");
+    const size = [3]f32{ 0.4, 0.4, 0.4 };
+    try stage.block(.{ -2, 0, 4 }, size, "#404040");
+    for ([_]f32{ 2, 4, 22.3 }) |x| try stage.block(.{ x, 3, 4 }, size, "#404040");
+    var pictures: [3][]u8 = undefined;
+    // Two metres a step. With the second the last of the high ones is in the picture.
+    const step = 2 * stage_fixture.height / 24;
+    for (&pictures, 0..) |*pixels, index| {
+        roofFrom(&stage, 0.35, 60, (@as(f32, @floatFromInt(index)) - 1) * @as(f32, step) * 24 / stage_fixture.height);
+        stage.view.ortho_size = 12;
+        pixels.* = try picture(&stage, 0, covering);
+    }
+    defer for (pictures) |pixels| allocator.free(pixels);
+    const said = [_]u8{ changed(pictures[0], pictures[1], step), changed(pictures[1], pictures[2], step) };
+    if (support.printMode()) std.debug.print("\nthe dry edge far off: {d} of 255 while nothing comes in, {d} while something does\n", .{ said[0], said[1] });
+    try expect(said[0] < 8 and said[1] < 8);
 }
 
 test "wet ground: damp ground shines more than dry ground, in the full form and the plain one" {

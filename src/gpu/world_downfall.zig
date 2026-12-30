@@ -517,7 +517,7 @@ fn cameraVelocity(state: *State, view: downfall_mod.ViewName, world: u64, time: 
     return if (speed < fastest * fastest) out else .{ 0, 0, 0 };
 }
 
-/// Where a camera without perspective looks, by the meshes in its picture (`numbers.Looked`).
+/// Where a camera without perspective looks, by the meshes in and around its picture (`numbers.Looked`).
 fn lookedAt(self: *const WorldRenderer, input: *const world_air.Input, ground: numbers.Ground) [3]f32 {
     const view = input.camera.viewMatrix();
     const eye: [4]f32 = input.camera.position();
@@ -527,7 +527,7 @@ fn lookedAt(self: *const WorldRenderer, input: *const world_air.Input, ground: n
         if (!mesh.visible) continue;
         const at = self.world_matrices.worldOf(entity)[3];
         const shown: [4]f32 = math.mul(at, input.view_proj);
-        if (@abs(shown[0]) <= 1 and @abs(shown[1]) <= 1 and shown[2] >= 0 and shown[2] <= 1) looked.add(.{ at[0], at[1], at[2] });
+        looked.add(.{ at[0], at[1], at[2] }, shown[0..2].*);
     }
     return looked.place(ground, cluster.clipPlanes(input.camera.projectionMatrix(1)).far);
 }
