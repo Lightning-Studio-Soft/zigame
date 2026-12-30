@@ -324,6 +324,71 @@ pub const Above = struct {
     }
 };
 
+/// **Where a camera without perspective looks**: the place the map from above is laid around for it.
+/// Such a camera may stand anywhere along the way it looks, and shows the same: around its own place the
+/// map would miss the ground of a game seen from above as soon as it stands far enough back.
+///
+/// How high that ground lies, the things around say: each says how far one has to go along the middle of
+/// the view to come down to its height, and the place is at their mean. What the picture shows counts, and
+/// less and less what lies farther outside it. Nothing comes in or leaves at once, so the place never
+/// jumps and glides as the camera does. From the side nothing comes down: there a thing says how far off
+/// it stands, the farther the less it counts, or a mountain behind the game would draw the place away.
+pub const Looked = struct {
+    eye: [3]f32,
+    forward: [3]f32,
+    up: [3]f32,
+    /// How far what is under the camera is along the middle of the view, for a metre it is lower.
+    onward: f32,
+    /// 1 looking down at the ground, 0 from the side, and between them for a camera that turns.
+    down: f32,
+    sum: f64 = 0,
+    weights: f64 = 0,
+
+    /// Metres down for a metre of the way: from the side up to the one, from above from the other on (12 and 17 degrees).
+    const level: f32 = 0.2;
+    const steep: f32 = 0.3;
+
+    pub fn from(eye: [3]f32, forward: [3]f32, ground: Ground) Looked {
+        var away: [3]f32 = undefined;
+        for (&away, eye, ground.centre) |*out, here, centre| out.* = here - centre;
+        const up: [3]f32 = if (ground.radius > 0) normalized(away) else .{ 0, 1, 0 };
+        const sinks = -dot(forward, up);
+        return .{
+            .eye = eye,
+            .forward = forward,
+            .up = up,
+            .onward = 1 / @max(sinks, level),
+            .down = std.math.clamp((sinks - level) / (steep - level), 0, 1),
+        };
+    }
+
+    /// A thing stands at `point`, which the picture shows at `shown`: its middle is 0, its edges are -1 and
+    /// 1, and what is farther out lies beside it.
+    pub fn add(self: *Looked, point: [3]f32, shown: [2]f32) void {
+        const out: f64 = shown[0] * shown[0] + shown[1] * shown[1];
+        const near = 1 / (1 + out * out);
+        var to: [3]f32 = undefined;
+        for (&to, point, self.eye) |*lane, there, here| lane.* = there - here;
+        const off = dot(to, self.forward);
+        const beside = 1 / (1 + off * off / 400);
+        // Behind the camera it is in no picture.
+        const weight = near * near * std.math.clamp(off, 0, 1) * (beside + (1 - beside) * self.down);
+        const way = off + (-dot(to, self.up) * self.onward - off) * self.down;
+        if (!std.math.isFinite(way) or !std.math.isFinite(weight)) return;
+        self.sum += way * weight;
+        self.weights += weight;
+    }
+
+    /// The place, never nearer than the camera and not farther than it sees. With nothing around it is on the flat land.
+    pub fn place(self: *const Looked, ground: Ground, far: f32) [3]f32 {
+        const mean: f32 = if (self.weights > 0) @floatCast(self.sum / self.weights) else ground.heightOf(self.eye) * self.onward * self.down;
+        const way = if (std.math.isFinite(mean)) std.math.clamp(mean, 0, @max(far, 0)) else 0;
+        var out: [3]f32 = undefined;
+        for (&out, self.eye, self.forward) |*lane, here, along_it| lane.* = here + along_it * way;
+        return out;
+    }
+};
+
 fn snapped(value: f32, step: f32) f32 {
     return @round(value / step) * step;
 }

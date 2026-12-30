@@ -3932,6 +3932,8 @@ the fog together.
 `1 − exp(−density · d · h)` for exponential, where `h` is the analytic average of
 `exp(−falloff · (y − fog_height))` along the ray (1 when `fog_height_falloff` is 0). The
 exponents are clamped to ±30 so a camera far below the fog's base cannot reach `0 × inf`.
+`d` is metres from the eye; before an orthographic camera it is how deep the point lies in the picture
+(`env_from_eye`), and so it is in the sky's own haze: the fog lies in bands across an isometric picture.
 
 It is applied in **every pass that draws into the scene**, each in the colour space that
 pass lives in:
@@ -4271,7 +4273,7 @@ While nothing falls there is no pass, no texture and no memory, and a scene with
   window shows at that moment. It is as long as the way it goes past the camera, the camera's own way too, and
   one thinner than a pixel is a pixel thick and paler. A snowflake stays round however hard it blows, and a few
   large ones fall by the eye. Sand has light and dark grains, for its haze has the colour of sand already.
-- **Nothing falls under a roof.** The map from above is a depth map of 96 by 96 metres around the camera, seen
+- **Nothing falls under a roof.** The map from above is a depth map of 96 by 96 metres around the camera (an orthographic one: "Wet and snowed-on ground"), seen
   straight down: a drop under what it holds is not drawn, nor one the wind would have had to bring through a
   wall; snow and sand whirl about behind one, and only a strip half as wide as the wall is high stays free. It is drawn again when the camera has left its middle (12 metres), or when a caster in it came, went or
   moved, or more of a `TerrainScatter` grew; while nothing moves it costs nothing. A mesh with an ink line, a
@@ -4318,11 +4320,14 @@ does nothing for it. `env_weathered` in `pbr.wgsl` changes a surface's numbers b
   a third of it when it is soaked. Ground as rough as can be (a `roughness` from 0.92 to 1: grass, loose earth) holds less than
   half as much; for less still, turn its `Material.weather` down, which also keeps it lighter. Where a pixel
   sees more ground than a patch is wide, far off and at a low angle, all of it is evenly wet. They mirror the sky, the lamps, and with `ssr` in the camera's
-  `PostProcess` the street. While it rains, drops draw rings in them near the camera.
+  `PostProcess` the street. While it rains, drops draw rings in them near the camera;
+  before an orthographic camera, wherever it stands, in a picture up to about 16 metres high.
 - **Snow** lies on what faces up, thinner to 70 degrees and none past it, first in patches, whole at 0.15 m. It
   hides the material's colour, metal and layers, and the decals on it. It is flat: no raised snow, no footprints.
 - **Under a roof it is dry and bare**, with a soft edge of a hand's breadth: the same map from above. From 33 to 39
-  metres from the camera that fades: farther away everything counts as out in the open.
+  metres from the camera that fades: farther away everything counts as out in the open. An orthographic camera has the
+  map around the middle of its picture instead, at the mean height of the meshes in it (those just outside count a little),
+  and may stand as far off as it likes; where its picture shows more ground than those 33 metres to each side, the rest is out in the open.
 - **Whose:** plain, toon and layered materials, those with depth, a second scale or `SurfaceWear` (what the
   sky leaves lies over the wear), lit decals, terrain with its ground materials, and custom shaders, which get
   it after their own `surface` and need know nothing of it. Skinned bodies and crowds get wet and gather no

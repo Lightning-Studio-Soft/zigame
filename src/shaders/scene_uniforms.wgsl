@@ -330,6 +330,8 @@ struct EnvUniforms {
     // one step to the next, or with .w = 1, where all rays go one way, how many metres more it
     // is; 0 = there is none.
     probe_air: vec4<f32>,
+    // .xyz the place the map from above lies around, before a camera without perspective.
+    rain_around: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;

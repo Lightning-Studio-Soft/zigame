@@ -122,3 +122,94 @@ test "a lower quality has fewer drops, and auto is by the card" {
     try expectEqual(Quality.medium.picture(true), Quality.auto.picture(true));
     try expect(Quality.low.picture(false).part > Quality.medium.picture(false).part);
 }
+
+test "a camera without perspective has the map around what it looks at, however far off it stands" {
+    const Looked = downfall.Looked;
+    // Seen from above at two tilts, a town on a hill 80 metres high: its houses say where the ground is.
+    for ([_]f32{ 0.35, 0.6 }) |down| for ([_]f32{ 10, 60, 200 }) |off| {
+        const forward = [3]f32{ 0, -down, -@sqrt(1 - down * down) };
+        var looked = Looked.from(.{ 5, 80 - forward[1] * off, -forward[2] * off }, forward, .{});
+        for (0..8) |index| looked.add(.{ @floatFromInt(index), if (index % 2 == 0) 80 else 83, 0 }, .{ 0, 0 });
+        const place = looked.place(.{}, 1000);
+        for (place, [3]f32{ 5, 80, 0 }) |here, there| try expectApprox(there, here, 5);
+        // Around the camera the map has it only while that stands close.
+        const own = Above.around(looked.eye, .{});
+        try expect((@abs(alongside(&own, .{ 5, 80, 0 })) < Above.side / 2) == (off < 50));
+        try expect(@abs(alongside(&Above.around(place, .{}), .{ 5, 80, 0 })) <= 12);
+    };
+}
+
+fn alongside(above: *const Above, point: [3]f32) f32 {
+    const row = above.row(above.v);
+    return row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3];
+}
+
+test "the place an orthographic camera looks at glides as it does, whatever comes into the picture and leaves it" {
+    const Thing = struct { x: f32, y: f32, z: f32 };
+    // A picture 24 metres high of a street, of a village of floors and roofs, and of a town with more of them than one counts.
+    for ([_]f32{ 0.35, 0.57 }) |down| for ([_]usize{ 24, 400, 4000 }) |count| {
+        const along = @sqrt(1 - down * down);
+        var random = std.Random.DefaultPrng.init(count);
+        const things = try std.testing.allocator.alloc(Thing, count);
+        defer std.testing.allocator.free(things);
+        for (things, 0..) |*thing, index| {
+            const house = things[index -| 1];
+            thing.* = if (index % 2 == 1) .{ .x = house.x, .y = 6, .z = house.z } else .{
+                .x = random.random().float(f32) * 90 - 10,
+                .y = 0,
+                .z = random.random().float(f32) * 60 - 30,
+            };
+        }
+        var before: ?[3]f32 = null;
+        var most: f32 = 0;
+        for (0..280) |step| {
+            const x = @as(f32, @floatFromInt(step)) * 0.25;
+            var looked = downfall.Looked.from(.{ x, 60 * down, 60 * along }, .{ 0, -down, -along }, .{});
+            for (things) |thing| looked.add(.{ thing.x, thing.y, thing.z }, .{ (thing.x - x) / 21, (thing.y * along - thing.z * down) / 12 });
+            const place = looked.place(.{}, 1000);
+            if (before) |last| most = @max(most, @abs(place[2] - last[2]));
+            before = place;
+        }
+        errdefer std.debug.print("{d} steep, {d} things: the place jumps by {d:.2} metres\n", .{ down, count, most });
+        // A step of the camera is as long.
+        try expect(most < 0.25);
+    };
+}
+
+test "from the side the things in the picture say how far off its middle is, and an empty one has the flat land" {
+    const Looked = downfall.Looked;
+    const middle = [2]f32{ 0, 0 };
+    // A game of four things, and mountains far behind it.
+    var beside = Looked.from(.{ 3, 20, 40 }, .{ 0, 0, -1 }, .{});
+    for ([_]f32{ -2, 0, 0, 2 }) |z| beside.add(.{ 0, 21, z }, middle);
+    beside.add(.{ 0, 25, -900 }, middle);
+    for (beside.place(.{}, 1000), [3]f32{ 3, 20, 0 }) |here, there| try expectApprox(there, here, 1);
+    // Nothing in it: where flat land is, a planet's too, or, seen from the side, the camera's own place.
+    const down = [3]f32{ 0, -0.6, -0.8 };
+    var empty = Looked.from(.{ 0, 30, 40 }, down, .{});
+    // Behind the camera.
+    empty.add(.{ 0, 60, 80 }, middle);
+    for (empty.place(.{}, 1000), [3]f32{ 0, 0, 0 }) |here, there| try expectApprox(there, here, 1e-3);
+    const round = downfall.Ground{ .centre = .{ 0, -6000, 0 }, .radius = 6000 };
+    for (Looked.from(.{ 0, 200, 0 }, .{ 0, -1, 0 }, round).place(round, 1000), [3]f32{ 0, 0, 0 }) |here, there| try expectApprox(there, here, 1e-2);
+    try std.testing.expectEqual([3]f32{ 0, 30, 40 }, Looked.from(.{ 0, 30, 40 }, .{ 0, 0, -1 }, .{}).place(.{}, 1000));
+    // No farther than it sees, and nothing that has a bad number counts.
+    var short = Looked.from(.{ 0, 30, 40 }, down, .{});
+    short.add(.{ 0, std.math.nan(f32), 0 }, middle);
+    short.add(.{ 0, 0, 0 }, .{ std.math.nan(f32), 0 });
+    for (short.place(.{}, 10), [3]f32{ 0, 24, 32 }) |here, there| try expectApprox(there, here, 1e-3);
+}
+
+test "a camera without perspective that turns from the side to above has its place go along" {
+    var before: ?[3]f32 = null;
+    for (0..200) |step| {
+        const turn = @as(f32, @floatFromInt(step)) * 0.005;
+        const forward = [3]f32{ 0, -@sin(turn), -@cos(turn) };
+        // It turns around the middle of the game, forty metres off.
+        var looked = downfall.Looked.from(.{ 0, -forward[1] * 40, -forward[2] * 40 }, forward, .{});
+        for ([_]f32{ -3, 0, 4 }) |z| looked.add(.{ 0, 1, z }, .{ 0, 0 });
+        const place = looked.place(.{}, 1000);
+        if (before) |last| for (place, last) |here, there| try expect(@abs(here - there) < 1);
+        before = place;
+    }
+}

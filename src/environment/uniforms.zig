@@ -1,4 +1,4 @@
-//! The `Environment` component as the shader reads it: one 1008-byte uniform
+//! The `Environment` component as the shader reads it: one 1024-byte uniform
 //! block (`EnvUniforms`, `shaders/scene_uniforms.wgsl`'s `EnvUniforms`, group 0
 //! binding 8), plus the CPU mirror of the fog formula the shaders apply.
 //!
@@ -106,10 +106,13 @@ pub const EnvUniforms = extern struct {
     /// away its first cells are, `.z` how often that doubles from one step to the next, or with
     /// `.w` 1, where all rays go one way, how many metres more it is; 0 is none.
     probe_air: [4]f32 = @splat(0),
+    /// `.xyz` the place the map from above lies around (`downfall.Looked`) before a camera without
+    /// perspective; one with perspective has it around itself.
+    rain_around: [4]f32 = @splat(0),
 };
 
 comptime {
-    std.debug.assert(@sizeOf(EnvUniforms) == 1008);
+    std.debug.assert(@sizeOf(EnvUniforms) == 1024);
     std.debug.assert(@offsetOf(EnvUniforms, "sky_zenith") == 64);
     std.debug.assert(@offsetOf(EnvUniforms, "lighting") == 128);
     std.debug.assert(@offsetOf(EnvUniforms, "fog_color") == 144);
@@ -241,7 +244,7 @@ pub fn skyProjection(view: math.Mat, projection: math.Mat) math.Mat {
 }
 
 /// The fog the shaders apply at `point` seen from `camera`: 0 clear, 1 all fog.
-/// `shaders/environment.wgsl`'s `fog_factor` is this line for line.
+/// `shaders/environment.wgsl`'s `fog_factor` is this line for line, before a camera with perspective.
 pub fn fogFactor(uniforms: *const EnvUniforms, camera: [3]f32, point: [3]f32) f32 {
     const mode = uniforms.fog_color[3];
     if (mode < 0.5) return 0;
