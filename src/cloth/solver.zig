@@ -20,6 +20,7 @@ const math3 = @import("math3.zig");
 const garment = @import("garment.zig");
 const colliders_mod = @import("colliders.zig");
 const spatial_hash = @import("spatial_hash.zig");
+const Carry = @import("carry.zig").Carry;
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 
 const Allocator = std.mem.Allocator;
@@ -61,6 +62,10 @@ pub const SimSettings = struct {
     max_speed: f32 = 18.0,
     /// Enable edge-midpoint chordal poke-through guard against curved limbs.
     chord_guard: bool = true,
+    /// Whether the diagonal edges pull in every small step (`World.cloth_settles`). In every
+    /// second one, as zigame 1.0 had it, each pull makes good two steps at once: a jerk that a
+    /// skirt on a figure that stands never came to rest from. And whether a fast turn carries it along (`carry.zig`).
+    settles: bool = true,
 
     /// These settings with every number a frame can step with: what is not
     /// finite takes its default, and each value is held to a range wider than
@@ -186,11 +191,20 @@ pub const CrossScratch = struct {
     tri_pairs: std.ArrayList(CrossTriPair) = .empty,
     inner_tri_pairs: std.ArrayList(InnerTriPair) = .empty,
     point_pairs: std.ArrayList(CrossPointPair) = .empty,
+    /// Where the points of both were before a push (`pushLayers`), as long as they have points.
+    outer_before: std.ArrayList(Vec3) = .empty,
+    inner_before: std.ArrayList(Vec3) = .empty,
+    /// 1, or -1 where the mesh of the outer one faces against that of the inner one (`facingOf`).
+    facing: f32 = 1,
+    /// 1, or -1 where the outer one belongs on the side that the inner one faces away from (`sideOf`).
+    side: f32 = 1,
 
     pub fn deinit(self: *CrossScratch, allocator: Allocator) void {
         self.tri_pairs.deinit(allocator);
         self.inner_tri_pairs.deinit(allocator);
         self.point_pairs.deinit(allocator);
+        self.outer_before.deinit(allocator);
+        self.inner_before.deinit(allocator);
     }
 
     pub fn clear(self: *CrossScratch) void {
@@ -242,6 +256,8 @@ pub const Simulation = struct {
     contact_vel: []Vec3,
     /// True when this particle hit a body collider during the current substep.
     contact_hit: []bool,
+    /// What of this frame's turn it does not feel (`SimSettings.settles`).
+    carry: Carry = .{},
     /// Live render vertices in world space (read directly by `WorldRenderer`).
     render_vertices: []Vertex,
     /// Render vertices from the start of the most recent fixed step (`alpha = 0`)
@@ -604,6 +620,7 @@ pub const Simulation = struct {
         self.stats.max_self_penetration = 0.0;
 
         self.sim_time += dt;
+        self.carry = if (self.settings.settles) .of(self.topology.inv_masses, self.pin_prev, self.pin_curr, self.velocities, dt) else .{};
         self.computeAerodynamicForces();
         @memset(self.near_body, false);
 
@@ -632,7 +649,7 @@ pub const Simulation = struct {
         for (self.positions, 0..) |pos, idx| {
             var mask: u64 = 0;
             for (analytical[0..capped], 0..) |*col, ci| {
-                if (col.kind == .plane or col.swept_aabb.containsPadded(pos, pad)) {
+                if (col.kind == .plane or col.swept_aabb.containsPadded(pos, pad + self.carry.reach(pos))) {
                     mask |= (@as(u64, 1) << @intCast(ci));
                 }
             }
@@ -818,11 +835,13 @@ pub const Simulation = struct {
     ) void {
         const damp_factor = 1.0 / (1.0 + @max(self.settings.damping, 0.0) * substep_dt);
         const gravity = self.settings.gravity;
+        self.carry.move(self.topology.inv_masses, self.positions, self.velocities, substep_dt, alpha);
+        const pose = self.carry.pose(alpha);
 
         for (0..self.positions.len) |idx| {
             self.prev_positions[idx] = self.positions[idx];
             if (self.topology.inv_masses[idx] == 0.0) {
-                self.positions[idx] = math3.lerp(self.pin_prev[idx], self.pin_curr[idx], alpha);
+                self.positions[idx] = pose.at(self.pin_prev[idx], self.pin_curr[idx]);
                 continue;
             }
             var vel = self.velocities[idx];
@@ -832,7 +851,7 @@ pub const Simulation = struct {
             self.positions[idx] = math3.addScaled(self.positions[idx], vel, substep_dt);
         }
 
-        // XPBD structural stretch constraints (every substep) + diagonal shear constraints (240 Hz).
+        // XPBD structural stretch constraints (every substep) + diagonal shear constraints (`SimSettings.settles`).
         const inv_dt2 = 1.0 / @max(substep_dt * substep_dt, 1e-10);
         const stretch_alpha = @max(self.settings.stretch_compliance, 0.0) * inv_dt2;
         const shrink = std.math.clamp(if (std.math.isFinite(self.settings.shrink)) self.settings.shrink else 1.0, 0.65, 1.35);
@@ -863,8 +882,9 @@ pub const Simulation = struct {
             if (w1 > 0.0) self.positions[edge.p1] = math3.addScaled(self.positions[edge.p1], dir, -w1);
         }
 
-        if (solve_bend) {
-            const shear_alpha = @max(self.settings.shear_compliance, 0.0) * (inv_dt2 / @max(bend_stride, 1.0));
+        if (solve_bend or self.settings.settles) {
+            const shear_stride: f32 = if (self.settings.settles) 1.0 else bend_stride;
+            const shear_alpha = @max(self.settings.shear_compliance, 0.0) * (inv_dt2 / @max(shear_stride, 1.0));
             for (self.topology.stretch_edges[struct_count..]) |edge| {
                 const w0 = self.topology.inv_masses[edge.p0];
                 const w1 = self.topology.inv_masses[edge.p1];
@@ -913,7 +933,7 @@ pub const Simulation = struct {
         // Per-particle skinned max-tether constraint (when `COLOR_0` painted tethers exist).
         for (self.topology.tether_radii, 0..) |radius, idx| {
             if (!std.math.isFinite(radius) or self.topology.inv_masses[idx] == 0.0) continue;
-            const ref_pos = math3.lerp(self.pin_prev[idx], self.pin_curr[idx], alpha);
+            const ref_pos = pose.at(self.pin_prev[idx], self.pin_curr[idx]);
             const diff = math3.sub(self.positions[idx], ref_pos);
             const dist_sq = math3.lenSq(diff);
             if (dist_sq > radius * radius) {
@@ -1805,6 +1825,8 @@ pub fn gatherLayerPair(
     scratch: *CrossScratch,
 ) !void {
     scratch.clear();
+    try scratch.outer_before.resize(allocator, outer.positions.len);
+    try scratch.inner_before.resize(allocator, inner.positions.len);
     const min_sep = 0.5 * (@max(outer.settings.thickness, 0.001) + @max(inner.settings.thickness, 0.001));
     const query_r = min_sep + @min(pad, 0.022);
     const query_r_sq = query_r * query_r;
@@ -1845,6 +1867,9 @@ pub fn gatherLayerPair(
         }
     }
 
+    scratch.facing = if (outer.settings.settles) facingOf(outer, inner, scratch.tri_pairs.items) else 1;
+    scratch.side = if (outer.settings.settles) sideOf(outer, inner, scratch.facing) else 1;
+
     // 2. Inner particles vs outer triangles (prevents finer inner garments poking through
     //    the interior of coarser outer triangles, e.g., bent tights knee vs pleated skirt).
     checks = 0;
@@ -1881,6 +1906,239 @@ pub fn gatherLayerPair(
     }
 }
 
+/// Whether the meshes of two cloths face the same way, 1, or against each other, -1. Nobody sees which
+/// way a mesh faces, cloth is drawn on both sides, so a cape stays outside a skirt with either. Their
+/// reference poses decide, and only where those lie across each other what most of the points of `outer`
+/// that are near `inner` do: a cape that a turn had wrapped up voted itself turned around, and was pushed
+/// inside the skirt for good.
+fn facingOf(outer: *const Simulation, inner: *const Simulation, pairs: []const CrossTriPair) f32 {
+    const in_pose = facingInPose(outer, inner);
+    if (@abs(in_pose) > 0.3) return std.math.sign(in_pose);
+    var sum = 0.25 * @as(f32, @floatFromInt(outer.positions.len)) * in_pose;
+    for (pairs) |pair| sum += math3.dot(outer.sim_normals[pair.outer_particle], inner.tri_normals[pair.inner_tri]);
+    return if (sum < 0) -1 else 1;
+}
+
+/// The side of `inner` that `outer` belongs on: 1 where the inner one faces, or -1 where that is the wrong one,
+/// because its mesh is turned around. A cloth that is pinned all around, as at a waist, has an outside of its own
+/// (`outwardOf`), however narrow the other one is pinned. Two sheets have none: there the pins tell, which never
+/// leave the reference pose, but only where those of both say the same. Else it is 1, as in 1.0.
+fn sideOf(outer: *const Simulation, inner: *const Simulation, facing: f32) f32 {
+    const inner_out = outwardOf(inner);
+    if (@abs(inner_out) > 0.5) return std.math.sign(inner_out);
+    const outer_out = outwardOf(outer);
+    if (@abs(outer_out) > 0.5) return facing * std.math.sign(outer_out);
+    const outer_pins = pinsAbove(outer, inner);
+    const inner_pins = pinsAbove(inner, outer);
+    const is_behind = outer_pins.above < -0.3 * outer_pins.weight and facing * inner_pins.above > 0.3 * inner_pins.weight;
+    return if (is_behind) -1 else 1;
+}
+
+/// Whether the reference pose of `sim` faces away from the middle of its pins, there where they are: 1 for a skirt,
+/// however flared, -1 for one whose mesh is turned inside out, and 0 for a sheet that hangs from a line or a point.
+fn outwardOf(sim: *const Simulation) f32 {
+    var middle = math3.zero;
+    var pins: usize = 0;
+    for (sim.topology.inv_masses, sim.pin_curr) |inv_mass, pin| {
+        if (inv_mass != 0) continue;
+        middle = math3.add(middle, pin);
+        pins += 1;
+    }
+    if (pins < 3) return 0;
+    middle = math3.scale(middle, 1 / @as(f32, @floatFromInt(pins)));
+    const pin_stride = pins / 12 + 1;
+    const stride = sim.topology.sim_triangles.len / 128 + 1;
+    var sum: f32 = 0;
+    var most: f32 = 0;
+    var looked_at: f32 = 0;
+    var seen: usize = 0;
+    for (sim.topology.inv_masses, sim.pin_curr) |inv_mass, pin| {
+        if (inv_mass != 0) continue;
+        seen += 1;
+        if (seen % pin_stride != 0) continue;
+        const nearest = nearestInPose(sim, stride, pin) orelse return 0;
+        const away = math3.dot(math3.normalizeOr(math3.sub(pin, middle), math3.zero), normalInPose(sim, nearest.index));
+        sum += away;
+        most += @abs(away);
+        looked_at += 1;
+    }
+    // A sheet's pins lie in its own plane; a very flared skirt faces mostly up, but all of it a little outward.
+    return if (most > 0.15 * looked_at) sum / most else 0;
+}
+
+/// How far the pins of `sim` lie above the reference pose of `other`, on the side it faces, against its nearest
+/// triangle: a dozen of them, and of its triangles a hundred or so. The nearer a pin, the more it counts, and
+/// `above` goes from `weight` down to minus as much.
+fn pinsAbove(sim: *const Simulation, other: *const Simulation) struct { above: f32, weight: f32 } {
+    var pins: usize = 0;
+    for (sim.topology.inv_masses) |inv_mass| pins += @intFromBool(inv_mass == 0);
+    const pin_stride = pins / 12 + 1;
+    const stride = other.topology.sim_triangles.len / 128 + 1;
+    var above: f32 = 0;
+    var weight: f32 = 0;
+    var seen: usize = 0;
+    for (sim.topology.inv_masses, sim.pin_curr) |inv_mass, pin| {
+        if (inv_mass != 0) continue;
+        seen += 1;
+        if (seen % pin_stride != 0) continue;
+        const nearest = nearestInPose(other, stride, pin) orelse break;
+        const near = 1 / (nearest.dist_sq + 1e-4);
+        above += near * math3.dot(math3.sub(pin, middleInPose(other, nearest.index)), normalInPose(other, nearest.index)) / @sqrt(nearest.dist_sq + 1e-12);
+        weight += near;
+    }
+    return .{ .above = above, .weight = weight };
+}
+
+/// How far two reference poses face the same way, from -1 to 1. What lies near the other cloth counts, not the
+/// far side of a skirt: all around it the directions cancel each other out, and a narrow sheet under it then
+/// faced now this way, now that, from one frame to the next.
+fn facingInPose(outer: *const Simulation, inner: *const Simulation) f32 {
+    const from_outer = facingBeside(outer, inner);
+    const from_inner = facingBeside(inner, outer);
+    return (from_outer.alike + from_inner.alike) / @max(from_outer.weight + from_inner.weight, 1e-12);
+}
+
+/// The sum over some triangles of `sim`, each beside the nearest of some of `other`; the nearer, the more it counts.
+fn facingBeside(sim: *const Simulation, other: *const Simulation) struct { alike: f32, weight: f32 } {
+    const stride = sim.topology.sim_triangles.len / 24 + 1;
+    const other_stride = other.topology.sim_triangles.len / 128 + 1;
+    var sum: f32 = 0;
+    var weight: f32 = 0;
+    var index: usize = 0;
+    while (index < sim.topology.sim_triangles.len) : (index += stride) {
+        const nearest = nearestInPose(other, other_stride, middleInPose(sim, index)) orelse break;
+        const near = 1 / (nearest.dist_sq + 4e-4);
+        sum += near * math3.dot(normalInPose(sim, index), normalInPose(other, nearest.index));
+        weight += near;
+    }
+    return .{ .alike = sum, .weight = weight };
+}
+
+/// Of every `stride`th triangle of the reference pose of `sim` the one nearest to `point`; null where it has none.
+fn nearestInPose(sim: *const Simulation, stride: usize, point: Vec3) ?struct { index: usize, dist_sq: f32 } {
+    if (sim.topology.sim_triangles.len == 0) return null;
+    var nearest: usize = 0;
+    var dist_sq: f32 = std.math.floatMax(f32);
+    var index: usize = 0;
+    while (index < sim.topology.sim_triangles.len) : (index += stride) {
+        const far = math3.distSq(point, middleInPose(sim, index));
+        if (far >= dist_sq) continue;
+        dist_sq = far;
+        nearest = index;
+    }
+    return .{ .index = nearest, .dist_sq = dist_sq };
+}
+
+fn cornersInPose(sim: *const Simulation, index: usize) [3]Vec3 {
+    const corners = sim.topology.sim_triangles[index];
+    return .{ sim.pin_curr[corners[0]], sim.pin_curr[corners[1]], sim.pin_curr[corners[2]] };
+}
+
+fn middleInPose(sim: *const Simulation, index: usize) Vec3 {
+    const first, const second, const third = cornersInPose(sim, index);
+    return math3.scale(math3.add(first, math3.add(second, third)), 1.0 / 3.0);
+}
+
+fn normalInPose(sim: *const Simulation, index: usize) Vec3 {
+    const first, const second, const third = cornersInPose(sim, index);
+    return math3.normalizeOr(math3.cross(math3.sub(second, first), math3.sub(third, first)), math3.zero);
+}
+
+/// How two layers push each other apart (`pushLayers`).
+pub const LayerPush = struct {
+    /// One small step, in seconds.
+    substep_dt: f32,
+    /// The last push of a frame: three passes that leave `inner` where it is.
+    is_hard_pass: bool = false,
+    /// `World.cloth_settles`: a pinned corner takes its share of a push, and a push stops
+    /// what comes nearer without giving it any speed away again.
+    settles: bool = true,
+};
+
+/// **The fastest a layer pushes a point of another**, in m/s: 12.5 cm in one of eight small steps.
+/// Layers that hold push up to 7 cm in a turn of half around in 0.2 s; a point that was thrown
+/// went 25 cm to 900 m in a single step.
+pub const max_push_speed: f32 = 60;
+
+/// How much of a push the point's velocity did not hear of in zigame 1.0: the rest of it was
+/// speed away from the other layer, for ever where two layers press on each other.
+const push_inelastic: f32 = 0.85;
+
+/// **How much alike two layers must face to push each other**: the cosine of 45 degrees between the
+/// normal of a point and that of the triangle. The outer one is kept on one side of the inner one,
+/// and where one of them is folded over that is the wrong side: pushed there, a skirt rolled
+/// itself up at the hip and never came down. A mesh that faces the other way as a whole counts
+/// turned around (`facingOf`, `sideOf`).
+const alike: f32 = 0.7;
+
+/// **Or how little the inner one has turned away there** from its reference pose, the cosine of 73 degrees, for a
+/// point that is through it. It lies on the body, so then the outer one is folded and the side is right: without
+/// it one cape in five kept a patch inside a wide skirt after a fast turn. Points that are only near it caught
+/// threads of their folds on it, and a wide outer one, that hangs nothing like its reference pose, pushed a
+/// sheet under it about for ever.
+const unfolded: f32 = 0.3;
+
+/// Whether the triangle `index` of `sim`, that faces `normal` now, still faces as in its reference pose.
+fn isUnfolded(sim: *const Simulation, index: u32, normal: Vec3) bool {
+    return math3.dot(normalInPose(sim, index), normal) >= unfolded;
+}
+
+/// How much of a push of `gained` metres along `normal` a velocity does not hear of, for a point
+/// and a triangle whose way in this step is `nearer`: all but what stops them.
+fn unheard(push: LayerPush, nearer: Vec3, normal: Vec3, gained: f32) f32 {
+    if (!push.settles) return push_inelastic;
+    if (!(gained > 1e-9)) return 1;
+    return 1 - std.math.clamp(-math3.dot(nearer, normal) / gained, 0, 1);
+}
+
+/// **Cloth rubs on cloth, as it does on a body**: how far the way `slid` that one has come along the
+/// other in this step is taken back, for a push of `gained` metres along `normal`. Without it, as
+/// in zigame 1.0, a skirt slides round the petticoat under it and back, for ever.
+fn rubbed(push: LayerPush, friction: f32, slid: Vec3, normal: Vec3, gained: f32) Vec3 {
+    if (!push.settles or push.is_hard_pass) return math3.zero;
+    const along = math3.sub(slid, math3.scale(normal, math3.dot(slid, normal)));
+    const far = math3.len(along);
+    if (!(far > 1e-7)) return math3.zero;
+    return math3.scale(along, -@min(1, gained * friction / far));
+}
+
+/// How much two cloths rub on each other: the mean of what each says.
+fn frictionOf(outer: *const Simulation, inner: *const Simulation) f32 {
+    return std.math.clamp(0.5 * (outer.settings.friction + inner.settings.friction), 0, 1);
+}
+
+/// How far the point of a triangle at `shares` has come in this step.
+fn wayOf(sim: *const Simulation, corners: [3]u32, shares: [3]f32) Vec3 {
+    var way = math3.zero;
+    for (corners, shares) |corner, share| way = math3.addScaled(way, math3.sub(sim.positions[corner], sim.prev_positions[corner]), share);
+    return way;
+}
+
+/// **Push the layers of a gathered pair apart, and throw no point.** What a contact asks for
+/// can be any distance (a sliver of a triangle, or a pinned edge in a game that keeps to 1.0),
+/// and the constraints cannot bring a point back from metres away, so no push moves one
+/// farther than `max_push_speed`. It is measured as what the layers move, not as the point's own
+/// speed: a figure that jumps or races never meets it.
+pub fn pushLayers(outer: *Simulation, inner: *Simulation, scratch: *CrossScratch, push: LayerPush) void {
+    @memcpy(scratch.outer_before.items, outer.positions);
+    @memcpy(scratch.inner_before.items, inner.positions);
+    for (0..if (push.is_hard_pass) 3 else 1) |_| resolveLayerPair(outer, inner, scratch, push);
+    holdPushed(outer, scratch.outer_before.items, push);
+    holdPushed(inner, scratch.inner_before.items, push);
+}
+
+fn holdPushed(sim: *Simulation, before: []const Vec3, push: LayerPush) void {
+    const most = max_push_speed * push.substep_dt;
+    for (sim.positions, sim.prev_positions, before) |*pos, *prev, from| {
+        const moved = math3.sub(pos.*, from);
+        const far_sq = math3.lenSq(moved);
+        if (!(far_sq > most * most)) continue;
+        const kept = most / @sqrt(far_sq);
+        pos.* = math3.addScaled(from, moved, kept);
+        if (!push.is_hard_pass) prev.* = math3.addScaled(prev.*, moved, (if (push.settles) 1 else push_inelastic) * (kept - 1));
+    }
+}
+
 /// Resolve gathered contacts between `outer` (`layer >= inner.layer`) and `inner`.
 ///
 /// When `outer.settings.layer > inner.settings.layer`, **one-sided outward layer
@@ -1889,12 +2147,15 @@ pub fn gatherLayerPair(
 /// end-of-frame hard pass (`is_hard_pass = true`), `inner` is held immobile
 /// (`inner_mass_scale = 0.0`, `relax = 1.0`) so `outer` clears `inner` with zero
 /// interpenetration without ever pushing `inner` back into the body.
-pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const CrossScratch, is_hard_pass: bool) void {
+fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const CrossScratch, push: LayerPush) void {
+    const is_hard_pass = push.is_hard_pass;
     const min_sep = 0.5 * (@max(outer.settings.thickness, 0.001) + @max(inner.settings.thickness, 0.001));
     const ordered_layers = outer.settings.layer > inner.settings.layer;
     const inner_mass_scale: f32 = if (is_hard_pass and ordered_layers) 0.0 else if (ordered_layers) 0.08 else 1.0;
     const relax: f32 = if (is_hard_pass) 1.0 else 0.65;
-    const inelastic: f32 = 0.85;
+    const friction = frictionOf(outer, inner);
+    const facing: f32 = if (push.settles and ordered_layers) scratch.facing else 1;
+    const side: f32 = if (push.settles and ordered_layers) scratch.side else 1;
 
     // 1. Outer particles vs inner triangles.
     for (scratch.tri_pairs.items) |pair| {
@@ -1910,7 +2171,8 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
         const v1 = inner.positions[tri[1]];
         const v2 = inner.positions[tri[2]];
         const closest = math3.closestPointOnTriangle(p_out, v0, v1, v2);
-        const face_norm = math3.normalizeOr(math3.cross(math3.sub(v1, v0), math3.sub(v2, v0)), inner.tri_normals[pair.inner_tri]);
+        const faces = math3.normalizeOr(math3.cross(math3.sub(v1, v0), math3.sub(v2, v0)), inner.tri_normals[pair.inner_tri]);
+        const face_norm = math3.scale(faces, side);
 
         const diff = math3.sub(p_out, closest.point);
         const unsigned_dist = @sqrt(closest.dist_sq);
@@ -1921,6 +2183,7 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
             const signed_d = math3.dot(diff, face_norm);
             if (signed_d >= min_sep) continue;
             if (unsigned_dist > min_sep * 4.5) continue;
+            if (push.settles and facing * math3.dot(outer.sim_normals[pair.outer_particle], faces) < alike and (signed_d > 0 or !isUnfolded(inner, pair.inner_tri, faces))) continue;
             pen = min_sep - signed_d;
             normal = if (signed_d > 1e-6 and unsigned_dist > 1e-6)
                 math3.scale(diff, 1.0 / unsigned_dist)
@@ -1938,25 +2201,28 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
         const denom = wp + w0 * b0 * b0 + w1 * b1 * b1 + w2 * b2 * b2;
         if (!(denom > 1e-12)) continue;
         const lambda = (pen * relax) / denom;
+        const slid = math3.sub(math3.sub(p_out, outer.prev_positions[pair.outer_particle]), wayOf(inner, tri, closest.bary));
+        const inelastic = unheard(push, slid, normal, pen * relax);
+        const back = math3.scale(rubbed(push, friction, slid, normal, pen * relax), 1 / denom);
 
         if (wp > 0.0) {
             const dp = math3.scale(normal, lambda * wp);
-            outer.positions[pair.outer_particle] = math3.add(outer.positions[pair.outer_particle], dp);
+            outer.positions[pair.outer_particle] = math3.add(outer.positions[pair.outer_particle], math3.addScaled(dp, back, wp));
             if (!is_hard_pass) outer.prev_positions[pair.outer_particle] = math3.addScaled(outer.prev_positions[pair.outer_particle], dp, inelastic);
         }
         if (w0 > 0.0) {
             const d0 = math3.scale(normal, -lambda * w0 * b0);
-            inner.positions[tri[0]] = math3.add(inner.positions[tri[0]], d0);
+            inner.positions[tri[0]] = math3.add(inner.positions[tri[0]], math3.addScaled(d0, back, -w0 * b0));
             if (!is_hard_pass) inner.prev_positions[tri[0]] = math3.addScaled(inner.prev_positions[tri[0]], d0, inelastic);
         }
         if (w1 > 0.0) {
             const d1 = math3.scale(normal, -lambda * w1 * b1);
-            inner.positions[tri[1]] = math3.add(inner.positions[tri[1]], d1);
+            inner.positions[tri[1]] = math3.add(inner.positions[tri[1]], math3.addScaled(d1, back, -w1 * b1));
             if (!is_hard_pass) inner.prev_positions[tri[1]] = math3.addScaled(inner.prev_positions[tri[1]], d1, inelastic);
         }
         if (w2 > 0.0) {
             const d2 = math3.scale(normal, -lambda * w2 * b2);
-            inner.positions[tri[2]] = math3.add(inner.positions[tri[2]], d2);
+            inner.positions[tri[2]] = math3.add(inner.positions[tri[2]], math3.addScaled(d2, back, -w2 * b2));
             if (!is_hard_pass) inner.prev_positions[tri[2]] = math3.addScaled(inner.prev_positions[tri[2]], d2, inelastic);
         }
 
@@ -1978,7 +2244,9 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
         const o1 = outer.positions[tri[1]];
         const o2 = outer.positions[tri[2]];
         const closest = math3.closestPointOnTriangle(p_in, o0, o1, o2);
-        const face_norm = math3.normalizeOr(math3.cross(math3.sub(o1, o0), math3.sub(o2, o0)), outer.tri_normals[pair.outer_tri]);
+        // The way that the inner one faces, as far as the outer one tells.
+        const faces = math3.scale(math3.normalizeOr(math3.cross(math3.sub(o1, o0), math3.sub(o2, o0)), outer.tri_normals[pair.outer_tri]), facing);
+        const face_norm = math3.scale(faces, side);
 
         // Vector pointing from inner vertex toward outer triangle surface.
         const diff_out = math3.sub(closest.point, p_in);
@@ -1991,6 +2259,7 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
             const signed_out = math3.dot(diff_out, face_norm);
             if (signed_out >= min_sep) continue;
             if (unsigned_dist > min_sep * 4.5) continue;
+            if (push.settles and math3.dot(inner.sim_normals[pair.inner_particle], faces) < alike) continue;
             pen = min_sep - signed_out;
             push_dir = if (signed_out > 1e-6 and unsigned_dist > 1e-6)
                 math3.scale(diff_out, 1.0 / unsigned_dist)
@@ -2005,28 +2274,38 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
         const b0 = closest.bary[0];
         const b1 = closest.bary[1];
         const b2 = closest.bary[2];
-        const denom = wp_in + w0 * b0 * b0 + w1 * b1 * b1 + w2 * b2 * b2;
+        // **A pinned corner takes its share of the push, and stays where it is.** Left out of
+        // the sum, as zigame 1.0 did, the whole push falls to the corners that move, and one with a
+        // share of a thousandth, beside a waist, is thrown a thousand times as far as the layers are deep.
+        const pinned: f32 = if (push.settles) @max(w0, @max(w1, w2)) else 0;
+        const s0 = if (w0 == 0) pinned else w0;
+        const s1 = if (w1 == 0) pinned else w1;
+        const s2 = if (w2 == 0) pinned else w2;
+        const denom = wp_in + s0 * b0 * b0 + s1 * b1 * b1 + s2 * b2 * b2;
         if (!(denom > 1e-12)) continue;
         const lambda = (pen * relax) / denom;
+        const slid = math3.sub(wayOf(outer, tri, closest.bary), math3.sub(p_in, inner.prev_positions[pair.inner_particle]));
+        const inelastic = unheard(push, slid, push_dir, pen * relax);
+        const back = math3.scale(rubbed(push, friction, slid, push_dir, pen * relax), 1 / denom);
 
         if (w0 > 0.0) {
             const d0 = math3.scale(push_dir, lambda * w0 * b0);
-            outer.positions[tri[0]] = math3.add(outer.positions[tri[0]], d0);
+            outer.positions[tri[0]] = math3.add(outer.positions[tri[0]], math3.addScaled(d0, back, w0 * b0));
             if (!is_hard_pass) outer.prev_positions[tri[0]] = math3.addScaled(outer.prev_positions[tri[0]], d0, inelastic);
         }
         if (w1 > 0.0) {
             const d1 = math3.scale(push_dir, lambda * w1 * b1);
-            outer.positions[tri[1]] = math3.add(outer.positions[tri[1]], d1);
+            outer.positions[tri[1]] = math3.add(outer.positions[tri[1]], math3.addScaled(d1, back, w1 * b1));
             if (!is_hard_pass) outer.prev_positions[tri[1]] = math3.addScaled(outer.prev_positions[tri[1]], d1, inelastic);
         }
         if (w2 > 0.0) {
             const d2 = math3.scale(push_dir, lambda * w2 * b2);
-            outer.positions[tri[2]] = math3.add(outer.positions[tri[2]], d2);
+            outer.positions[tri[2]] = math3.add(outer.positions[tri[2]], math3.addScaled(d2, back, w2 * b2));
             if (!is_hard_pass) outer.prev_positions[tri[2]] = math3.addScaled(outer.prev_positions[tri[2]], d2, inelastic);
         }
         if (wp_in > 0.0) {
             const din = math3.scale(push_dir, -lambda * wp_in);
-            inner.positions[pair.inner_particle] = math3.add(inner.positions[pair.inner_particle], din);
+            inner.positions[pair.inner_particle] = math3.add(inner.positions[pair.inner_particle], math3.addScaled(din, back, -wp_in));
             if (!is_hard_pass) inner.prev_positions[pair.inner_particle] = math3.addScaled(inner.prev_positions[pair.inner_particle], din, inelastic);
         }
 
@@ -2036,6 +2315,7 @@ pub fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const 
 
     // 3. Outer particles vs inner particles (if any gathered).
     const sep_sq = min_sep * min_sep;
+    const inelastic = push_inelastic;
     for (scratch.point_pairs.items) |pair| {
         const w_out = outer.topology.inv_masses[pair.outer_particle];
         const w_in = inner.topology.inv_masses[pair.inner_particle] * inner_mass_scale;

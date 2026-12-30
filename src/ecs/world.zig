@@ -239,6 +239,9 @@ pub const World = struct {
     /// `rules_grow_models` there: whether a `TerrainScatter` rule that names a 3D
     /// model grows copies of it, or nothing.
     rules_grow_models: bool = true,
+    /// `cloth_settles` there: whether a `Cloth` comes to rest and stays on in a fast
+    /// turn, or moves as it did in 1.0.
+    cloth_settles: bool = true,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.

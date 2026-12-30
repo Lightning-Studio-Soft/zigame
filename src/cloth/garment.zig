@@ -169,6 +169,24 @@ pub const GarmentTopology = struct {
         self.* = undefined;
     }
 
+    /// **Put the edges in an order that runs nowhere**, the same one for every garment of as many:
+    /// the mesh gives them row by row and round and round, and constraints that are solved in that
+    /// order, one after the other and never quite, drag a skirt round the waist it hangs from.
+    pub fn mixEdges(self: *GarmentTopology) void {
+        // A generator of its own: another version of the standard library may not move a digest.
+        var state: u32 = 0x9E37_79B9;
+        for ([2][]StretchEdge{ self.stretch_edges[0..self.structural_edge_count], self.stretch_edges[self.structural_edge_count..] }) |edges| {
+            var left = edges.len;
+            while (left > 1) : (left -= 1) {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                const other: usize = @intCast((@as(u64, state) * left) >> 32);
+                std.mem.swap(StretchEdge, &edges[left - 1], &edges[other]);
+            }
+        }
+    }
+
     /// Number of welded simulation particles.
     pub fn particleCount(self: *const GarmentTopology) u32 {
         return @intCast(self.rest_positions.len);
@@ -184,6 +202,16 @@ pub fn buildPreset(allocator: Allocator, spec: PresetSpec) !GarmentTopology {
         .pants => buildPants(allocator, spec),
         .mesh => buildSheet(allocator, spec),
     };
+}
+
+/// The primitive of `model` that a garment called `fragment` is: its first when it has none of that
+/// name, and null when it has none at all.
+pub fn primitiveOf(model: *const gltf.Model, fragment: ?[]const u8) ?*const gltf.Primitive {
+    if (model.primitives.len == 0) return null;
+    if (fragment) |name| for (model.primitives) |*primitive| {
+        if (std.mem.eql(u8, primitive.name, name)) return primitive;
+    };
+    return &model.primitives[0];
 }
 
 /// Build a garment topology from any glTF `Primitive`, welding UV seams and

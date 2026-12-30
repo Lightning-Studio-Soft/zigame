@@ -48,6 +48,24 @@ Add `ClothCollider` to limb, torso, or prop entities (or attach directly to a sk
 | Spandex / tights | `0.22` | `1.5e-5` | `5e-5` | `5e-4` | `0.97` | `0.55` |
 | Heavy denim / leather | `0.42` | `1e-6` | `1e-5` | `2e-5` | `1.00` | `0.60` |
 
+## What makes it settle
+
+What a cloth does so that it hangs still on a figure that stands, and as before after a turn. A game that keeps to 1.0 has it once `cloth_settles` is on (docs/PROJECT_FORMAT.md → "Behaviour").
+
+- **Every edge pulls in every small step**, the diagonal ones too, in an order that runs neither round the waist nor down the skirt. Diagonals that pulled in every second step only, and row by row, kept a standing skirt moving at 0.7 m/s.
+- **A cloth feels a turn of one and a half times around in a second at most, and is carried along with the rest of a faster one.** What counts is the turn of its pins (a waist that bends as it turns counts as the stiff one that fits it best); a cloth with one pin or none feels everything. Its speed turns with it, but the way it goes as a whole only as far as the pins go round: on a figure that turns while it runs straight on, a skirt goes on the way the figure runs. Pins beside the axis of the turn, as those of a cape, swing round it faster than the figure runs, so they don't say which way that is: there the figure counts as one that runs where it faces, and its cape comes along (at 8 m/s and more it can still end up over the shoulder). Felt whole, a fast turn takes the waist of a skirt most of a mesh edge further in one of 8 `substeps`, and nothing hands that on to the hem in time: edges are drawn out to three times their length, and folds go through each other and stay there. So a figure may spin, tumble, or flip half around in a single tick; its skirt flies out and lags behind as in a spin of one and a half turns a second, so in a long, faster one the hem hangs lower than it did in 1.0.
+- **Layers rub on each other** with the mean of their `friction`, as each does on a body. Without it a skirt that a turn had set going slid round the petticoat under it and back, at a quarter of a metre a second, for ever.
+- **A push between layers stops what comes nearer and gives no speed back**, and a pinned corner takes its share of it. A share of that speed kept two layers swinging for ever, and beside a waist the whole push fell to the corner that moves, which threw it metres away.
+- **Layers push only where they face alike**, within 45 degrees, or, for a point that is through the inner one, where that still faces as in its reference pose, within 73. The outer one is kept on one side of the inner one, and where that is folded over it is the wrong side: pushed there, a skirt rolled itself up at the hip and never came down. Which way either mesh faces as a whole makes no difference: where the reference poses face against each other (or, if those lie across each other, most of what touches), all of it counts turned around, and the outside of a cloth that is pinned all around, as at a waist, is the side away from the middle of its pins, also for an outer one with a narrower waist. Two sheets, as a curtain and its lining, have no outside: there the pins of both tell, and where they lie across each other the outer one is kept where the inner one faces. A cape over a second sheet that hangs lower on the back, as a tabard does, needs a hand there: its pins are far above that sheet and say nothing, so it lands inside where the lower sheet faces the body. Turn the lower sheet half around, so that it faces away from the body.
+
+## Layers
+
+Two cloths over each other are kept apart by the mean of their `thickness`, and the one with the higher `layer` ends outside.
+
+- **The mesh is coarse beside the thickness.** On a figure that walks and turns once around in 0.8 s, two skirts hold while the mean of their `thickness` is under four fifths of the shorter edges of the mesh, less 6 mm. The shorter ones are mostly those that run down: that is 14 mm with the 24 `rows` a `Cloth` has from the start, 9 mm with 32, 4 mm with 48, and with 64 no thickness does. `zigame check` names a cloth whose mesh is finer than that, with the thickness, and the `cols` or `rows`, that would do. In a game that keeps to 1.0 it is 11 mm less instead of 6.
+- **They stay on through any turn** under that limit: once around in 0.8, 0.5 or 0.25 s, half around in 0.1 s or in one tick, spinning, tumbling, walking and running. **A thread can stay caught**, an edge drawn out to one and a half times its length or two: hardly ever after a turn in place, after one in ten where a cape hangs over a skirt (as often such a cape keeps a patch of itself inside a wide one), and after half of them where a figure that runs in two skirts at 2.5 to 4 m/s turns half around in 0.05 to 0.08 s. In 1.0 a cape or two skirts tore in each of these.
+- **No push moves a point faster than 60 m/s** (12.5 cm in one of 8 `substeps`), in every game, so nothing is thrown off a figure. It is the push that is measured, not the point: a figure that races or jumps never meets it.
+
 ## Limits
 
 What the cloth does with numbers it cannot simulate (a stranger's glTF or scene, a script):
@@ -56,6 +74,7 @@ What the cloth does with numbers it cannot simulate (a stranger's glTF or scene,
 - **A garment that cannot be built** (`InvalidMesh`, `TooManyParticles`, no triangle) falls back to a `sheet`, as a missing asset does, with a warning in the log; the other cloths keep ticking.
 - **Size.** A glTF garment may weld to at most 65,536 particles and hand the welder at most 524,288 raw vertices or triangles; past either it is refused with `TooManyParticles`. The presets stop near 17,000.
 - **Reset.** `reset`, `zigame.cloth.reset` and Stop release every manual `pin` and restore the garment's own pins (its `pin_mode` or `COLOR_0`), including one `unpin` let go of.
+- **Saves** hold no cloth: a game that is loaded, or a player who joins late, starts with every garment on its reference pose and calm.
 - **Rollback** plays a scene with a `Cloth`: each machine moves its own garment, once a tick, and a script that asks where it is gets nil (docs/NETWORKING.md → "The save"). In lockstep and in a game alone a script reads it as ever.
 - **Pause.** A paused cloth that has stepped stays where it is, `cloth_stats` included; only a stopped preview, never stepped, follows its entity.
 - **Digest.** The cloth digest covers every cloth, in entity order.

@@ -342,11 +342,11 @@ pub const Cloths = struct {
 
             // Multi-garment layered cross-collision (inner-to-outer order).
             for (self.layer_pairs.items) |*pair| {
-                solver.resolveLayerPair(
+                solver.pushLayers(
                     &self.active_instances.items[pair.outer_idx].sim,
                     &self.active_instances.items[pair.inner_idx].sim,
                     &pair.scratch,
-                    false,
+                    .{ .substep_dt = substep_dt, .settles = world.cloth_settles },
                 );
             }
 
@@ -385,9 +385,11 @@ pub const Cloths = struct {
                     const pad = @max(instance.sim.settings.thickness + inner_sim.settings.thickness, 0.014);
                     try solver.gatherLayerPair(self.allocator, &instance.sim, inner_sim, pad, &pair.scratch);
                     // Three zero-compliance Gauss-Seidel passes settle outer vertices & faces strictly outside inner.
-                    for (0..3) |_| {
-                        solver.resolveLayerPair(&instance.sim, inner_sim, &pair.scratch, true);
-                    }
+                    solver.pushLayers(&instance.sim, inner_sim, &pair.scratch, .{
+                        .substep_dt = substep_dt,
+                        .is_hard_pass = true,
+                        .settles = world.cloth_settles,
+                    });
                     touched_layer = true;
                 }
                 if (touched_layer and cloth_comp.collide_world) {
@@ -505,8 +507,9 @@ pub const Cloths = struct {
             const cloth_comp = world.getComponent(entity, Cloth) orelse continue;
             if (!cloth_comp.enabled) continue;
 
-            const sig = structuralHash(cloth_comp);
+            const sig = structuralHash(cloth_comp, world.cloth_settles);
             var settings = settingsOf(cloth_comp);
+            settings.settles = world.cloth_settles;
             const model_mat = world_matrices.worldOf(world, entity);
             // The weather's wind where it hangs, on top of its own.
             const blown = weather_rules.windOn(world, .{ model_mat[3][0], model_mat[3][1], model_mat[3][2] }, cloth_comp.weather_wind);
@@ -515,7 +518,7 @@ pub const Cloths = struct {
 
             if (self.instances.get(entity)) |existing| {
                 if (existing.structural != sig) {
-                    const built = try buildTopology(self.allocator, cloth_comp, library);
+                    const built = try buildTopology(self.allocator, cloth_comp, library, world.cloth_settles);
                     var new_sim = try Simulation.init(self.allocator, built.topology, settings);
                     new_sim.resetToTransform(model_mat);
                     existing.sim.deinit();
@@ -539,7 +542,7 @@ pub const Cloths = struct {
                     try world.setComponent(entity, Handle, .{ .instance = existing });
                 }
             } else {
-                const built = try buildTopology(self.allocator, cloth_comp, library);
+                const built = try buildTopology(self.allocator, cloth_comp, library, world.cloth_settles);
                 var sim = try Simulation.init(self.allocator, built.topology, settings);
                 errdefer sim.deinit();
                 sim.resetToTransform(model_mat);
@@ -811,7 +814,7 @@ pub const Cloths = struct {
         if (asset_path.isAssetRef(mesh_name)) {
             const lib = library orelse return;
             const entry = lib.get(mesh_name) orelse return;
-            const prim = pickGltfPrimitive(&entry.model, asset_path.parseRef(mesh_name).fragment) orelse return;
+            const prim = garment.primitiveOf(&entry.model, asset_path.parseRef(mesh_name).fragment) orelse return;
 
             var joints: ?[]math.Mat = null;
             const scratch_alloc = lib.frameAllocator();
@@ -998,25 +1001,21 @@ const BuiltTopology = struct {
     gltf_skin: ?u32 = null,
 };
 
-fn buildTopology(allocator: Allocator, cloth_comp: *const Cloth, library: ?*animation.Library) !BuiltTopology {
-    const spec = garment.PresetSpec{
-        .preset = cloth_comp.preset,
-        .cols = cloth_comp.cols,
-        .rows = cloth_comp.rows,
-        .width = cloth_comp.width,
-        .height = cloth_comp.height,
-        .top_radius = cloth_comp.top_radius,
-        .bottom_radius = cloth_comp.bottom_radius,
-        .pin_mode = cloth_comp.pin_mode,
-        .density = cloth_comp.density,
-        .max_tether = cloth_comp.max_tether,
-    };
+fn buildTopology(allocator: Allocator, cloth_comp: *const Cloth, library: ?*animation.Library, settles: bool) !BuiltTopology {
+    var built = try buildTopologyInOrder(allocator, cloth_comp, library);
+    if (settles) built.topology.mixEdges();
+    return built;
+}
+
+/// The garment with its edges in the order of its mesh, which is how zigame 1.0 solved them.
+fn buildTopologyInOrder(allocator: Allocator, cloth_comp: *const Cloth, library: ?*animation.Library) !BuiltTopology {
+    const spec = cloth_comp.garmentSpec();
 
     if (cloth_comp.preset == .mesh and cloth_comp.getMesh().len > 0) {
         if (library) |lib| {
             const ref = asset_path.parseRef(cloth_comp.getMesh());
             if (lib.get(cloth_comp.getMesh())) |entry| {
-                if (pickGltfPrimitive(&entry.model, ref.fragment)) |prim| {
+                if (garment.primitiveOf(&entry.model, ref.fragment)) |prim| {
                     if (garment.fromGltfPrimitive(allocator, prim, spec)) |topology| {
                         return .{ .topology = topology, .gltf_skin = prim.skin };
                     } else |err| switch (err) {
@@ -1087,11 +1086,11 @@ fn settingsOf(cloth_comp: *const Cloth) SimSettings {
     };
 }
 
-fn structuralHash(cloth_comp: *const Cloth) u64 {
+fn structuralHash(cloth_comp: *const Cloth, settles: bool) u64 {
     var hasher = std.hash.Wyhash.init(0x5720_C107);
     const preset_u8: u8 = @backingInt(cloth_comp.preset);
     const pin_u8: u8 = @backingInt(cloth_comp.pin_mode);
-    hasher.update(&.{ preset_u8, pin_u8 });
+    hasher.update(&.{ preset_u8, pin_u8, @intFromBool(settles) });
     hasher.update(cloth_comp.getMesh());
     hasher.update(std.mem.asBytes(&cloth_comp.cols));
     hasher.update(std.mem.asBytes(&cloth_comp.rows));
@@ -1106,16 +1105,6 @@ fn structuralHash(cloth_comp: *const Cloth) u64 {
 
 fn matrixHash(mat: math.Mat) u64 {
     return std.hash.Wyhash.hash(0x1A72_14C5, std.mem.asBytes(&mat));
-}
-
-fn pickGltfPrimitive(model: *const gltf.Model, fragment: ?[]const u8) ?*const gltf.Primitive {
-    if (model.primitives.len == 0) return null;
-    if (fragment) |frag| {
-        for (model.primitives) |*prim| {
-            if (std.mem.eql(u8, prim.name, frag)) return prim;
-        }
-    }
-    return &model.primitives[0];
 }
 
 fn skinBodyPoint(raw: Vec3, skin_vert: gltf.SkinVertex, joints: []const math.Mat) Vec3 {

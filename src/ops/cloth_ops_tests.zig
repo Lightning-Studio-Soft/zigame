@@ -116,3 +116,25 @@ test "Session cloth_stats, Lua zigame.cloth.*, console eval, Stop restore, and d
     try session.ops().setPlayState(.stopped);
     try std.testing.expectEqual(digest_before_play, session.stateDigest());
 }
+
+test "behaviour cloth_settles: a new game's layered clothes have it, and one of 1.0.0 only once it is on" {
+    if (builtin.target.cpu.arch.isWasm()) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    for ([_]struct { engine: ?[]const u8 = null, block: ?[]const u8 = null, stays_on: bool }{
+        .{ .stays_on = true },
+        .{ .engine = "\"1.0.0\"", .stays_on = false },
+        .{ .engine = "\"1.0.0\"", .block = "{\"cloth_settles\":true}", .stays_on = true },
+    }) |game| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir_path = try makeProjectDir(&tmp, alloc);
+        defer alloc.free(dir_path);
+        const session = try Session.open(alloc, std.testing.io, dir_path);
+        defer session.deinit();
+        try session.loadDefaultScene();
+        if (game.engine) |version| try session.project.setManifestKey(alloc, "engine", version);
+        if (game.block) |said| try session.project.setManifestKey(alloc, @import("../project/behaviour.zig").key, said);
+        try session.ops().setPlayState(.playing);
+        try std.testing.expectEqual(game.stays_on, session.world.cloth_settles);
+    }
+}

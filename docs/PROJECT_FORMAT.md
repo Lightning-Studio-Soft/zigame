@@ -828,6 +828,7 @@ it can't use in the block: a name nobody has, a version that is none. The projec
 | `thin_boxes_are_solid` (1.1.0) | in 3D a box `Collider` thinner than 10 cm is a body like any other, and so are thin tiles | one whose `size` is under 0.05 in any direction has no body, and everything goes through it; a `Tilemap` with cells or a `solid_depth` thinner than 10 cm has none at all |
 | `shaders_on_every_surface` (1.1.0) | a material's own `shader` is drawn on a `Terrain` too, in place of its `TerrainMaterials`, and on both sides of a surface whose material is `double_sided` (docs/RENDERING.md → "Custom materials") | a `Terrain` is drawn as if its material had no shader of its own, and a surface with such a shader shows its front alone |
 | `rules_grow_models` (1.1.0) | a `TerrainScatter` rule whose `mesh` is a 3D model grows copies of it, and with `solid` they stop bodies and rays (docs/RENDERING.md → "What grows on the ground") | such a rule grows nothing: none is drawn, and none is in anything's way |
+| `cloth_settles` (1.1.0) | a `Cloth` on a figure that stands comes to rest, and skirts over each other hang as before after a fast turn: a cloth feels one and a half turns a second at most, and what is faster carries it along (docs/CLOTH.md → "What makes it settle") | a `Cloth` of more than about 600 points never comes quite to rest, and after a fast turn skirts over each other can stay tangled or upside down |
 
 **`screens_draw_as_written`** is six things, all of them how a screen looks:
 
