@@ -251,7 +251,7 @@ fn probe_first_age(texel: vec2<i32>, later: u32, slim: bool) -> u32 {
 // the light (`keeps` in `cs_probe_far_pick`), and what the probes would say counts for nothing. A wall may stand before a lamp,
 // and what is new in the picture may stand in a hall: those ask.
 fn probe_keep_open(place: vec3<f32>, faces: vec3<f32>) -> bool {
-    if (probe_keep.now.x <= 1u || faces.y < PROBE_KEEP_LEVEL || probe_past(contact.eye.xyz + place) < 1.0) {
+    if (probe_keep.now.x <= 1u || faces.y < PROBE_KEEP_LEVEL || probe_left(env.probe_size.w - 1.0, contact.eye.xyz + place) > 0.0) {
         return false;
     }
     let knew = probe_far_knew(place, faces);
