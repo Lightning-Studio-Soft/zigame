@@ -1202,6 +1202,37 @@ test "light_picture: asked plainly first, and again where that can't tell, the l
     }
 }
 
+test "light_picture: the plain looks tell the light of nearly every place in a room, whatever compiles them" {
+    // No card is needed for it: Direct3D 12's FXC had dropped the branch that leads to the plain looks, in Windows' software driver as well. All of the
+    // texels were asked with all looks from the beginning, and the picture was right.
+    const device = try headless.sharedDevice();
+    for ([_]components.EnvironmentBouncedLight{ .low, .high }) |quality| {
+        var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.bounced.rounds = 4;
+        var world = World.init(allocator);
+        defer world.deinit();
+        try roomWithDoor(&world);
+        try world.setComponent(try world.createEntity(), components.Environment, .{ .sky = .gradient, .bounced_light = quality });
+        const camera = world_renderer.EntityCamera.lookingAt(math.vec3(3.4, 1.5, 3.3), math.vec3(0, 1, 1.4));
+        const counted = compute.createStorageBuffer(device.device, "light_counted", light_picture.counted_bytes) orelse return error.OutOfMemory;
+        defer wgpu.wgpuBufferRelease(counted);
+        for (0..2) |_| {
+            allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 320, 180, 0, null));
+            renderer.light_picture.?.counted = counted;
+        }
+        const sides = renderer.light_picture.?.held[0].room.?.texels();
+        const lists = try support.readBuffer(allocator, u32, device, counted, 4);
+        defer allocator.free(lists);
+        const texels = sides[0] * sides[1];
+        const asked = if (quality == .low) texels / 2 else texels;
+        errdefer std.debug.print("{t}: of {d} texels {d} are asked plainly, and {d} with all looks\n", .{ quality, asked, lists[3], lists[1] });
+        try testing.expect(lists[3] * 10 > asked * 9);
+        // Four times as many as on Vulkan, which has 409 at `high` and 423 at `low`.
+        try testing.expect(lists[1] < 1700);
+    }
+}
+
 test "light_picture: with every texel on the list twice, all have their light" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var folder = testing.tmpDir(.{});

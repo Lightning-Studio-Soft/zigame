@@ -625,7 +625,7 @@ fn cs_probe_picture(@builtin(global_invocation_id) id: vec3<u32>) {
 // Whether the plain looks (`PROBE_PLAIN`) surely can't tell what a pixel shows, so it needn't be asked for twice: where its
 // normal map turns what it mirrors, and past the last grid. Outdoors that is half of the picture and more.
 fn probe_plain_fails(pick: ProbePick) -> bool {
-    return pick.turns || probe_past(contact.eye.xyz + probe_open_place(vec2<f32>(pick.pixel), pick.line)) > 0.0;
+    return pick.turns || probe_left(env.probe_size.w - 1.0, contact.eye.xyz + probe_open_place(vec2<f32>(pick.pixel), pick.line)) < 1.0;
 }
 
 // Those that share what they find, side by side: most of them, with the plain looks.

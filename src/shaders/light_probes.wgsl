@@ -263,13 +263,19 @@ fn probe_way_at(inside: vec2<f32>) -> vec3<f32> {
     return normalize(probe_unfold((inside - 0.5) * (2.0 / (PROBE_LIGHT_TEXELS - 1.0)) - 1.0));
 }
 
-// How far inside the part of a level that surfaces ask a point is: 1 well
-// inside, 0 at its edge and past it.
-fn probe_within(level: f32, position: vec3<f32>) -> f32 {
+// The same as `probe_within`, not held to 0 and 1. ⚠ A branch on whether a place is all inside or all outside asks this one: of a number held
+// to 0 and 1, FXC, which compiles this on Direct3D 12, may take it that it is never quite either, and drop the branch without a word.
+fn probe_left(level: f32, position: vec3<f32>) -> f32 {
     let band = env.probe_bands[u32(level)];
     let away = abs(position - band.xyz) / (env.probe_levels[0].w * exp2(level));
     let left = env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w - away;
-    return saturate(min(min(left.x, left.y), left.z) / PROBE_FADE);
+    return min(min(left.x, left.y), left.z) / PROBE_FADE;
+}
+
+// How far inside the part of a level that surfaces ask a point is: 1 well
+// inside, 0 at its edge and past it.
+fn probe_within(level: f32, position: vec3<f32>) -> f32 {
+    return saturate(probe_left(level, position));
 }
 
 // How far a place is past the last level, 0 to 1. The place alone tells it, before anybody asks: where it is past at all the

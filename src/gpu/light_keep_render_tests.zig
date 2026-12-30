@@ -775,28 +775,37 @@ test "light_keep: what changes before a camera shows what asking for all of it s
         const late = try filmed(quality, film, .taken_over, @max(chance.most.square, least_off), 0);
         // A turn begins with a leap, and right after it a post's edge is off by three or by nine, as it has its turn at once or not:
         // that is chance, so it is the mean of a start in each of the four pictures. So is how far apart two are long after a cut: by three
-        // or by six from one start to the next, also where both ask for all of it.
+        // or by six from one start to the next, also where both ask for all of it. And so is the first picture after it: by one or by seven,
+        // as the rays of a start happen to fall.
         var most = late.most.square;
         var after = [2]f32{ late.after.square, chance.after.square };
+        var first = [2]f32{ late.first.square, chance.first.square };
+        var farthest = first[0];
         if (film == .turn or film == .cut) for (1..4) |later| {
             const again = try filmed(quality, film, .taken_over, @max(chance.most.square, least_off), later);
             most += again.most.square;
             if (film == .turn) continue;
+            const other = try filmed(quality, film, .by_chance, least_off, later);
             after[0] += again.after.square;
-            after[1] += (try filmed(quality, film, .by_chance, least_off, later)).after.square;
+            after[1] += other.after.square;
+            first[0] += again.first.square;
+            first[1] += other.first.square;
+            farthest = @max(farthest, again.first.square);
         };
         if (film == .turn or film == .cut) most /= 4;
-        if (film == .cut) for (&after) |*mean| {
+        if (film == .cut) for (&after, &first) |*mean, *mean_first| {
             mean.* /= 4;
+            mean_first.* /= 4;
         };
         lab.say("keep, {t}, {t}: at most {d:.2}, after {d:.2}, by chance {d:.2}, from as many starts as it takes\n", .{ film, quality, most, after[0], after[1] });
+        if (film == .cut) lab.say("keep, cut, {t}: the first picture after it {d:.2}, by chance {d:.2}, and {d:.2} from the start that is farthest off\n", .{ quality, first[0], first[1], farthest });
         // As steady as it is where all ask, and in no picture far from that, though the light leaps from one to the next where a
         // door leaves a probe free. Nor is one spot off for longer than a tenth of a second.
         if (after[0] > after[1] * 1.25 + 1) missed += 1;
         if (most > 10) missed += 1;
         if (late.trail.most > 6) missed += 1;
         // After a cut nothing is taken over that isn't there: it is the same picture, but for the rays it still has of what both show.
-        if (film == .cut and late.first.square >= @max(2, chance.first.square / 4)) missed += 1;
+        if (film == .cut and (first[0] >= @max(2, first[1] / 4) or farthest >= @max(4, first[1] / 2))) missed += 1;
         if (missed > missed_before) lab.say("keep, {t}, {t}: over {d} of the limits\n", .{ film, quality, missed - missed_before });
     };
     try testing.expectEqual(0, missed);

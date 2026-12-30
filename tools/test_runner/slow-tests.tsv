@@ -5,12 +5,12 @@
 #   grep -hv '^#' <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn
 292464694813	gpu.air_shafts_render_tests
 280435627500	gpu.gate22_tests
-254000000000	gpu.d3d12_fxc_pipelines_tests
 213298742800	blender.made_art_tests
 194700000000	net.rollback_nav_ground_tests
 151842752613	editor.settings_pages_tests
 144700000000	editor.chat_scroll_cases_tests
 123521901531	editor.tour_pane_tests
+120425000000	gpu.d3d12_fxc_lit_tests
 117000000000	net.rollback_ground_tests
 114388186700	editor.publish_sheet_tests
 114000000000	gpu.kept_draws_render_tests
@@ -25,6 +25,7 @@
 74900000000	ops.climb_voxel_gate_tests
 74761543200	net.gate28_tests
 74080102500	ops.gate14_tests
+73153000000	gpu.d3d12_fxc_surface_tests
 72397810500	editor.gate14_tests
 67758949901	gpu.first_use_render_tests
 67594788500	editor.keyboard_nav_tests
@@ -45,6 +46,7 @@
 47117566500	editor.gate10_tests
 47000000000	ops.ground_hosts_tests
 45221297600	ops.publish_ops_tests
+43193000000	gpu.d3d12_fxc_frame_tests
 42600000000	editor.chat_scroll_hand_tests
 42065726780	net.rollback_physics_tests
 42000000000	procgen.terrain_window_tests
@@ -176,6 +178,7 @@
 13597185400	editor.snapshot_buttons_tests
 13468391100	ops.undo_redo_tests
 13330230000	editor.tripo_card_tests
+13315000000	gpu.d3d12_fxc_water_tests
 13193126400	ops.tripo_background_tests
 13178984300	editor.debug_draw_tests
 13120760200	editor.status_strip_tests
@@ -395,6 +398,7 @@
 3971966800	editor.agent_session_permissions_tests
 3967200600	cli.lanes_commands_tests
 3946064000	ops.game_host_tests
+3911000000	gpu.d3d12_fxc_fur_tests
 3900000000	project.download_check_tests
 3882922700	editor.document_sheet_tests
 3881595200	gpu.picture_rule_scan_tests
