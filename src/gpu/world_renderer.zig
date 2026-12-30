@@ -1323,8 +1323,9 @@ pub const WorldRenderer = struct {
         self.follows_all = settings.resolution != null or self.assets.prepare.scatter;
         world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
         const sun = world_lighting.castingSun(world);
-        self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
-        if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
+        const has_size = sun.penumbraPerMetre() > 0;
+        self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
+        if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
         self.warmUp();
     }
 
@@ -1951,6 +1952,7 @@ pub const WorldRenderer = struct {
         self.translucent_passes = 0;
         const water_lens = scene_camera.projectionMatrix(aspect);
         const water_scene: world_water.Scene = .{ .picture = picture_view, .width = size.width, .height = size.height, .hdr = hdr, .view_proj = scene_view_proj, .lens = water_lens, .from_clip = zm.inverse(env_uniforms.skyProjection(view, water_lens)), .eye = camera_view.position, .forward = camera_view.forward, .lights = data.gpu_lights[0..data.light_count] };
+        self.pipeline.water.detail = quality.water();
         world_water.begin(self, water_scene);
         if (!one_pass) for (steps) |step| switch (step) {
             .meshes => |range| {

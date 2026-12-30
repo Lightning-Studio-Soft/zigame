@@ -80,6 +80,7 @@ fn compare(pixels: []const u8, camera: anytype, deep: f32) [2]u32 {
 test "water bent: every rock is seen once, where the bent light shows it" {
     var stage = try fixture.day();
     defer stage.deinit();
+    try fixture.needsAll(&stage.renderer.pipeline);
     for (rocks) |rock| try stage.thing("sphere", rock[0..3].*, @splat(rock[3]), .{ .base_color = .{ 0, 0, 0, 1 }, .roughness = 1, .emissive = .{ 0.8, 0, 0, 1 } });
     const floor = components.MaterialComponent{ .base_color = .{ 0, 0, 0, 1 }, .roughness = 1, .emissive = .{ 0, 0.8, 0, 1 } };
     // A deeper floor first, and then one over it.

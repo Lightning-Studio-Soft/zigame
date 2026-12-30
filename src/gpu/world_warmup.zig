@@ -75,11 +75,14 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     const probes = self.pipeline.probes;
     defer self.pipeline.probes = probes;
     self.pipeline.probes = pictures.bounced;
+    self.pipeline.water.detail = self.frame_rate.levelOf(settings).water();
     world_downfall.choose(self, world, environment != null, settings);
     // And one whose sun has a size.
     const sun = world_lighting.castingSun(world);
-    self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
-    if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
+    // A lower picture quality draws it as a point, and what is made for a wide one would draw on.
+    const has_size = sun.penumbraPerMetre() > 0;
+    self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
+    if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
     if (!seen) self.pipeline.new_scene = true;
 
     // All of it is asked for before any of it is waited for.
@@ -126,6 +129,10 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     self.warmShadowMaps();
     // Where the driver compiles slowly no picture waits for the fog's blocks: the first frame has them made.
     const blocks = !self.pipeline.sparing and world_air.warm(self, world, settings);
+    // Auto may have less of the scene's water drawn while a person plays.
+    if (!seen and self.frame_rate.mayChangeLevel(settings)) for (world.entitiesWith(components.Water)) |entity| {
+        if (world.getComponent(entity, components.Water).?.clarity > 0) self.pipeline.water.warmChops(self.device);
+    };
     if (!wait or seen) {
         self.pipeline.ahead.expected.setUnion(walk.shown);
         return;

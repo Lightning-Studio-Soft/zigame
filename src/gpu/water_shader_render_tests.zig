@@ -317,6 +317,7 @@ test "when the sun turns soft in play, water of its own is drawn on while the on
     var window: first_use.Window = undefined;
     try window.initOn(false);
     defer window.deinit();
+    try fixture.needsAll(&window.slab.renderer.pipeline);
     try flood(&window);
     try window.settle();
     try testing.expect(try isFlooded(&window));

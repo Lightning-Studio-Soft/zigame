@@ -9,6 +9,7 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const adapter_class = @import("adapter_class.zig");
+const decal_pipeline = @import("decal_pipeline.zig");
 const first_use = @import("first_use_render_tests.zig");
 const forward = @import("forward_pipeline.zig");
 const frame_costs = @import("frame_costs.zig");
@@ -20,6 +21,7 @@ const pipeline_builder = @import("pipeline_builder.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const sun_asks_tests = @import("sun_asks_tests.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
+const water_pipeline = @import("water_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
@@ -396,6 +398,25 @@ test "nothing else is begun while a frame makes what it needs, and one worker is
     try expectEqual(1, pipeline.builder.ahead);
 }
 
+test "what another pipeline stands in for is handed out where the driver is fast too, though no surface waits: a decal's, when the sun turns soft" {
+    var window: Window = undefined;
+    try window.initOn(false);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    const pipeline = &renderer.pipeline;
+    const builder = &pipeline.builder;
+    try first_use.hold(builder);
+    builder.begin(allocator, true);
+    lit_ahead.begin(pipeline);
+    const decals = &renderer.decal_pipeline;
+    const variant = decal_pipeline.Variant{ .hdr = false, .blend = .alpha, .lit = true };
+    builder.behind(&decals.pipelines[@as(u6, @bitCast(variant))], .{ .decal = .{ .device = decals.device, .layout = decals.layout, .format = decals.formats[0], .variant = variant } });
+    try expectEqual(0, pipeline.ahead.expected.count());
+    try expect(builder.keepsBack());
+    lit_ahead.end(pipeline, true, "");
+    try expect(!builder.keepsBack());
+}
+
 test "a run that is measured has what its frames expect made between two pictures, and charges none of them with it" {
     var scene: @import("measured_scene_fixture.zig").Scene = try .init();
     defer scene.deinit();
@@ -712,13 +733,16 @@ test "the water of a scene is made with the rest before the first frame of a run
     renderer.warmScene(&window.slab.world, &window.prefabs, .{}, true);
     const sides = &renderer.pipeline.water.sides;
     // For the picture that is drawn, and not for the other.
-    for (sides.values) |lights| try expect(lights[0][0][0].pipeline != null and lights[0][1][0].pipeline == null);
+    const level = @backingInt(water_pipeline.Look.of(&renderer.pipeline).detail);
+    for (sides.values) |levels| try expect(levels[level][0][0][0].pipeline != null and levels[level][0][1][0].pipeline == null);
     const file = &renderer.water_shaders.files;
-    try expect(file.madeOf(own, 0) != null and file.madeOf(own, 1) == null);
+    // Its first bit is the light's kind, its last two the detail.
+    const slot = @as(usize, level) * 8;
+    try expect(file.madeOf(own, slot) != null and file.madeOf(own, slot + 1) == null);
     // Its first frame has them, and makes neither again.
-    const made = [_]wgpu.WGPURenderPipeline{ sides.get(.over)[0][0][0].pipeline, file.madeOf(own, 0) };
+    const made = [_]wgpu.WGPURenderPipeline{ sides.get(.over)[level][0][0][0].pipeline, file.madeOf(own, slot) };
     try window.frame();
-    try std.testing.expectEqualSlices(wgpu.WGPURenderPipeline, &made, &.{ sides.get(.over)[0][0][0].pipeline, file.madeOf(own, 0) });
+    try std.testing.expectEqualSlices(wgpu.WGPURenderPipeline, &made, &.{ sides.get(.over)[level][0][0][0].pipeline, file.madeOf(own, slot) });
     try expectEqual(0, renderer.custom_failures);
     try sameAsStill(&window);
 }
@@ -740,7 +764,7 @@ test "water that is refused takes nothing with it that was made beside it" {
     try expectEqual(1, renderer.custom_failures);
     const entry = renderer.custom_pipelines.get("assets/plain.wgsl").?;
     try expect(!entry.failed and entry.unskinned.?.pipelines.kinds[0] != null);
-    try expect(renderer.pipeline.water.sides.get(.over)[0][0][0].pipeline != null);
+    try expect(renderer.pipeline.water.sides.get(.over)[@backingInt(water_pipeline.Look.of(&renderer.pipeline).detail)][0][0][0].pipeline != null);
     // The engine's stands in for the one that is refused.
     try window.frame();
     try sameAsStill(&window);

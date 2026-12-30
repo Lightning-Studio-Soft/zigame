@@ -219,6 +219,8 @@ test "where the driver compiles slowly the first frame of a scene under a soft s
     defer window.deinit();
     const renderer = &window.slab.renderer;
     const owner = &renderer.pipeline;
+    // There a soft sun has the water of a hard one.
+    if (owner.misreads_rays) return error.SkipZigTest;
     _ = try flood(&window, over_floor);
     try window.frame();
     owner.builder.finish();

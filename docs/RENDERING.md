@@ -1430,14 +1430,15 @@ pipeline and the same bytes, and the fields below are not read.
 | `current` | 0, 0 | metres a second along the entity's X and Z that its foam and small waves drift |
 | `shader` and what follows it | none | a WGSL file of the project's that draws it ("Water of your own") |
 
-**It is a choice that costs.** Every pixel of such water looks for the waves, the floor and what is mirrored, at
-every picture quality alike. What it adds to a frame on an Apple M5, whose graphics are built into the processor:
+**It is a choice that costs.** Every pixel of such water finds its place on the waves, the floor under it and what
+is mirrored, less of that at a lower picture quality (below). What it adds to a frame on an Apple M5, whose
+graphics are built into the processor:
 
 | | 1920 × 1080 | 2560 × 1440 |
 | --- | --- | --- |
 | no water | 0 | 0 |
-| `clarity` 0, the flat water, from over it | 1.3 to 4.6 ms | not measured |
-| `clarity` above 0, over a bay | 7 ms | not measured |
+| `clarity` 0, the flat water, from over it | 1.3 to 4.6 ms | 1.6 to 4.7 ms |
+| `clarity` above 0, over a bay | 7 ms | about 11 ms |
 | `clarity` above 0, close over it or under it | 13 to 14 ms | about 22 ms |
 
 A frame at 60 a second has 16.7 ms for everything. So keep it for water the player looks into, and leave a pond
@@ -1484,6 +1485,23 @@ So is a project's own `Water.shader`. Auto chooses no picture quality by such fr
 real water at once: a screenshot, a photo, a film, a replay's picture and a test's wait for it, and so does
 `bench`.
 
+**At a lower picture quality it leaves something out** ("Choosing picture quality"); where its waves are, and
+what a boat rides, never changes:
+
+| Picture quality | What such water does without |
+| --- | --- |
+| Standard | nothing |
+| Balanced | The small waves and what they do to the light on the floor come from a picture of them (`gpu/water_chops.zig`: three squares of 128 × 128, 2 to 18 m wide, drawn once a frame and repeated). What is mirrored is looked for in ten longer steps. Under water a pixel takes seven steps and not twelve. |
+| Low, Minimum | That too, and nothing of the picture is mirrored, only the sky or the probe. The floor is seen where it is, not bent aside. Foam has torn edges in place of bubbles. Under water a pixel takes four steps, so the shade of a pier lies in very clear water in bands. |
+
+A file of the project's gets the same from `water_shaded` ("Water of your own"); where it calls `water_mirrored`
+itself it finds the land at Low too, in the ten longer steps. While the pipeline of another quality is being made,
+the one from before draws, so no frame waits. Where `quality` is `auto` the picture of the small waves is there
+from the start, for the same reason: 0.8 MB.
+
+Where Windows draws in software, on a computer without a graphics driver, such water is always as at Low, and its
+shadows have a hard edge: that driver gets larger shaders of it wrong ("Traps").
+
 #### How the surface is found
 
 Such water has no mesh. One triangle covers the part of the picture its box may be in, and every pixel goes
@@ -1493,10 +1511,16 @@ across the lens is as sharp as anything else, and `resolution` only counts for a
 
 - **The ray starts at the eye, not at the world's middle** (`gpu/water_rays.zig` works the four corners out
   in 64 bits), so a water ten kilometres out is as steady as one at home.
-- **It is cut to the box the waves never leave**, `wave_height` high, and goes through that in steps as long
-  as the water is sure to be free: how far it is over the surface, over how fast that can come nearer. From
-  above that is one or two; along the crests of a storm it is held to 48, growing with the distance.
-- **Seven halvings** then find the place between the last two steps, to a small part of a pixel.
+- **It is cut to the box the waves never leave**, `wave_height` high.
+- **A ray that goes down more steeply than the waves can rise meets them once**, so nothing is searched: from
+  where the water would be at rest it closes in by how far off it is and how fast that shrinks
+  (`water_straight_to`). That is two or three looks at the surface, and one where the water is at rest. Close
+  over a quiet sea it is three of four pixels.
+- **Any other ray** goes through the box in steps as long as the water is sure to be free: how far it is over
+  the surface, over how fast that can come nearer. Along the crests of a storm it is held to 48, growing with
+  the distance. Then the place between the last two steps is closed in on, until it is sure to a quarter of
+  what a pixel covers there; seven times at most.
+- **A file's own surface** may have a wall in it, and is always searched for, all seven times.
 - Waves a pixel hides are none: from there on it is a plane, and its roughness says that there were some.
 - **Depth is read and left from the eye** (`water_floor`, `water_depth_at`): what lies behind it, and its own
   for whatever is drawn or painted after it. The scene's own matrix would leave the water a hundredth of
@@ -1622,8 +1646,8 @@ under the surface the water is as bright as from right over it, its floor too: `
 a depth in it already, and nothing takes it a second time. From there it dims as one goes down: with a
 `clarity` of 5 a noon is bright for some metres and dusk at fifteen or twenty, and a smaller `clarity` or a
 darker `color` makes a dark water. Half in and half out, the line runs across the lens where the waves are.
-It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, each
-with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
+It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, seven or
+four at a lower picture quality, each with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
 camera is not dimmed by the water behind it, nor by the water before it. No camera under water, no pass. A
 room under a lake is in the dry when the water's `depth` ends over it.
 
@@ -7322,8 +7346,8 @@ Set **When Auto may adjust** to a variable that is on there and off during play.
 | Level | What the window draws |
 | --- | --- |
 | Standard | The scene's lights and effects. An automatic coat uses medium detail, up to 24 layers. |
-| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. Light that bounces is `medium` at most. |
-| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. Light that bounces is `low`. |
+| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. Light that bounces is `medium` at most. Water one sees into has less in it ("Water one sees into"). |
+| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. Light that bounces is `low`. Water one sees into is plainer still. |
 | Minimum | Low with the sun's map capped at 1024, the cheapest shadow filter and no SSAO, FXAA or bloom. The camera's TAA runs at scene size when enabled. For a smaller HDR scene the final colour pass enlarges it. The interface stays at screen size. |
 
 The window starts at Standard. At each level `gpu/quality_hold.zig` takes the median of nine GPU
@@ -8546,6 +8570,13 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   those rays (`light_picture.findsFar`), as it gets no surface with everything at once (`surface_pipeline.isDrawnFlat`). A hang or a wrong
   picture that only this driver has says nothing about a graphics card. One has been tried through Direct3D 12, an NVIDIA RTX 4080 SUPER:
   it ran these rays right, in an earlier state of their shader and with a limit on every loop, which none of them reached.
+- ⚠ **Windows' software driver can't draw a large shader of water one sees into.** The picture is there without the water, the frame never
+  ends, or the program is gone (a segmentation fault in `d3d10warp.dll`), now this and now that. What counts here is how many instructions
+  FXC makes of it (`D3DDisassemble` calls them slots): four forms with 7,246 to 8,606 were right in every round, and those from 8,608 on
+  were not, with 51 or 52 registers all of them. So one more line in any function of it can take it over, and a soft sun (about 1,700) or
+  light that bounces (about 1,050) does. Version 10.0.26100 of the driver does that, which Windows Server 2025 has; Microsoft's newest,
+  1.0.23, draws the larger ones too. So Windows' software driver gets the smallest whatever the frame asks for, and under a hard sun
+  (`water_pipeline.Look`): 6,856, or 7,435 with light that bounces. `water_detail_render_tests.zig` draws it under both suns and in both lights.
 - ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
   structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
   refuses that ("as_type cast … of different size"): the pipeline is missing on every Mac and right
