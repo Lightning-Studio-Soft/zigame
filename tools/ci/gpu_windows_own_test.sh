@@ -28,7 +28,7 @@ while IFS= read -r word || [ -n "$word" ]; do
     words=$((words + 1))
     case "$word" in
         *' '* | *$'\t'*)
-            fail "\"$word\" has a space, so it matches no test"
+            fail "\"$word\" has a space, and no module or file of src/ does"
             continue
             ;;
     esac

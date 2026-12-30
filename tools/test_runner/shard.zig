@@ -252,3 +252,8 @@ pub fn fileOf(name: []const u8) []const u8 {
     }
     return name;
 }
+
+/// Whether `name` is a test's that somebody gave words, and no unnamed `test {}` block's.
+pub fn isNamed(name: []const u8) bool {
+    return fileOf(name).len < name.len;
+}
