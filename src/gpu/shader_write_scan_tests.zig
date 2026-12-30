@@ -20,6 +20,10 @@
 //! `atomicLoad(&found.rays)`). wgpu's compiler takes that, and a browser's refuses the
 //! whole shader: WGSL has no such read.
 //!
+//! And none leaves to the reader which of two operators comes first where WGSL wants parentheses:
+//! `&`, `|` and `^` beside any other (`place / 2u & one`), a shift beside a sum, `&&` beside `||`.
+//! wgpu's compiler takes that too, and a browser's refuses the whole shader.
+//!
 //! And none rounds a number by packing and unpacking it at once
 //! (`unpack2x16float(pack2x16float(depth))`). NVIDIA's Vulkan driver gives the
 //! number back as it was, and what counts on the rounding is wrong by the rest of
@@ -268,6 +272,94 @@ fn roundTrip(source: []const u8) ?usize {
     return null;
 }
 
+/// The first line of `source` with two operators side by side that WGSL wants parentheses between, counted from 1, or null.
+fn unclearOrder(source: []const u8) ?usize {
+    // What stands in the expression so far, for each parenthesis that is open.
+    const Seen = struct { bits: u8 = 0, other: bool = false, shift: bool = false, sum: bool = false, logic: u8 = 0 };
+    var open: [64]Seen = @splat(.{});
+    var deep: usize = 0;
+    // Whether something stands right before that an operator can have on its left. If not it is a sign or an address.
+    var left = false;
+    var at: usize = 0;
+    while (at < source.len) {
+        const byte = source[at];
+        const next = if (at + 1 < source.len) source[at + 1] else 0;
+        const seen = &open[deep];
+        if (byte == '/' and next == '/') {
+            at = std.mem.indexOfScalarPos(u8, source, at, '\n') orelse source.len;
+        } else if (isOfAName(byte) or byte == '.') {
+            const from = at;
+            while (at < source.len and (isOfAName(source[at]) or source[at] == '.')) at += 1;
+            const word = source[from..at];
+            left = !std.mem.eql(u8, word, "return");
+            if (at < source.len and source[at] == '<' and hasTypes(word)) at = pastTypes(source, at);
+        } else if (byte == '(' or byte == '[') {
+            deep = @min(deep + 1, open.len - 1);
+            open[deep] = .{};
+            left = false;
+            at += 1;
+        } else if (byte == ')' or byte == ']') {
+            deep -|= 1;
+            left = true;
+            at += 1;
+        } else if (std.mem.indexOfScalar(u8, ",;:{}", byte) != null or (byte == '=' and next != '=')) {
+            seen.* = .{};
+            left = false;
+            at += 1;
+        } else if (std.mem.indexOfScalar(u8, "+-*/%&|^<>=!", byte) == null or !left) {
+            at += 1;
+        } else {
+            const twice = next == byte;
+            const compares = (next == '=' and std.mem.indexOfScalar(u8, "<>=!", byte) != null) or (!twice and (byte == '<' or byte == '>'));
+            at += if (twice or compares and next == '=') 2 else 1;
+            left = false;
+            if (at < source.len and source[at] == '=' and !compares) continue; // `+=`: what comes begins anew.
+            if (twice and (byte == '&' or byte == '|')) {
+                if (seen.logic != 0 and seen.logic != byte) return lineOf(source, at);
+                seen.* = .{ .logic = byte };
+            } else if (compares) {
+                if (seen.bits != 0) return lineOf(source, at);
+                seen.* = .{ .other = true, .logic = seen.logic };
+            } else if (byte == '&' or byte == '|' or byte == '^') {
+                if (seen.other or (seen.bits != 0 and seen.bits != byte)) return lineOf(source, at);
+                seen.bits = byte;
+            } else {
+                const shifts = byte == '<' or byte == '>';
+                if (seen.bits != 0 or seen.shift or (shifts and seen.sum)) return lineOf(source, at);
+                seen.other = true;
+                if (shifts) seen.shift = true else seen.sum = true;
+            }
+        }
+    }
+    return null;
+}
+
+fn lineOf(source: []const u8, at: usize) usize {
+    return 1 + std.mem.countScalar(u8, source[0..at], '\n');
+}
+
+/// Whether a `<` right after `word` begins a list of types, and compares nothing.
+fn hasTypes(word: []const u8) bool {
+    for ([_][]const u8{ "vec", "mat", "array", "ptr", "atomic", "var", "bitcast", "texture_" }) |start| if (std.mem.startsWith(u8, word, start)) {
+        return std.mem.indexOfScalar(u8, word, '.') == null;
+    };
+    return false;
+}
+
+/// Past the `>` that ends the list of types that begins at `from`.
+fn pastTypes(source: []const u8, from: usize) usize {
+    var deep: usize = 0;
+    for (source[from..], from..) |byte, at| switch (byte) {
+        '<' => deep += 1,
+        '>' => {
+            deep -= 1;
+            if (deep == 0) return at + 1;
+        },
+        else => {},
+    };
+    return source.len;
+}
+
 /// A line without its comment and what is empty around it.
 fn codeOf(raw: []const u8) []const u8 {
     return std.mem.trim(u8, raw[0 .. std.mem.indexOf(u8, raw, "//") orelse raw.len], " \t\r");
@@ -279,7 +371,7 @@ fn nameAt(text: []const u8) []const u8 {
     return text;
 }
 
-test "no shader writes a lane of a local vector or a local structure's array by a running index, nor adds up a structure's whole vec3<i32>, nor reads an atomic plainly, nor rounds by packing" {
+test "no shader writes a lane of a local vector or a local structure's array by a running index, nor adds up a structure's whole vec3<i32>, nor reads an atomic plainly, nor lacks parentheses a browser wants, nor rounds by packing" {
     const io = std.testing.io;
     var dir = try std.Io.Dir.cwd().openDir(io, shader_dir, .{ .iterate = true });
     defer dir.close(io);
@@ -307,6 +399,10 @@ test "no shader writes a lane of a local vector or a local structure's array by 
         if (plainAtomic(source)) |line| {
             wrong += 1;
             std.debug.print("{s}/{s}:{d}: reads an atomic without its function; use atomicLoad (this file says why)\n", .{ shader_dir, entry.path, line });
+        }
+        if (unclearOrder(source)) |line| {
+            wrong += 1;
+            std.debug.print("{s}/{s}:{d}: two operators WGSL wants parentheses between, as in `(place / 2u) & one`; no browser takes the shader without (this file says why)\n", .{ shader_dir, entry.path, line });
         }
         if (roundTrip(source)) |line| {
             wrong += 1;
@@ -457,4 +553,34 @@ test "the scan knows a number that is packed and unpacked at once, and what is f
         \\}
     ;
     try std.testing.expectEqual(@as(?usize, null), roundTrip(fine));
+}
+
+test "the scan knows an order of operators that a browser refuses, and what is fine" {
+    for ([_][]const u8{
+        "let four = vec2<u32>(position.xy) / 2u & vec2<u32>(1u);",
+        "let four = one & two / 2u;",
+        "let some = one & two | three;",
+        "if (flags & 1u == 0u) {",
+        "let word = first + second << 8u;",
+        "let word = first << 8u + second;",
+        "if (one && two || three) {",
+    }) |refused| {
+        errdefer std.debug.print("\"{s}\"\n", .{refused});
+        try std.testing.expectEqual(@as(?usize, 1), unclearOrder(refused));
+    }
+    // On the line where it is, also past a comment, and over more than one line.
+    try std.testing.expectEqual(@as(?usize, 3), unclearOrder("// a & b + c\nlet sum = one\n    & two + three;"));
+    const fine =
+        \\@group(1) @binding(3) var<storage, read_write> found: array<atomic<u32>, 8>;
+        \\fn all(place: ptr<function, vec2<u32>>, one: u32) -> bool {
+        \\    let four = (vec2<u32>(position.xy) / 2u) & vec2<u32>(1u);
+        \\    let three = one | two | (four.x << 8u);
+        \\    let bits = -1 * (one & ~two) + *place;
+        \\    word |= one << 2u;
+        \\    atomicOr(&found[one + 1u], one & 3u);
+        \\    for (var i = 0u; i < one - 1u && (one & 1u) != 0u; i++) { }
+        \\    return one << 2u < two + 1u && (!three || (one ^ two) == 0u);
+        \\}
+    ;
+    try std.testing.expectEqual(@as(?usize, null), unclearOrder(fine));
 }
