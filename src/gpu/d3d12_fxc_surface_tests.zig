@@ -36,6 +36,20 @@ fn checkCustom(rig: *fxc.Rig, renderer: *world_renderer.WorldRenderer, source: [
     }
 }
 
+/// All an instance needs to mirror: it is smooth.
+const smooth = [_]gpu_types.InstanceData{std.mem.zeroes(gpu_types.InstanceData)};
+
+/// A draw of a surface with `parts` for the passes that ask what lies under them. It
+/// has to have its own pipeline as `renderer` is set now: without it they take the
+/// plain surface's and say nothing, so their own shader would not be built.
+fn drawOver(renderer: *const world_renderer.WorldRenderer, parts: surface_pipeline.PartSet) !forward.DrawCommand {
+    var draw = fxc.layeredDraw(.empty);
+    draw.surface = parts;
+    draw.instance_count = 1;
+    if (!parts.eql(.empty)) try std.testing.expect(renderer.pipeline.surfaced.knows(&renderer.pipeline, draw, true));
+    return draw;
+}
+
 test "on Direct3D 12 through FXC a surface's layers and parts, a project's own materials and decals compile" {
     var rig: fxc.Rig = undefined;
     try rig.init();
@@ -108,28 +122,20 @@ test "on Direct3D 12 through FXC a surface's layers and parts, a project's own m
     defer under.deinit();
     var reflections = post_reflections.Reflections.init(rig.gpu.device, rig.gpu.queue);
     defer reflections.deinit();
-    const smooth = [_]gpu_types.InstanceData{std.mem.zeroes(gpu_types.InstanceData)};
-    for ([_]bool{ false, true }) |probes| {
-        renderer.pipeline.probes = probes;
-        defer renderer.pipeline.probes = false;
-        for (0..part_sets.len + 1) |index| {
-            var draw = fxc.layeredDraw(.empty);
-            draw.surface = if (index == 0) .empty else part_sets[index - 1];
-            draw.instance_count = 1;
-            checker.open("what the surface with parts {any} is, light probes {}", .{ draw.surface.bits.mask, probes });
-            _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
-            _ = under.pass.prepare(&renderer.pipeline, &.{draw}, &smooth, 0, true);
-            checker.close();
-        }
-        renderer.pipeline.weathered = .full;
-        defer renderer.pipeline.weathered = .none;
-        var draw = fxc.layeredDraw(.empty);
-        draw.surface = .full;
-        draw.instance_count = 1;
-        checker.open("what the surface with every part is in a weather, light probes {}", .{probes});
+    for (0..part_sets.len + 1) |index| {
+        const parts: surface_pipeline.PartSet = if (index == 0) .empty else part_sets[index - 1];
+        const draw = try drawOver(&renderer, parts);
+        checker.open("what the surface with parts {any} is", .{parts.bits.mask});
         _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        _ = under.pass.prepare(&renderer.pipeline, &.{draw}, &smooth, 0, true);
         checker.close();
     }
+    renderer.pipeline.weathered = .full;
+    const wet = try drawOver(&renderer, .full);
+    checker.open("what the surface with every part is in a weather", .{});
+    _ = reflections.surfaces.prepare(&renderer.pipeline, &.{wet}, &smooth, 1, true);
+    checker.close();
+    renderer.pipeline.weathered = .none;
     checker.open("decals, lit and unlit", .{});
     renderer.decal_pipeline.makeAll(&renderer.pipeline.builder);
     checker.close();
@@ -148,5 +154,22 @@ test "on Direct3D 12 through FXC a surface's layers and parts, a project's own m
         checker.close();
         try checkCustom(&rig, &renderer, custom_surface, choice, "custom material with light probes, skinned {}", .{choice});
     }
+    // And what the reflections ask of them there. To a decal a surface is the same with probes and without.
+    for ([_]surface_pipeline.PartSet{ .empty, .full }) |parts| {
+        const draw = try drawOver(&renderer, parts);
+        checker.open("what a mirror with parts {any} shows with light probes", .{parts.bits.mask});
+        _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        checker.close();
+    }
+    renderer.pipeline.weathered = .full;
+    var worn = fxc.layeredDraw(.empty);
+    worn.surface = .full;
+    checker.open("surface pipeline in a weather (full) with light probes, hdr true", .{});
+    surface_pipeline.SurfacePipelines.prepare(&renderer.pipeline, &.{worn}, true);
+    checker.close();
+    const wet_mirror = try drawOver(&renderer, .full);
+    checker.open("what a mirror with every part shows in a weather with light probes", .{});
+    _ = reflections.surfaces.prepare(&renderer.pipeline, &.{wet_mirror}, &smooth, 1, true);
+    checker.close();
     try rig.finish("the surfaces");
 }

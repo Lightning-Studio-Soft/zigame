@@ -199,9 +199,9 @@ const Recorder = struct {
     }
 };
 
-/// The most a build step may take. The longest known takes five minutes on
-/// WARP: all the decals.
-const most_minutes = 15;
+/// The most a build step may take. The longest known, all the decals, takes five
+/// minutes on WARP, and on a slow night up to three times as long.
+const most_minutes = 30;
 
 /// Counts the build steps that raised an error, printing the first line of
 /// what wgpu said and every line of it that names an error (FXC's own

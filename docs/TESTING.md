@@ -3556,7 +3556,7 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   checks every word names a module or a test file the run has the time for, and the run itself fails on one that names no test).
   The `gpu.d3d12_fxc_*_tests`, every shader through Direct3D 12's old compiler, are not in the list:
   they take over an hour, more than that run has, and the nightly run has them. Each of their steps says
-  its name and its time, and one that isn't done after 15 minutes ends the test with its name.
+  its name and its time, and one that isn't done after 30 minutes ends the test with its name.
   The nightly run runs all of the tier there in ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
   `-f windows_full=true`. A file is never split, so a job takes at least as long as its heaviest one
   (`tools/test_runner/slow-tests-warp.tsv` has them in order).
