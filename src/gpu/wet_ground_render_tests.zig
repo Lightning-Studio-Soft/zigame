@@ -194,6 +194,72 @@ test "wet ground: without perspective the rain draws its rings on it, however fa
     try expect(turned > 100);
 }
 
+/// A roof ten metres deep whose front edge is over the world's middle, before a camera without perspective.
+fn roofFrom(stage: *Stage, down: f32, off: f32, aside: f32) void {
+    stage.view = lookingFrom(.{ aside, off * down, off * @sqrt(1 - down * down) }, .{ aside, 0, 0 });
+    stage.view.mode = .orthographic;
+    stage.view.ortho_size = 4;
+}
+
+/// The ground `z` metres before the roof's front edge, under it where that is less than 0, in the picture's middle.
+fn beforeRoof(down: f32, z: f32) [4]u32 {
+    const row: u32 = @intFromFloat(@as(f32, stage_fixture.height) / 2 * (1 + z * down / 4));
+    return .{ stage_fixture.width / 2 - 8, row - 2, 16, 4 };
+}
+
+test "wet ground: without perspective it stays dry and bare under a roof, however far off the camera is" {
+    for ([_]f32{ 0.35, 0.6 }) |down| for ([_]f32{ 10, 20, 40, 60, 200 }) |off| {
+        var stage = try beside(false);
+        defer stage.deinit();
+        try stage.block(.{ 0, 3, -5 }, .{ 24, 0.2, 10 }, "#808080");
+        stage.settings = .{ .weather_quality = .high };
+        roofFrom(&stage, down, off, 0);
+        const dry = try picture(&stage, 0, 0);
+        defer allocator.free(dry);
+        const wet = try picture(&stage, 1, 0);
+        defer allocator.free(wet);
+        const white = try picture(&stage, 0, covering);
+        defer allocator.free(white);
+        const places = [_][4]u32{ beforeRoof(down, -2.5), beforeRoof(down, 1.5) };
+        const said = [_]f64{ shade(dry, places[0]), shade(wet, places[0]), shade(white, places[0]), shade(dry, places[1]), shade(white, places[1]) };
+        errdefer std.debug.print("{d} steep, {d} metres off: under the roof dry {d:.0}, wet {d:.0}, snow {d:.0}; in the open {d:.0}, snow {d:.0}\n", .{ down, off, said[0], said[1], said[2], said[3], said[4] });
+        try expect(@abs(said[1] - said[0]) < 1 and @abs(said[2] - said[0]) < 1);
+        try expect(said[4] > said[3] + 15);
+    };
+}
+
+test "wet ground: the dry edge under a roof stands still while a camera without perspective glides along it" {
+    var stage = try beside(false);
+    defer stage.deinit();
+    // Its two ends come by, and the map from above is laid anew every twelve metres.
+    try stage.block(.{ 0, 3, -5 }, .{ 24, 0.2, 10 }, "#808080");
+    stage.settings = .{ .weather_quality = .high };
+    // Forty-five pixels are four metres.
+    const step = stage_fixture.height / 2;
+    var before: ?[]u8 = null;
+    defer if (before) |pixels| allocator.free(pixels);
+    var most: u8 = 0;
+    var bare: f64 = 0;
+    for (0..13) |index| {
+        roofFrom(&stage, 0.35, 60, @as(f32, @floatFromInt(index)) * 4 - 24);
+        const now = try picture(&stage, 0, covering);
+        // Right before it there is an edge: bare ground beside snow.
+        if (index == 6) bare = shade(now, beforeRoof(0.35, 1.5)) - shade(now, beforeRoof(0.35, -2.5));
+        if (before) |last| {
+            defer allocator.free(last);
+            for (0..stage_fixture.height) |y| for (0..stage_fixture.width - step) |x| for (0..3) |lane| {
+                const one = last[(y * stage_fixture.width + x + step) * 4 + lane];
+                const two = now[(y * stage_fixture.width + x) * 4 + lane];
+                most = @max(most, @max(one, two) - @min(one, two));
+            };
+        }
+        before = now;
+    }
+    if (support.printMode()) std.debug.print("\nunder a roof that glides by: the most a place changes is {d} of 255, snow is {d:.0} brighter than the ground under it\n", .{ most, bare });
+    try expect(bare > 15);
+    try expect(most < 8);
+}
+
 test "wet ground: damp ground shines more than dry ground, in the full form and the plain one" {
     var stage = try Stage.init(stage_fixture.noon);
     defer stage.deinit();

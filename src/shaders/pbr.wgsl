@@ -1268,10 +1268,10 @@ fn env_open_sky(point: vec3<f32>) -> vec2<f32> {
         return vec2<f32>(1.0, 0.0);
     }
     let flat = vec2<f32>(dot(env.wet_map_u.xyz, point) + env.wet_map_u.w, dot(env.wet_map_v.xyz, point) + env.wet_map_v.w) / env.wet_map.x;
-    // By the way from the camera, which is never more than eight metres from the
+    // By the way from the camera (`env_from_map_place`), which is never more than eight metres from the
     // middle: what lies under a far roof changes with the distance, not at once
     // when the map moves on.
-    let away = point - scene.camera_pos;
+    let away = env_from_map_place(point);
     let edge = max(abs(dot(env.wet_map_u.xyz, away)), abs(dot(env.wet_map_v.xyz, away))) * 2.0 / env.wet_map.x;
     if (edge >= 0.81 || max(abs(flat.x), abs(flat.y)) > 0.49) {
         return vec2<f32>(1.0, 0.0);
@@ -1411,7 +1411,7 @@ fn env_weathered_plain(point: vec3<f32>, facing: vec3<f32>, share: f32, dry: Wea
     if (size > 0.0 && all(abs(flat - 0.5) < vec2<f32>(0.49))) {
         let at = vec2<u32>(flat * size);
         let top = env.wet_map.y - env_rain_map[at.y * u32(size) + at.x] * env.wet_map.z;
-        let away = point - scene.camera_pos;
+        let away = env_from_map_place(point);
         let edge = max(abs(dot(env.wet_map_u.xyz, away)), abs(dot(env.wet_map_v.xyz, away))) * 2.0 / env.wet_map.x;
         reach = share * (1.0 - saturate((top - dot(env.wet_map_up, here) - 0.25) * 4.0) * saturate((0.81 - edge) * 8.0));
     }

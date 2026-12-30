@@ -294,6 +294,12 @@ fn env_from_eye(world_pos: vec3<f32>) -> vec3<f32> {
     return offset;
 }
 
+/// To `point` from the place the map of what is overhead lies around: the camera's, or before one
+/// without perspective what the middle of its picture shows.
+fn env_from_map_place(point: vec3<f32>) -> vec3<f32> {
+    return point - select(scene.camera_pos, env.rain_around.xyz, scene.orthographic == 1u);
+}
+
 /// How much of the fog colour a point at `world_pos` takes: 0 clear, 1 all
 /// fog. `uniforms.zig`'s `fogFactor`, including the clamps that keep the
 /// height integral finite for a camera far below the fog's base.

@@ -318,15 +318,15 @@ pub const Downfall = struct {
         return all;
     }
 
-    /// The map a frame of `view` from `eye` reads: over flat ground the one it has,
-    /// while the camera is still about its middle.
-    pub fn aboveFor(self: *const Downfall, view: ViewName, world_identity: u64, eye: [3]f32, ground: numbers.Ground) Above {
-        const next: Above = .around(eye, ground);
+    /// The map a frame of `view` reads that has it lie around `place`: over flat ground the
+    /// one it has, while the place is still about its middle.
+    pub fn aboveFor(self: *const Downfall, view: ViewName, world_identity: u64, place: [3]f32, ground: numbers.Ground) Above {
+        const next: Above = .around(place, ground);
         if (view != .live or ground.radius > 0) return next;
         for (&self.maps) |*slot| {
             const map = if (slot.*) |*one| one else continue;
             if (!std.meta.eql(map.name, view) or map.world_identity != world_identity) continue;
-            if (std.meta.eql(map.above.up, next.up) and map.above.stillAround(eye)) return map.above;
+            if (std.meta.eql(map.above.up, next.up) and map.above.stillAround(place)) return map.above;
         }
         return next;
     }

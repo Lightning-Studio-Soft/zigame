@@ -324,6 +324,70 @@ pub const Above = struct {
     }
 };
 
+/// **Where a camera without perspective looks**: the place the map from above is laid around for it.
+/// Such a camera may stand anywhere along the way it looks, and shows the same: around its own place the
+/// map would miss the ground of a game seen from above as soon as it stands far enough back.
+///
+/// How high that ground lies, the things in the picture say. Each has a vote, how far one has to go
+/// along the middle of the view to come down to its height, and the middle one of all counts: a camera
+/// that glides over a town glides here too. From the side nothing comes down, and the vote is how far
+/// off the thing stands. A picture with nothing in it has the flat land.
+pub const Looked = struct {
+    eye: [3]f32,
+    forward: [3]f32,
+    up: [3]f32,
+    votes: [most]f32 = undefined,
+    count: usize = 0,
+    /// Every so many'th thing has a vote: more than there is room for are thinned out.
+    each: usize = 1,
+    things: usize = 0,
+
+    const most = 512;
+    /// Metres down for a metre of the way (15 degrees) from which on one looks at the ground.
+    const steep: f32 = 0.25;
+
+    pub fn from(eye: [3]f32, forward: [3]f32, ground: Ground) Looked {
+        var away: [3]f32 = undefined;
+        for (&away, eye, ground.centre) |*out, here, centre| out.* = here - centre;
+        return .{ .eye = eye, .forward = forward, .up = if (ground.radius > 0) normalized(away) else .{ 0, 1, 0 } };
+    }
+
+    fn sinks(self: *const Looked) f32 {
+        return -dot(self.forward, self.up);
+    }
+
+    /// One thing in the picture stands at `point`.
+    pub fn add(self: *Looked, point: [3]f32) void {
+        defer self.things += 1;
+        if (self.things % self.each != 0) return;
+        var to: [3]f32 = undefined;
+        for (&to, point, self.eye) |*out, there, here| out.* = there - here;
+        const vote = if (self.sinks() > steep) -dot(to, self.up) / self.sinks() else dot(to, self.forward);
+        if (!std.math.isFinite(vote)) return;
+        if (self.count == most) {
+            for (0..most / 2) |index| self.votes[index] = self.votes[index * 2];
+            self.count = most / 2;
+            self.each *= 2;
+            if (self.things % self.each != 0) return;
+        }
+        self.votes[self.count] = vote;
+        self.count += 1;
+    }
+
+    /// The place, never nearer than the camera and not farther than it sees.
+    pub fn place(self: *Looked, ground: Ground, far: f32) [3]f32 {
+        var way: f32 = 0;
+        if (self.count > 0) {
+            std.mem.sort(f32, self.votes[0..self.count], {}, std.sort.asc(f32));
+            way = self.votes[self.count / 2];
+        } else if (self.sinks() > steep) way = ground.heightOf(self.eye) / self.sinks();
+        way = if (std.math.isFinite(way)) std.math.clamp(way, 0, @max(far, 0)) else 0;
+        var out: [3]f32 = undefined;
+        for (&out, self.eye, self.forward) |*lane, here, onward| lane.* = here + onward * way;
+        return out;
+    }
+};
+
 fn snapped(value: f32, step: f32) f32 {
     return @round(value / step) * step;
 }

@@ -126,7 +126,7 @@ fn under_snow(point: vec3<f32>, facing: vec3<f32>) -> f32 {
     if (size > 0.0 && all(abs(flat - 0.5) < vec2<f32>(0.49))) {
         let at = vec2<u32>(flat * size);
         let top = env.wet_map.y - env_rain_map[at.y * u32(size) + at.x] * env.wet_map.z;
-        let away = point - scene.camera_pos;
+        let away = env_from_map_place(point);
         let edge = max(abs(dot(env.wet_map_u.xyz, away)), abs(dot(env.wet_map_v.xyz, away))) * 2.0 / env.wet_map.x;
         open = 1.0 - saturate((top - dot(env.wet_map_up, here) - 0.25) * 4.0) * saturate((0.81 - edge) * 8.0);
     }

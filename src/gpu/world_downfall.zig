@@ -19,6 +19,7 @@ const env_uniforms = @import("../environment/uniforms.zig");
 const weather_rules = @import("../environment/weather.zig");
 const sky_clouds = @import("../environment/clouds.zig");
 const numbers = @import("../environment/downfall.zig");
+const cluster = @import("cluster.zig");
 const per_view = @import("per_view.zig");
 const PerView = per_view.PerView;
 const wet_ground = @import("../environment/wet_ground.zig");
@@ -146,7 +147,10 @@ pub fn begin(self: *WorldRenderer, input: world_air.Input, uniforms: *env_unifor
     const eye: [4]f32 = input.camera.position();
     const view: downfall_mod.ViewName = if (self.readback) .picture else .{ .live = world_air.liveView(self) };
     const world_identity = input.world.write_revision >> 40;
-    const above: numbers.Above = if (self.downfall) |*held| held.downfall.aboveFor(view, world_identity, eye[0..3].*, ground) else .around(eye[0..3].*, ground);
+    const projection = input.camera.projectionMatrix(@as(f32, @floatFromInt(input.target.width)) / @as(f32, @floatFromInt(input.target.height)));
+    const around = if (projection[2][3] == 0) lookedAt(self, &input, ground) else eye[0..3].*;
+    uniforms.rain_around = .{ around[0], around[1], around[2], 0 };
+    const above: numbers.Above = if (self.downfall) |*held| held.downfall.aboveFor(view, world_identity, around, ground) else .around(around, ground);
     const share = if (sky_clouds.of(input.world, input.time)) |sky| numbers.shareAt(ground.heightOf(eye[0..3].*), sky.bottom, sky.top) else 1;
     const weather = components.weather_mod.active(input.world).?;
     const wind = weather_rules.windOf(input.world).?;
@@ -166,7 +170,6 @@ pub fn begin(self: *WorldRenderer, input: world_air.Input, uniforms: *env_unifor
     const onto = input.drops;
     state.shows = onto.on;
     const velocity = cameraVelocity(state, view, world_identity, input.time, eye[0..3].*);
-    const projection = input.camera.projectionMatrix(@as(f32, @floatFromInt(input.target.width)) / @as(f32, @floatFromInt(input.target.height)));
     const pixel = 2 / @max(@abs(projection[1][1]) * @as(f32, @floatFromInt(if (onto.on == .whole) onto.size.shown_height else input.drawn_height)), 1e-3);
     const splash = numbers.splashAt(input.time);
     const ratio = onto.size.ratio();
@@ -512,6 +515,21 @@ fn cameraVelocity(state: *State, view: downfall_mod.ViewName, world: u64, time: 
         speed += axis.* * axis.*;
     }
     return if (speed < fastest * fastest) out else .{ 0, 0, 0 };
+}
+
+/// Where a camera without perspective looks, by the meshes in its picture (`numbers.Looked`).
+fn lookedAt(self: *const WorldRenderer, input: *const world_air.Input, ground: numbers.Ground) [3]f32 {
+    const view = input.camera.viewMatrix();
+    const eye: [4]f32 = input.camera.position();
+    var looked = numbers.Looked.from(eye[0..3].*, .{ -view[0][2], -view[1][2], -view[2][2] }, ground);
+    for (input.world.entitiesWith(components.MeshRenderer)) |entity| {
+        const mesh = input.world.getComponent(entity, components.MeshRenderer) orelse continue;
+        if (!mesh.visible) continue;
+        const at = self.world_matrices.worldOf(entity)[3];
+        const shown: [4]f32 = math.mul(at, input.view_proj);
+        if (@abs(shown[0]) <= 1 and @abs(shown[1]) <= 1 and shown[2] >= 0 and shown[2] <= 1) looked.add(.{ at[0], at[1], at[2] });
+    }
+    return looked.place(ground, cluster.clipPlanes(input.camera.projectionMatrix(1)).far);
 }
 
 fn groundOf(self: *const WorldRenderer, world: *const World) numbers.Ground {

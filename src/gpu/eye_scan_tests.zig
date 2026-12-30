@@ -25,7 +25,6 @@ const allowed = [_]struct { []const u8, []const u8 }{
     .{ "let to_middle = middle - look.eye.xyz;", "along the camera's own axes too" },
     .{ "as_seen(0.5 * (line.left + line.right) - look.eye.xyz)", "along the camera's own axes too" },
     .{ "normalize(scene.camera_pos - env.clouds_planet.xyz)", "what is up where the camera is" },
-    .{ "let away = point - scene.camera_pos;", "how far it is to the edge of the rain's map" },
     .{ "(point - fall.eye.xyz) / box", "the box of rain goes with the camera" },
     .{ "sample * frame.grid.xy - frame.eye.xy", "a landscape's squares are finer near the camera" },
     .{ "let offset = world_pos - scene.camera_pos;", "`env_from_eye` itself, how deep a point is in the air's map, and the haze seen from space" },
