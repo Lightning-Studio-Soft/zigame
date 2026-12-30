@@ -48,6 +48,11 @@ fn wet_patches(at: vec2<f32>) -> f32 {
 /// The floor itself is wet however it is rounded, and a ceiling under it dry.
 const WET_FLOOR: vec2<f32> = vec2<f32>(0.04, 0.12);
 
+/// Metres over the water's edge, and of those for each metre from the eye: about a pixel. The
+/// wall of a pool stands right on the edge, and by its rounding each pixel of it is in the
+/// water or beside it.
+const WET_EDGE: vec2<f32> = vec2<f32>(0.002, 0.002);
+
 fn wet_share(at: vec4<f32>) -> f32 {
     let pixel = vec2<i32>(at.xy);
     let depth = textureLoad(wet_depth, pixel, 0);
@@ -60,7 +65,8 @@ fn wet_share(at: vec4<f32>) -> f32 {
     let point = vec4<f32>(there.xyz / there.w, 1.0);
     let place = vec3<f32>(dot(wet.along, point), dot(wet.over, point), dot(wet.across, point));
     let past_floor = -place.y - wet.deep.x;
-    if (any(abs(place.xz) > wet.size.xy) || past_floor >= WET_FLOOR.y) {
+    let edge = WET_EDGE.x + WET_EDGE.y * length(point.xyz);
+    if (any(abs(place.xz) > wet.size.xy + vec2<f32>(edge)) || past_floor >= WET_FLOOR.y) {
         return 0.0;
     }
     // Each wave came up as far as it could, and no two came as far.

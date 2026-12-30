@@ -212,6 +212,47 @@ test "water, below: the floor of a pool is wet, and the room under it is dry" {
     }
 }
 
+test "water, below: a wall right where the water ends is wet all over, and the ground beside it is dry" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    // A pool as wide as its water, whose floor lies deeper than one sees here.
+    for ([_]f32{ -4, 4 }) |x| try stage.thing("cube", .{ x, -0.75, 0 }, .{ 5, 1.5, 10 }, fixture.chalk);
+    for ([_]f32{ -3, 3 }) |z| try stage.thing("cube", .{ 0, -0.75, z }, .{ 3, 1.5, 4 }, fixture.chalk);
+    var narrow = still;
+    narrow.size = .{ 3, 2, 0, 0 };
+    const pool = try fixture.water(&stage, -0.12, narrow);
+    const views = [_]struct { from: [3]f32, to: [3]f32, wet: bool }{
+        .{ .from = .{ -0.8, 1.6, 0.1 }, .to = .{ 1.5, -0.45, 0.2 }, .wet = true },
+        .{ .from = .{ 0.3, 1.6, -0.9 }, .to = .{ -0.2, -0.45, 1 }, .wet = true },
+        .{ .from = .{ -14, 16, 2 }, .to = .{ 1.5, -0.4, 0 }, .wet = true },
+        .{ .from = .{ 1.9, 1.2, 0.01 }, .to = .{ 1.9, 0, 0 }, .wet = false },
+    };
+    for (views, 0..) |view, index| {
+        stage.view = fixture.lookingFrom(view.from, view.to);
+        stage.world.getComponentMut(pool, components.Water).?.wetness = 0;
+        const dry = try stage.picture();
+        defer allocator.free(dry);
+        stage.world.getComponentMut(pool, components.Water).?.wetness = 1;
+        const wet = try stage.picture();
+        defer allocator.free(wet);
+        // Of the few pixels in the middle, which all show the same wall or ground.
+        const half: u32 = if (index == 2) 1 else 6;
+        var least: i32 = 255;
+        var most: i32 = 0;
+        for (height / 2 - half..height / 2 + half) |y| for (width / 2 - half..width / 2 + half) |x| {
+            const green = (y * width + x) * 4 + 1;
+            const darker = @as(i32, dry[green]) - wet[green];
+            least = @min(least, darker);
+            most = @max(most, darker);
+        };
+        errdefer std.debug.print("\n[below] the edge, view {d}: darker by {d} to {d}\n", .{ index, least, most });
+        if (support.printMode()) std.debug.print("\n[below] the edge, view {d}: darker by {d} to {d}\n", .{ index, least, most });
+        // The deeper the water before the wall, the less of that comes through; but where a
+        // pixel of it was dry it was not darker at all.
+        if (view.wet) try std.testing.expect(least > 20) else try std.testing.expectEqual(0, most);
+    }
+}
+
 test "water, below: a bay from under water and half out of it, kept to be looked at" {
     var stage = try fixture.day();
     defer stage.deinit();
