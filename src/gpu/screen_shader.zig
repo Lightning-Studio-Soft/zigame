@@ -25,7 +25,7 @@ const engine = custom_module.Engine{
 };
 
 /// Both pipelines of `file`, the one for the display and the one for linear light, on this thread: what
-/// `d3d12_fxc_pipelines_tests.zig` gives its compiler.
+/// `d3d12_fxc_frame_tests.zig` gives its compiler.
 pub fn makeBoth(renderer: *WorldRenderer, file: []const u8) error{OutOfMemory}![2]wgpu.WGPURenderPipeline {
     var arena: std.heap.ArenaAllocator = .init(renderer.allocator);
     defer arena.deinit();

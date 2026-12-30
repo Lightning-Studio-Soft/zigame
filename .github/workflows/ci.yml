@@ -563,9 +563,9 @@ jobs:
   # windows; the nightly run, and a run by hand with `windows_full`, run all of the tier in ten jobs
   # of three shards, dealt by what each file costs on WARP (tools/test_runner/slow-tests-warp.tsv),
   # with SDL's offscreen driver, as on Linux. Three shards, not four: four ran a runner out of
-  # memory. The slowest job is the one with gpu.d3d12_fxc_pipelines_tests, a single file that
-  # takes about two hours there with its compiling, and longer with every new shader: hence the time
-  # limit of four and a half hours.
+  # memory. A file is never split, so a job takes at least as long as its heaviest one, up to an hour
+  # there: hence a file for each of the renderer's kinds of shaders (gpu.d3d12_fxc_*_tests). The
+  # longest job takes about two hours with its compiling, and the time limit is twice that.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
