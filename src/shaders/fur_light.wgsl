@@ -94,7 +94,7 @@ const FUR_GOLDEN = mat2x2<f32>(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
 // An angle for every pixel, without the slanting lines of the noise that picks the hair.
 fn fur_spin(pixel: vec2<f32>) -> f32 {
     let at = vec2<u32>(pixel);
-    var mixed = at.x * 1597334677u ^ at.y * 3812015801u;
+    var mixed = (at.x * 1597334677u) ^ (at.y * 3812015801u);
     mixed = (mixed ^ (mixed >> 15u)) * 2246822519u;
     return 6.2831853 * f32(mixed >> 16u) / 65536.0;
 }
