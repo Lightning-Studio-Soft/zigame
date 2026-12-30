@@ -15,6 +15,7 @@ const Session = @import("../ops/ops.zig").Session;
 const chrome = @import("theme_dvui.zig");
 const rows = @import("settings_rows.zig");
 const Setting = @import("settings_catalog.zig").Setting;
+const numbered = @import("numbered_tags.zig").numbered;
 
 /// Room for every change there may be.
 const most = 64;
@@ -25,11 +26,7 @@ comptime {
 /// What the group says about itself.
 pub const about_tag = "settings.kept.about";
 /// On each switch's cell, in the table's order.
-pub const switch_tags = blk: {
-    var tags: [most][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("settings.kept.{d}", .{index});
-    break :blk tags;
-};
+pub const switch_tags = numbered("settings.kept.", most);
 
 /// The op's own words, as a sentence.
 pub const while_playing = "T" ++ behaviour_ops.while_playing[1..] ++ ".";

@@ -17,6 +17,7 @@ const frame_report_ops = @import("../ops/frame_report_ops.zig");
 const frame_report = @import("../harness/frame_report.zig");
 const plain = @import("../harness/frame_report_words.zig").plain;
 const Session = @import("../ops/ops.zig").Session;
+const numbered = @import("numbered_tags.zig").numbered;
 
 pub const verdict_tag = "perf.why.verdict";
 /// What to do about the first thing in the list.
@@ -31,14 +32,8 @@ pub fn selectTag(index: usize) []const u8 {
     return select_tags[index];
 }
 
-const name_tags = numbered("perf.why.name.");
-const select_tags = numbered("perf.why.select.");
-
-fn numbered(comptime prefix: []const u8) [frame_report.max_findings][]const u8 {
-    var tags: [frame_report.max_findings][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}{d}", .{ prefix, index });
-    return tags;
-}
+const name_tags = numbered("perf.why.name.", frame_report.max_findings);
+const select_tags = numbered("perf.why.select.", frame_report.max_findings);
 
 /// Pictures the pane draws between two reports, and while something in the
 /// one it has is still being measured.

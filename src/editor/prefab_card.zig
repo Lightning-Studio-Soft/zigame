@@ -25,6 +25,7 @@ const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const prefab = @import("../scene/prefab.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 
 /// The card, for tests and for `zigame ui dump`.
 pub const card_tag = "prefab-card";
@@ -43,12 +44,7 @@ pub const max_rows: usize = 12;
 /// One tag per listed override's Revert button: `prefab.revert.0` … (a dvui
 /// tag must be unique in a frame and outlive it, so they are comptime).
 pub fn revertTag(index: usize) []const u8 {
-    const tags = comptime blk: {
-        @setEvalBranchQuota(100_000);
-        var list: [max_rows][]const u8 = undefined;
-        for (0..max_rows) |row| list[row] = std.fmt.comptimePrint("prefab.revert.{d}", .{row});
-        break :blk list;
-    };
+    const tags = comptime numbered("prefab.revert.", max_rows);
     return tags[@min(index, max_rows - 1)];
 }
 

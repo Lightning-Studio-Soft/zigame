@@ -65,6 +65,7 @@ const signing = @import("../package/signing.zig");
 const publish_ops = @import("../ops/publish_ops.zig");
 const thumbnail = @import("thumbnail.zig");
 const log = @import("../util/log.zig").scoped(.publish);
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 const Target = publish_settings.Target;
@@ -138,12 +139,7 @@ pub fn bumpTag(bump: api.PublishBump) []const u8 {
 }
 
 fn rowTag(comptime prefix: []const u8, index: usize) []const u8 {
-    const tags = comptime blk: {
-        @setEvalBranchQuota(20_000);
-        var list: [max_artefacts][]const u8 = undefined;
-        for (0..max_artefacts) |row| list[row] = prefix ++ std.fmt.comptimePrint("{d}", .{row});
-        break :blk list;
-    };
+    const tags = comptime numbered(prefix, max_artefacts);
     return tags[index];
 }
 

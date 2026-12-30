@@ -15,6 +15,7 @@ const chrome = @import("theme_dvui.zig");
 const rows = @import("settings_rows.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.settings);
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 
@@ -30,11 +31,7 @@ pub const max_name_len: usize = 31;
 /// gain, and 2 is as far as a mixer slider should ever let somebody go.
 pub const max_volume: f32 = 2;
 /// Each strip's meter FILL, by row (it is only drawn while the bus sounds).
-pub const meter_tags = blk: {
-    var tags: [max_buses][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("settings-meter-{d}", .{index});
-    break :blk tags;
-};
+pub const meter_tags = numbered("settings-meter-", max_buses);
 
 /// One mix bus, as `ops.getBuses` reported it. Fixed storage: the mix is a
 /// field of the sheet and a refresh must not allocate.

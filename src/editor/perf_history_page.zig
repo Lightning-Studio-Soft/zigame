@@ -18,6 +18,8 @@ const history_words = @import("../harness/frame_history_words.zig");
 const plain = @import("../harness/frame_report_words.zig").plain;
 const frame_history_ops = @import("../ops/frame_history_ops.zig");
 const Session = @import("../ops/ops.zig").Session;
+const numbered = @import("numbered_tags.zig").numbered;
+const numberedWith = @import("numbered_tags.zig").numberedWith;
 
 const Allocator = std.mem.Allocator;
 const Column = page_rows.Column;
@@ -37,15 +39,9 @@ pub const more_tag = "perf.history.more";
 
 /// Rows of hitches: the worst.
 pub const most_rows = 5;
-const row_tags = tagsOf("perf.history.row.{d}");
-const when_tags = tagsOf("perf.history.row.{d}.when");
-const cause_tags = tagsOf("perf.history.row.{d}.cause");
-
-fn tagsOf(comptime format: []const u8) [most_rows][]const u8 {
-    var made: [most_rows][]const u8 = undefined;
-    for (&made, 0..) |*tag, index| tag.* = std.fmt.comptimePrint(format, .{index});
-    return made;
-}
+const row_tags = numbered("perf.history.row.", most_rows);
+const when_tags = numberedWith("perf.history.row.", ".when", most_rows);
+const cause_tags = numberedWith("perf.history.row.", ".cause", most_rows);
 
 pub fn rowTag(index: usize) []const u8 {
     return row_tags[index];

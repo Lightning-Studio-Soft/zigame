@@ -51,28 +51,22 @@ const Vec = math.Vec;
 pub const Source = source_mod.Source;
 pub const Row = source_mod.Row;
 const log = @import("../util/log.zig").scoped(.lanes);
+const numbered = @import("numbered_tags.zig").numbered;
 
 // ─── Names a test presses things by (docs/TESTING.md) ──
 
 /// Every view carries tags (`max_views` of them).
 pub const max_tagged = max_views;
 
-fn tagList(comptime prefix: []const u8) [max_tagged][]const u8 {
-    @setEvalBranchQuota(200_000);
-    var names: [max_tagged][]const u8 = undefined;
-    for (&names, 0..) |*name, index| name.* = std.fmt.comptimePrint("{s}{d}", .{ prefix, index });
-    return names;
-}
-
 /// The whole grid (`zigame ui dump --pane views` keeps this subtree).
 pub const grid_tag = "lane-views";
-pub const cell_tags = tagList("lane-view-");
-pub const label_tags = tagList("lane-label-");
-pub const picture_tags = tagList("lane-picture-");
-pub const maximise_tags = tagList("lane-maximise-");
-pub const menu_tags = tagList("lane-menu-");
-pub const start_tags = tagList("lane-start-");
-pub const pick_tags = tagList("lane-play-pick-");
+pub const cell_tags = numbered("lane-view-", max_tagged);
+pub const label_tags = numbered("lane-label-", max_tagged);
+pub const picture_tags = numbered("lane-picture-", max_tagged);
+pub const maximise_tags = numbered("lane-maximise-", max_tagged);
+pub const menu_tags = numbered("lane-menu-", max_tagged);
+pub const start_tags = numbered("lane-start-", max_tagged);
+pub const pick_tags = numbered("lane-play-pick-", max_tagged);
 /// The search over Play's list, and its clear button.
 pub const pick_search_tag = "lane-play-search";
 pub const pick_search_clear_tag = "lane-play-search-clear";
@@ -83,9 +77,9 @@ pub const menu_remove_tag = "lane-menu-remove";
 pub const menu_merge_tag = "lane-menu-merge";
 pub const menu_ask_tag = "lane-menu-ask";
 /// The "Merging into main…" pill on a view whose lane is being merged.
-pub const merging_tags = tagList("lane-merging-");
+pub const merging_tags = numbered("lane-merging-", max_tagged);
 /// The stale picture's age pill.
-pub const age_tags = tagList("lane-age-");
+pub const age_tags = numbered("lane-age-", max_tagged);
 
 fn tagAt(comptime list: [max_tagged][]const u8, index: usize) []const u8 {
     return list[@min(index, max_tagged - 1)];
