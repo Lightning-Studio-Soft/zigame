@@ -911,7 +911,7 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
 
 /// One picture of each view on `renderer`'s own device, with one of everything
 /// there is to draw before the camera, so that every pipeline of the views is
-/// built and runs. `d3d12_fxc_pipelines_tests.zig` draws them through a compiler
+/// built and runs. `d3d12_fxc_frame_tests.zig` draws them through a compiler
 /// that refuses more than the others do. The renderer's project is a folder that
 /// is gone afterwards.
 pub fn drawThroughEveryPipeline(renderer: *world_renderer.WorldRenderer) !void {

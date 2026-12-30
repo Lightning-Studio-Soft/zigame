@@ -6,10 +6,10 @@
 # one that run never reached weighs its earlier weight times that run's ratio to the earlier
 # weights in the file's module.
 # What came later is from a nightly run and from runs of its own.
-3545807914900	gpu.d3d12_fxc_pipelines_tests
 3524032110000	gpu.bounced_light_tests
 3300178922400	gpu.kept_draws_render_tests
 2911263331549	gpu.joined_parts_render_tests
+2698000000000	gpu.d3d12_fxc_lit_tests
 2154374065951	gpu.world_occlusion_render_tests
 1913707996756	gpu.temporal_upscaler_render_tests
 1853117896400	gpu.air_render_tests
@@ -17,6 +17,7 @@
 1753323955300	gpu.sun_hard_render_tests
 1651778321300	gpu.fur_render_tests
 1641763250584	gpu.surface_render_tests
+1580000000000	gpu.d3d12_fxc_surface_tests
 1564583872600	editor.sheet_blur_tests
 1510895975233	editor.chrome_tests
 1460164332958	gpu.shadow_changes_render_tests
@@ -32,6 +33,7 @@
 854316792825	editor.settings_pages_tests
 831094550800	editor.gate16_tests
 789585039200	gpu.custom_material_render_tests
+780000000000	gpu.d3d12_fxc_frame_tests
 753842201938	gpu.shadow_lamps_render_tests
 740693035600	gpu.first_use_render_tests
 720744692806	gpu.kept_draws_random_tests
@@ -82,6 +84,7 @@
 246865107000	gpu.frame_past_render_tests
 244574243400	gpu.ninth_lamp_render_tests
 242152670717	editor.sheet_fit_tests
+240000000000	gpu.d3d12_fxc_water_tests
 234879578075	gpu.effects_ahead_tests
 233947527800	gpu.velocity_render_tests
 231582997024	editor.chat_scroll_tests
@@ -136,6 +139,7 @@
 133162074972	gpu.small_copies_deep_render_tests
 126574652717	editor.firstrun_chat_tests
 126481235300	gpu.detail_render_tests
+126000000000	gpu.d3d12_fxc_fur_tests
 125354753824	gpu.effects_strips_tests
 124456614900	gpu.glass_shadow_render_tests
 117963070900	package.update_tests

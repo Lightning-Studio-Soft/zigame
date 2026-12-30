@@ -49,7 +49,7 @@ pub const Ahead = struct {
 };
 
 /// What a list of effects is drawn with, kind by kind: all of them together are
-/// every pipeline the effects have (`d3d12_fxc_pipelines_tests.zig`).
+/// every pipeline the effects have (`d3d12_fxc_frame_tests.zig`).
 pub const Needs = struct {
     sprites: bool = false,
     lines: bool = false,

@@ -5811,7 +5811,7 @@ darker than the next, where a probe stands in it and only those out in the room 
 
 Bounced light and the path tracer ask what a ray meets. Neither needs a graphics card that traces
 rays: compute shaders walk trees of boxes, on every GPU the engine runs on and in the browser.
-`gpu/d3d12_fxc_pipelines_tests.zig` builds them with Direct3D 12's old compiler, and says what takes
+`gpu/d3d12_fxc_frame_tests.zig` builds them with Direct3D 12's old compiler, and says what takes
 it over a second; `node tools/web/check.mjs` draws a scene with them in Chrome.
 
 | File | What |
@@ -8547,12 +8547,15 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   Water that lit both sides of its surface and asked the sun for its bed the way a surface does took over twenty times as long as a
   lit surface; with one `water_lit` and `water_sun_at`, one comparison, it takes less than twice as long. So a file of your own
   water calls `water_shaded` or `water_lit` once.
-  `gpu/d3d12_fxc_pipelines_tests.zig` builds every
-  lit, layered and custom variant, the passes a frame builds on first use, everything an effect is
-  drawn with (`effects_ahead.Needs`, kind by kind), one frame with an outline, a crowd and GPU
-  particles, each view of what a picture costs over one of everything there is to draw, and a few
-  frames of kept draws with some hidden, on a Direct3D 12 device that compiles with FXC (Windows
-  only; WARP will do).
+  Five test files build every pipeline on a Direct3D 12 device that compiles with FXC (Windows only;
+  WARP will do; `gpu/d3d12_fxc_fixture.zig`), so that the nightly run shares them out between its
+  jobs. `gpu/d3d12_fxc_lit_tests.zig` has every lit variant, `d3d12_fxc_surface_tests.zig` the layers
+  and parts of a surface, custom materials and decals, `d3d12_fxc_water_tests.zig` the water
+  at every picture quality, `d3d12_fxc_fur_tests.zig` the fur. `d3d12_fxc_frame_tests.zig` has the
+  passes a frame builds on first use, everything an effect is drawn with (`effects_ahead.Needs`, kind
+  by kind), one frame with an outline, a crowd and GPU particles, each view of what a picture costs
+  over one of everything there is to draw, a few frames of kept draws with some hidden, bounced light,
+  what falls and the lit air. To see what a change to one shader costs that compiler, run its file by name.
 - ⚠ **FXC can also get a shader wrong without a word.** With a ray and a `return` for each kind of
   light in `trace_lit`, path-traced pictures were black on Direct3D 12 or never done, and right with
   its newer compiler and everywhere else. One ray and one way out mended it. Only a picture tells:
