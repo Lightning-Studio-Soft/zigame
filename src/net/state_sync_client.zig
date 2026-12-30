@@ -44,6 +44,7 @@
 //! it goes back to being drawn from the snapshots.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
+const tick_ops = @import("../ops/tick_ops.zig");
 const body_pose = @import("../animation/body_pose.zig");
 const components = @import("../components/mod.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
@@ -608,8 +609,8 @@ pub const Client = struct {
         self.view_lags[@intCast(self.tick % sync.frame_ring)] = self.viewLag();
         try self.sendInput();
         self.advanceClock();
-        // This tick ends a step later than it begins.
-        if (self.clock_set) session.clock_ahead = self.scene_clock.follow(session.clock_ahead, session.elapsed + Session.fixed_dt, self.render_tick);
+        // This tick ends a step later than it begins, but for a world that waits: its clock does.
+        if (self.clock_set and !tick_ops.worldWaits(session)) session.clock_ahead = self.scene_clock.follow(session.clock_ahead, session.elapsed + Session.fixed_dt, self.render_tick);
         try self.roster.comeAndGo(self, session);
         try self.updateBubble(session);
         try self.leadOwn(session, &session.world);

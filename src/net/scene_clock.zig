@@ -14,10 +14,25 @@ const said_each: u32 = 8;
 /// Further off than this it is put right at once, seconds.
 const too_far: f32 = 1;
 
-/// Whether the `nth` snapshot since a client came, or went to another scene, says it.
-pub fn isSaid(nth: u32) bool {
-    return nth < said_first or nth % said_each == 0;
-}
+/// The host's side of it, one for each client: which of its snapshots say the clock.
+pub const Teller = struct {
+    /// Snapshots since the client came, or went to another scene.
+    nth: u32 = 0,
+    /// The clock when the last one left.
+    last: f32 = -1,
+
+    /// Whether the next one says it, being at `seconds`. One that stands is said every
+    /// time, or a client goes on by the ticks, which a screen that stops the world does
+    /// not stop.
+    pub fn says(self: *Teller, seconds: f32) bool {
+        const stands = seconds == self.last;
+        defer {
+            self.nth +%= 1;
+            self.last = seconds;
+        }
+        return stands or self.nth < said_first or self.nth % said_each == 0;
+    }
+};
 
 /// Its part of a snapshot's header.
 pub fn write(writer: *quantize.BitWriter, seconds: ?f32) void {
@@ -34,28 +49,34 @@ pub fn read(reader: *quantize.BitReader) quantize.ReadError!?f32 {
 
 /// A client's side of it.
 pub const Clock = struct {
-    /// What the host's was after one of its ticks.
-    told: ?struct { tick: u64, seconds: f32 } = null,
+    /// What the host's was after one of its ticks, and whether it was the same after an
+    /// earlier one: then the host's world waits.
+    told: ?struct { tick: u64, seconds: f32, stands: bool } = null,
     /// The client's is by it already.
     follows: bool = false,
 
     pub fn hear(self: *Clock, tick: u64, seconds: f32) void {
-        if (self.told) |known| if (tick <= known.tick) return;
-        self.told = .{ .tick = tick, .seconds = seconds };
+        const known = self.told orelse {
+            self.told = .{ .tick = tick, .seconds = seconds, .stands = false };
+            return;
+        };
+        if (tick > known.tick) self.told = .{ .tick = tick, .seconds = seconds, .stands = seconds == known.seconds };
     }
 
     /// How far the client's clock is to be before its own `elapsed` seconds, being
     /// `ahead` of them now, when it draws the others as they were at `render_tick` of
-    /// the host's ticks. It is brought there a little at a time, and never goes back.
+    /// the host's ticks. It is brought there a little at a time, and never goes back:
+    /// where the host's stands it waits for that one, which is `ahead` a tick less.
     pub fn follow(self: *Clock, ahead: f32, elapsed: f32, render_tick: f64) f32 {
         const told = self.told orelse return ahead;
-        const since = (render_tick - @as(f64, @floatFromInt(told.tick))) * @as(f64, sync.tick_seconds);
+        const since = if (told.stands) 0 else (render_tick - @as(f64, @floatFromInt(told.tick))) * @as(f64, sync.tick_seconds);
         const wanted: f32 = @floatCast(@max(@as(f64, told.seconds) + since, 0) - @as(f64, elapsed));
         const gap = wanted - ahead;
         if (!self.follows or @abs(gap) > too_far) {
             self.follows = true;
             return wanted;
         }
+        if (told.stands and gap < 0) return ahead + @max(gap, -sync.tick_seconds);
         return ahead + std.math.clamp(gap * 0.05, -0.25 * sync.tick_seconds, 0.25 * sync.tick_seconds);
     }
 };

@@ -186,8 +186,8 @@ pub const Link = struct {
     rated: std.AutoHashMapUnmanaged(Entity, Rated) = .empty,
     /// What it has of the world, and what it is told of it.
     roster: HostRoster,
-    /// Snapshots since it came, or went to another scene (`scene_clock.isSaid`).
-    clocks: u32 = 0,
+    /// Which snapshots say the scene's clock.
+    clock: scene_clock.Teller = .{},
     /// Where its player is and what they see: who is told of what (`relevance.zig`).
     viewer: relevance.Viewer,
     /// The digest of every snapshot sent, by seq (the stream check).
@@ -258,7 +258,7 @@ pub const Link = struct {
         self.rated.clearRetainingCapacity();
         self.roster.startAgain();
         self.began = 0;
-        self.clocks = 0;
+        self.clock = .{};
     }
 
     /// The client as its cues are decided and sent.
@@ -1113,8 +1113,7 @@ pub const Host = struct {
     fn sendSnapshot(self: *Host, link: *Link, current: []const Current, seconds: f32) error{OutOfMemory}!void {
         const seq = link.seq;
         link.seq +%= 1;
-        const says_clock = scene_clock.isSaid(link.clocks);
-        link.clocks +%= 1;
+        const says_clock = link.clock.says(seconds);
         // Looked for just now, for who is told of what (`lookAround`).
         const anchor = link.viewer.anchor;
         const answered_within = self.answeredWithin(link);
