@@ -21,6 +21,9 @@ pub const Dressed = struct {
     cloths: cloth.Cloths,
     parts: [6]world_mod.Entity = undefined,
     worn: usize = 0,
+    /// How fast the figure runs, in m/s, swinging its legs; the way it goes does not turn with it.
+    running: f32 = 0,
+    seconds: f32 = 0,
 
     pub const Told = struct {
         /// From the inside out, two at most.
@@ -69,9 +72,17 @@ pub const Dressed = struct {
 
     /// One tick, turned by `yaw`.
     fn step(self: *Dressed, yaw: f32) !void {
+        const facing = math.quatFromAxisAngle(math.vec3(0, 1, 0), yaw);
         for (self.parts[0 .. 4 + self.worn]) |part| {
-            self.world.getComponentMut(part, components.Transform).?.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), yaw);
+            const place = self.world.getComponentMut(part, components.Transform).?;
+            place.rotation = facing;
+            place.position[2] = self.running * self.seconds;
         }
+        if (self.running > 0) for (self.parts[2..4], [2]f32{ 1, -1 }) |leg, side| {
+            const swing = 0.7 * side * @sin(1.5 * std.math.tau * self.seconds);
+            self.world.getComponentMut(leg, components.Transform).?.rotation = math.qmul(math.quatFromAxisAngle(math.vec3(1, 0, 0), swing), facing);
+        };
+        self.seconds += tick_dt;
         try self.cloths.tick(&self.world, null, tick_dt);
     }
 
@@ -201,6 +212,85 @@ test "cloth layers: in a game of 1.0 such a push stops at the limit" {
     try std.testing.expectApproxEqAbs(most, try movedFreeCorner(0.012, false), 1e-3);
 }
 
+/// How many of a hundred points of `outer` that are within 8 cm of `inner` lie more than a millimetre
+/// on the side that `inner` faces away from, after a second and a half of standing.
+fn pointsInside(dressed: *Dressed, turned_around: bool, at: math.Vec) !f32 {
+    const inner, const outer = dressed.garments()[0..2].*;
+    const place = dressed.world.getComponentMut(outer, components.Transform).?;
+    place.position = at;
+    if (turned_around) place.rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), std.math.pi);
+    for (0..90) |_| try dressed.cloths.tick(&dressed.world, null, tick_dt);
+    const under = &dressed.cloths.instanceOf(inner).?.sim;
+    var near: f32 = 0;
+    var inside: f32 = 0;
+    for (dressed.cloths.instanceOf(outer).?.sim.positions) |point| {
+        var nearest: f32 = 0.08;
+        var side: f32 = 0;
+        for (under.topology.sim_triangles) |triangle| {
+            const first, const second, const third = .{ under.positions[triangle[0]], under.positions[triangle[1]], under.positions[triangle[2]] };
+            const middle = math3.scale(math3.add(first, math3.add(second, third)), 1.0 / 3.0);
+            const far = math3.dist(point, middle);
+            if (far >= nearest) continue;
+            nearest = far;
+            side = math3.dot(math3.sub(point, middle), math3.normalizeOr(math3.cross(math3.sub(second, first), math3.sub(third, first)), math3.zero));
+        }
+        if (nearest == 0.08) continue;
+        near += 1;
+        if (side < -0.001) inside += 1;
+    }
+    try std.testing.expect(near > 20);
+    return 100 * inside / near;
+}
+
+test "cloth layers: a cape stays outside a skirt and a lining behind its curtain, whichever way their meshes face" {
+    const skirt: components.Cloth = .{ .preset = .skirt, .top_radius = 0.165, .bottom_radius = 0.65, .height = 0.46 };
+    const cape: components.Cloth = .{ .preset = .sheet, .layer = 1, .width = 0.4, .height = 0.9 };
+    // The wind blows it against its lining, which hangs 3 cm in front.
+    const curtain: components.Cloth = .{ .preset = .sheet, .width = 1, .height = 1, .cols = 12, .rows = 12, .drag = 0.1, .wind = .{ 0, 0, 3, 0 } };
+    var lining = curtain;
+    lining.layer = 1;
+    lining.wind = math.vec3(0, 0, 0);
+    const cases = [_]struct { worn: [2]components.Cloth, at: math.Vec }{
+        .{ .worn = .{ skirt, cape }, .at = math.vec3(0, 0.36, -0.2) },
+        .{ .worn = .{ curtain, lining }, .at = math.vec3(0, 0, 0.03) },
+    };
+    for (cases, 0..) |case, index| for ([_]bool{ false, true }) |turned_around| {
+        var dressed: Dressed = undefined;
+        try dressed.init(.{ .skirts = &case.worn });
+        defer dressed.deinit();
+        const inside = try pointsInside(&dressed, turned_around, case.at);
+        errdefer std.debug.print("case {d}, turned around {}: {d} of a hundred points inside\n", .{ index, turned_around, inside });
+        // One of a lining's eighty may lie on the very edge.
+        try std.testing.expect(inside < 3);
+    };
+}
+
+test "cloth layers: a hem that is rolled over does not say which way a mesh faces, though nothing else touches" {
+    for ([_]f32{ 1, -1 }) |facing| {
+        var inner = try sheet(0);
+        defer inner.deinit();
+        var outer = try sheet(1);
+        defer outer.deinit();
+        // A curtain that faces the way of its lining or against it, 10 cm in front of it...
+        outer.resetToTransform(if (facing > 0) math.translation(0, 0, 0.1) else math.mul(math.rotationY(std.math.pi), math.translation(0, 0, 0.1)));
+        // ...whose hem is folded up forward, as far as the curtain.
+        var lowest: f32 = 0;
+        for (inner.positions) |point| lowest = @min(lowest, point[1]);
+        for (inner.positions) |*point| if (point[1] < 0.5 * lowest) {
+            point.* = .{ point[0], lowest - point[1], 0.095 };
+        };
+        for ([_]*solver.Simulation{ &outer, &inner }) |sim| {
+            sim.rebuildRenderMesh();
+            try sim.rebuildSpatialHashes(0.022);
+        }
+        var scratch: solver.CrossScratch = .{};
+        defer scratch.deinit(allocator);
+        try solver.gatherLayerPair(allocator, &outer, &inner, 0.022, &scratch);
+        try std.testing.expect(scratch.tri_pairs.items.len > 0);
+        try std.testing.expectEqual(facing, scratch.facing);
+    }
+}
+
 test "cloth layers: thick skirts over each other stay on a figure that stands" {
     for ([_]bool{ true, false }) |stays_on| {
         var dressed: Dressed = undefined;
@@ -242,7 +332,7 @@ test "cloth settles: a fast turn has the same bits on every machine" {
     defer dressed.deinit();
     _ = try dressed.stand(0.5, 0);
     for (1..45) |tick| try dressed.step(Dressed.yawAt(tick, 12));
-    try std.testing.expectEqual(@as(u64, 2988593580304852575), dressed.cloths.digest());
+    try std.testing.expectEqual(@as(u64, 4030478964089811584), dressed.cloths.digest());
 }
 
 test "cloth settles: skirts on a figure that stands come to rest" {

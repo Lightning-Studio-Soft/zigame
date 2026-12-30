@@ -71,3 +71,18 @@ test "cloth settles: skirts on a mesh finer down than around stay on through eve
 test "cloth settles: skirts with a wide hem stay on through every turn" {
     try expectWholeAfterEveryTurn(.{ .hems = .{ 0.60, 0.65 } });
 }
+
+test "cloth settles: a skirt stays on a figure that turns half around while it runs" {
+    const skirts = (Shape{}).skirts();
+    for ([_]f32{ 4, 5, 6 }) |ticks| {
+        var dressed: Dressed = undefined;
+        try dressed.init(.{ .skirts = skirts[1..] });
+        defer dressed.deinit();
+        dressed.running = 4;
+        _ = try dressed.stand(0.5, 0);
+        _ = try dressed.turn(0.5, ticks / 60);
+        _ = try dressed.stand(3, std.math.pi);
+        errdefer std.debug.print("in {d} ticks: an edge {d} times its length\n", .{ ticks, dressed.longestEdge() });
+        try std.testing.expect(dressed.longestEdge() < 1.6);
+    }
+}

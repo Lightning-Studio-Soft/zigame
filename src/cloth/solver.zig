@@ -194,6 +194,8 @@ pub const CrossScratch = struct {
     /// Where the points of both were before a push (`pushLayers`), as long as they have points.
     outer_before: std.ArrayList(Vec3) = .empty,
     inner_before: std.ArrayList(Vec3) = .empty,
+    /// 1, or -1 where the mesh of the outer one faces against that of the inner one (`facingOf`).
+    facing: f32 = 1,
 
     pub fn deinit(self: *CrossScratch, allocator: Allocator) void {
         self.tri_pairs.deinit(allocator);
@@ -616,7 +618,7 @@ pub const Simulation = struct {
         self.stats.max_self_penetration = 0.0;
 
         self.sim_time += dt;
-        self.carry = if (self.settings.settles) .of(self.topology.inv_masses, self.pin_prev, self.pin_curr, dt) else .{};
+        self.carry = if (self.settings.settles) .of(self.topology.inv_masses, self.pin_prev, self.pin_curr, self.velocities, dt) else .{};
         self.computeAerodynamicForces();
         @memset(self.near_body, false);
 
@@ -1863,6 +1865,8 @@ pub fn gatherLayerPair(
         }
     }
 
+    scratch.facing = if (outer.settings.settles) facingOf(outer, inner, scratch.tri_pairs.items) else 1;
+
     // 2. Inner particles vs outer triangles (prevents finer inner garments poking through
     //    the interior of coarser outer triangles, e.g., bent tights knee vs pleated skirt).
     checks = 0;
@@ -1899,6 +1903,51 @@ pub fn gatherLayerPair(
     }
 }
 
+/// Whether the meshes of two cloths face the same way, 1, or against each other, -1. Nobody sees which
+/// way a mesh faces, cloth is drawn on both sides, so a cape stays outside a skirt with either. What
+/// most of the points of `outer` that are near `inner` do decides, and their reference poses count as
+/// a quarter of all its points: where only a hem that is rolled over touches, that is no majority.
+fn facingOf(outer: *const Simulation, inner: *const Simulation, pairs: []const CrossTriPair) f32 {
+    var sum = 0.25 * @as(f32, @floatFromInt(outer.positions.len)) * facingInPose(outer, inner);
+    for (pairs) |pair| sum += math3.dot(outer.sim_normals[pair.outer_particle], inner.tri_normals[pair.inner_tri]);
+    return if (sum < 0) -1 else 1;
+}
+
+/// How far two reference poses face the same way where they are nearest, from -1 to 1: the mean over
+/// some triangles of `outer`, each beside the nearest of some of `inner`.
+fn facingInPose(outer: *const Simulation, inner: *const Simulation) f32 {
+    const outer_stride = outer.topology.sim_triangles.len / 24 + 1;
+    const inner_stride = inner.topology.sim_triangles.len / 128 + 1;
+    var sum: f32 = 0;
+    var looked_at: f32 = 0;
+    var index: usize = 0;
+    while (index < outer.topology.sim_triangles.len) : (index += outer_stride) {
+        const mine = facePose(outer, index);
+        var nearest: f32 = std.math.floatMax(f32);
+        var alike_there: f32 = 0;
+        var other: usize = 0;
+        while (other < inner.topology.sim_triangles.len) : (other += inner_stride) {
+            const theirs = facePose(inner, other);
+            const far = math3.distSq(mine.middle, theirs.middle);
+            if (far >= nearest) continue;
+            nearest = far;
+            alike_there = math3.dot(mine.normal, theirs.normal);
+        }
+        sum += alike_there;
+        looked_at += 1;
+    }
+    return sum / @max(looked_at, 1);
+}
+
+fn facePose(sim: *const Simulation, index: usize) struct { middle: Vec3, normal: Vec3 } {
+    const corners = sim.topology.sim_triangles[index];
+    const first, const second, const third = .{ sim.pin_curr[corners[0]], sim.pin_curr[corners[1]], sim.pin_curr[corners[2]] };
+    return .{
+        .middle = math3.scale(math3.add(first, math3.add(second, third)), 1.0 / 3.0),
+        .normal = math3.normalizeOr(math3.cross(math3.sub(second, first), math3.sub(third, first)), math3.zero),
+    };
+}
+
 /// How two layers push each other apart (`pushLayers`).
 pub const LayerPush = struct {
     /// One small step, in seconds.
@@ -1922,8 +1971,19 @@ const push_inelastic: f32 = 0.85;
 /// **How much alike two layers must face to push each other**: the cosine of 45 degrees between the
 /// normal of a point and that of the triangle. The outer one is kept on the side that the inner one
 /// faces, and where one of them is folded over that is the wrong side: pushed there, a skirt rolled
-/// itself up at the hip and never came down.
+/// itself up at the hip and never came down. A mesh that faces the other way as a whole counts
+/// turned around (`facingOf`).
 const alike: f32 = 0.7;
+
+/// **Or how little the cloth whose side it is has turned away there** from its reference pose: the cosine of
+/// 73 degrees. Then the other one is folded and the side is right: without it one cape in five kept a
+/// patch inside a wide skirt after a fast turn.
+const unfolded: f32 = 0.3;
+
+/// Whether the triangle `index` of `sim`, that faces `normal` now, still faces as in its reference pose.
+fn isUnfolded(sim: *const Simulation, index: u32, normal: Vec3) bool {
+    return math3.dot(facePose(sim, index).normal, normal) >= unfolded;
+}
 
 /// How much of a push of `gained` metres along `normal` a velocity does not hear of, for a point
 /// and a triangle whose way in this step is `nearer`: all but what stops them.
@@ -1996,6 +2056,7 @@ fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const Cros
     const inner_mass_scale: f32 = if (is_hard_pass and ordered_layers) 0.0 else if (ordered_layers) 0.08 else 1.0;
     const relax: f32 = if (is_hard_pass) 1.0 else 0.65;
     const friction = frictionOf(outer, inner);
+    const facing: f32 = if (push.settles and ordered_layers) scratch.facing else 1;
 
     // 1. Outer particles vs inner triangles.
     for (scratch.tri_pairs.items) |pair| {
@@ -2022,7 +2083,7 @@ fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const Cros
             const signed_d = math3.dot(diff, face_norm);
             if (signed_d >= min_sep) continue;
             if (unsigned_dist > min_sep * 4.5) continue;
-            if (push.settles and math3.dot(outer.sim_normals[pair.outer_particle], face_norm) < alike) continue;
+            if (push.settles and facing * math3.dot(outer.sim_normals[pair.outer_particle], face_norm) < alike and !isUnfolded(inner, pair.inner_tri, face_norm)) continue;
             pen = min_sep - signed_d;
             normal = if (signed_d > 1e-6 and unsigned_dist > 1e-6)
                 math3.scale(diff, 1.0 / unsigned_dist)
@@ -2083,7 +2144,7 @@ fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const Cros
         const o1 = outer.positions[tri[1]];
         const o2 = outer.positions[tri[2]];
         const closest = math3.closestPointOnTriangle(p_in, o0, o1, o2);
-        const face_norm = math3.normalizeOr(math3.cross(math3.sub(o1, o0), math3.sub(o2, o0)), outer.tri_normals[pair.outer_tri]);
+        const face_norm = math3.scale(math3.normalizeOr(math3.cross(math3.sub(o1, o0), math3.sub(o2, o0)), outer.tri_normals[pair.outer_tri]), facing);
 
         // Vector pointing from inner vertex toward outer triangle surface.
         const diff_out = math3.sub(closest.point, p_in);
@@ -2096,7 +2157,7 @@ fn resolveLayerPair(outer: *Simulation, inner: *Simulation, scratch: *const Cros
             const signed_out = math3.dot(diff_out, face_norm);
             if (signed_out >= min_sep) continue;
             if (unsigned_dist > min_sep * 4.5) continue;
-            if (push.settles and math3.dot(inner.sim_normals[pair.inner_particle], face_norm) < alike) continue;
+            if (push.settles and math3.dot(inner.sim_normals[pair.inner_particle], face_norm) < alike and !isUnfolded(outer, pair.outer_tri, math3.scale(face_norm, facing))) continue;
             pen = min_sep - signed_out;
             push_dir = if (signed_out > 1e-6 and unsigned_dist > 1e-6)
                 math3.scale(diff_out, 1.0 / unsigned_dist)

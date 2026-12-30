@@ -8,6 +8,7 @@ const Vec3 = math3.Vec3;
 
 const tick: f32 = 1.0 / 60.0;
 const around = 24;
+const still: [around + 1]Vec3 = @splat(math3.zero);
 
 /// A waist of pins, and one free point below it, turned by `angle` about `axis` and moved by `way`.
 const Turned = struct {
@@ -30,7 +31,7 @@ const Turned = struct {
     }
 
     fn found(self: *const Turned) carry.Carry {
-        return .of(&self.inv_masses, &self.before, &self.after, tick);
+        return .of(&self.inv_masses, &self.before, &self.after, &still, tick);
     }
 };
 
@@ -82,13 +83,52 @@ test "cloth carry: pins in a line turn with their line and by nothing about it; 
     const line = [_]Vec3{ .{ -0.2, 1, 0 }, .{ 0, 1, 0 }, .{ 0.2, 1, 0 }, .{ 0, 0.5, 0 } };
     var swung: [4]Vec3 = undefined;
     for (&swung, line) |*to, from| to.* = .{ 0, 1, -from[0] };
-    const turn = carry.Carry.of(&free, &line, &swung, tick);
+    const turn = carry.Carry.of(&free, &line, &swung, still[0..4], tick);
     try std.testing.expectApproxEqAbs(std.math.pi / 2.0, turn.whole, 1e-2);
     try std.testing.expectApproxEqAbs(1, @abs(turn.axis[1]), 1e-3);
-    try std.testing.expectEqual(0, carry.Carry.of(&free, &line, &line, tick).carried);
-    try std.testing.expectEqual(0, carry.Carry.of(&.{ 0, 1, 1, 1 }, &line, &swung, tick).carried);
+    try std.testing.expectEqual(0, carry.Carry.of(&free, &line, &line, still[0..4], tick).carried);
+    try std.testing.expectEqual(0, carry.Carry.of(&.{ 0, 1, 1, 1 }, &line, &swung, still[0..4], tick).carried);
     swung[1] = .{ std.math.nan(f32), 0, 0 };
-    try std.testing.expectEqual(0, carry.Carry.of(&free, &line, &swung, tick).carried);
+    try std.testing.expectEqual(0, carry.Carry.of(&free, &line, &swung, still[0..4], tick).carried);
     swung[1] = .{ std.math.inf(f32), 0, 0 };
-    try std.testing.expectEqual(0, carry.Carry.of(&free, &line, &swung, tick).carried);
+    try std.testing.expectEqual(0, carry.Carry.of(&free, &line, &swung, still[0..4], tick).carried);
+}
+
+test "cloth carry: pins in a line that a figure turns half around go round upright, as the cloth on them does" {
+    const free = [_]f32{ 0, 0, 0, 1 };
+    const line = [_]Vec3{ .{ -0.2, 1, 0 }, .{ 0, 1, 0 }, .{ 0.2, 1, 0 }, .{ 0, 0.5, 0 } };
+    for ([_]f32{ 0.98, 0.999, 1, 1.001, 1.02 }) |half| {
+        const angle = std.math.pi * half;
+        var turned: [4]Vec3 = undefined;
+        // Behind the figure, so the line goes somewhere too.
+        for (&turned, line) |*to, from| {
+            const spot = math.rotate(math.quatFromAxisAngle(math.vec3(0, 1, 0), angle), math.vec3(from[0], from[1], -0.2));
+            to.* = .{ spot[0], spot[1], spot[2] };
+        }
+        const turn = carry.Carry.of(&free, &line, &turned, still[0..4], tick);
+        errdefer std.debug.print("{d} of half a turn: found {any}\n", .{ half, turn });
+        try std.testing.expectApproxEqAbs(1, @abs(turn.axis[1]), 1e-4);
+        try std.testing.expectApproxEqAbs(@min(angle, std.math.tau - angle), turn.whole, 1e-2);
+    }
+}
+
+test "cloth carry: a skirt goes on the way the figure runs while that turns, and a cape behind one that spins goes round" {
+    const upright = math.vec3(0, 1, 0);
+    const running: Vec3 = .{ 0, 0, 4 };
+    const runs = Turned.init(upright, std.math.pi / 2.0, math3.scale(running, tick));
+    // Spinning at that speed takes pins 20 cm behind the middle of the figure round with it.
+    const spins = Turned.init(upright, std.math.pi / 2.0, .{ -0.2, 0, 0.2 });
+    const round: Vec3 = .{ -0.2 * (std.math.pi / 2.0) / tick, 0, 0 };
+    for ([_]struct { turned: Turned, goes: Vec3, then: Vec3 }{
+        .{ .turned = runs, .goes = running, .then = running },
+        .{ .turned = spins, .goes = round, .then = .{ 0, 0, math3.len(round) } },
+    }) |case| {
+        var velocities: [around + 1]Vec3 = @splat(case.goes);
+        const turn = carry.Carry.of(&case.turned.inv_masses, &case.turned.before, &case.turned.after, &velocities, tick);
+        var positions = case.turned.before;
+        for (1..9) |step| turn.move(&case.turned.inv_masses, &positions, &velocities, tick / 8, @as(f32, @floatFromInt(step)) / 8);
+        errdefer std.debug.print("it went {any}, goes {any} and should go {any}\n", .{ case.goes, velocities[around], case.then });
+        // What it does not feel of the turn is a tenth of it here.
+        try std.testing.expect(math3.dist(velocities[around], case.then) < 0.2 * math3.len(case.goes));
+    }
 }

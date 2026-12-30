@@ -387,7 +387,6 @@ pub const Cloths = struct {
                     // Three zero-compliance Gauss-Seidel passes settle outer vertices & faces strictly outside inner.
                     solver.pushLayers(&instance.sim, inner_sim, &pair.scratch, .{
                         .substep_dt = substep_dt,
-
                         .is_hard_pass = true,
                         .settles = world.cloth_settles,
                     });

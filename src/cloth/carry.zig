@@ -23,12 +23,15 @@ pub const Carry = struct {
     /// The middle of the pins as the frame begins, and as it ends.
     from: Vec3 = math3.zero,
     to: Vec3 = math3.zero,
+    /// The way the cloth goes as a whole as the frame begins, in m/s, and how far that turns in the frame.
+    going: Vec3 = math3.zero,
+    bent: f32 = 0,
     /// Seconds in the frame.
     frame_dt: f32 = 1,
 
     /// For pins, the points of no `inv_masses`, that go from `before` to `after`. A waist that bends
     /// as it turns counts as the stiff one that fits it best.
-    pub fn of(inv_masses: []const f32, before: []const Vec3, after: []const Vec3, frame_dt: f32) Carry {
+    pub fn of(inv_masses: []const f32, before: []const Vec3, after: []const Vec3, velocities: []const Vec3, frame_dt: f32) Carry {
         var from = math3.zero;
         var to = math3.zero;
         var pins: f32 = 0;
@@ -53,25 +56,35 @@ pub const Carry = struct {
         const whole = 2 * std.math.atan2(length, @abs(turn[0]));
         const carried = whole - most_felt * frame_dt;
         if (!(carried > 0) or !(length > 1e-6)) return .{};
+        const axis = math3.scale(imaginary, (if (turn[0] < 0) @as(f32, -1) else 1) / length);
+        const going = goingOf(inv_masses, velocities);
         return .{
-            .axis = math3.scale(imaginary, (if (turn[0] < 0) @as(f32, -1) else 1) / length),
+            .axis = axis,
             .whole = whole,
             .carried = carried,
+            .going = going,
+            // On a circle the straight way from its beginning to its end lies halfway between the two.
+            .bent = std.math.clamp(2 * angleAbout(axis, going, math3.sub(to, from)), 0, carried),
             .from = from,
             .to = to,
             .frame_dt = frame_dt,
         };
     }
 
-    /// Carry the free points, and the way they go, through the small step that ends at `alpha` of the frame.
+    /// Carry the free points through the small step that ends at `alpha` of the frame. The way they go turns
+    /// with them, but the way of the whole cloth only as far as the pins go round too: a cape behind a figure
+    /// that spins goes in a circle, and a skirt on one that turns while it runs goes straight on.
     pub fn move(self: Carry, inv_masses: []const f32, positions: []Vec3, velocities: []Vec3, substep_dt: f32, alpha: f32) void {
         if (self.carried == 0) return;
         const turn = self.by(self.carried * substep_dt / self.frame_dt);
-        const middle = math3.lerp(self.from, self.to, alpha);
+        const begun = @max(0, alpha - substep_dt / self.frame_dt);
+        const middle = math3.lerp(self.from, self.to, begun);
+        const went = turned(self.by(self.bent * begun), self.going);
+        const goes = turned(self.by(self.bent * alpha), self.going);
         for (inv_masses, positions, velocities) |inv_mass, *position, *velocity| {
             if (inv_mass == 0) continue;
             position.* = math3.add(middle, turned(turn, math3.sub(position.*, middle)));
-            velocity.* = turned(turn, velocity.*);
+            velocity.* = math3.add(goes, turned(turn, math3.sub(velocity.*, went)));
         }
     }
 
@@ -94,6 +107,25 @@ pub const Carry = struct {
         return math.quatFromAxisAngle(math.vec3(self.axis[0], self.axis[1], self.axis[2]), angle);
     }
 };
+
+/// The mean velocity of the points that are free.
+fn goingOf(inv_masses: []const f32, velocities: []const Vec3) Vec3 {
+    var sum = math3.zero;
+    var free: f32 = 0;
+    for (inv_masses, velocities) |inv_mass, velocity| {
+        if (inv_mass == 0) continue;
+        sum = math3.add(sum, velocity);
+        free += 1;
+    }
+    return math3.scale(sum, 1 / @max(free, 1));
+}
+
+/// How far `first` has to turn about `axis` to go the way of `last`, seen along it, in radians.
+fn angleAbout(axis: Vec3, first: Vec3, last: Vec3) f32 {
+    const from = math3.addScaled(first, axis, -math3.dot(first, axis));
+    const to = math3.addScaled(last, axis, -math3.dot(last, axis));
+    return std.math.atan2(math3.dot(axis, math3.cross(from, to)), math3.dot(from, to));
+}
 
 /// Where the points of a garment's pose are within a frame: on the arc of the turn. On the straight way a
 /// waist that turns half around would shrink to a dot.
@@ -130,9 +162,9 @@ fn bestTurn(shared: [3]Vec3) ?[4]f32 {
     if (!(size > 1e-12) or !std.math.isFinite(size)) return null;
     for (0..4) |axis| matrix[axis][axis] += 4 * size;
     for (0..squarings) |_| matrix = squared(matrix);
-    // From no turn at all, so pins in a line turn about it by nothing; a little askew, for the half turn
-    // that lies square to that.
-    const start = [4]f32{ 1, 1e-3, 2e-3, 1e-3 };
+    // From no turn at all, so pins in a line turn about it by nothing. Half a turn lies square to that, and
+    // a line fits one about every axis across it: the upright one, as a figure turns, else any.
+    const start = [4]f32{ 1, 1e-6, 1e-3, 1e-6 };
     var turn: [4]f32 = undefined;
     var length_sq: f32 = 0;
     for (&turn, matrix) |*value, row| {
