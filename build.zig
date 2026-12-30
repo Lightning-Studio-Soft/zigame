@@ -769,6 +769,7 @@ fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
 ///   -Dtest-seconds=n start no test after n seconds, the first -Dtest-filter's first
 ///   -Dtest-own=f     the tests this file names, one a line, each before all others, whose seconds begin after them
 ///   -Dtest-own-seconds=n  start none of those after n seconds
+///   -Dtest-leave=f   leave out the tests this file names, one a line: another program of the run ran them
 const Sharding = struct {
     /// What a graphics card can be taken for. Any other word stops the build: many tests that draw are skipped where
     /// there is no device, so a misspelt one they met themselves could pass for green.
@@ -784,6 +785,7 @@ const Sharding = struct {
     seconds: ?u32,
     own: ?[]const u8,
     own_seconds: ?u32,
+    leave: ?[]const u8,
     /// The `-Dtest-filter` words, one a line, when `seconds` is given: the order
     /// the tests are dealt and run in.
     first: ?std.Build.LazyPath,
@@ -803,6 +805,7 @@ const Sharding = struct {
         const seconds = b.option(u32, "test-seconds", "Start no test once a process has run its tests this long, and run them in the order of the -Dtest-filter words; each one left counts as skipped (what CI checks a pull request with: docs/TESTING.md -> \"CI\")");
         const own = b.option([]const u8, "test-own", "Run the tests this file names before all others, each dealt to a process by itself: whole names as the runner prints them, one a line (a change's new and changed tests: tools/ci/own_tests.sh). -Dtest-seconds begins after them");
         const own_seconds = b.option(u32, "test-own-seconds", "Start none of the tests -Dtest-own names once a process has run them this long");
+        const leave = b.option([]const u8, "test-leave", "Leave out the tests this file names, whole names as the runner prints them, one a line: the nightly run's, of the whole engine's program, that passed in the core tier's (tools/ci/ran_once.sh)");
         if (jobs == 0) std.debug.panic("-Dtest-jobs=0: a test binary needs at least one process", .{});
         if (only) |number| if (number == 0 or number > jobs)
             std.debug.panic("-Dtest-shard={d}: the shards are 1 to {d} (-Dtest-jobs)", .{ number, jobs });
@@ -816,7 +819,7 @@ const Sharding = struct {
             b.addWriteFiles().add("first.txt", std.mem.join(b.allocator, "\n", test_filters) catch @panic("OOM"))
         else
             null;
-        return .{ .b = b, .jobs = jobs, .only = only, .part = part, .times_dir = times_dir, .weights = weights, .card = card, .seconds = seconds, .own = own, .own_seconds = own_seconds, .first = first };
+        return .{ .b = b, .jobs = jobs, .only = only, .part = part, .times_dir = times_dir, .weights = weights, .card = card, .seconds = seconds, .own = own, .own_seconds = own_seconds, .leave = leave, .first = first };
     }
 
     fn testRunner(sharding: Sharding) std.Build.Step.Compile.TestRunner {
@@ -849,6 +852,11 @@ const Sharding = struct {
                 run.has_side_effects = true;
             }
             if (sharding.own) |own| run.addFileArg2(.{ .cwd_relative = own }, .{ .prefix = "--own=" });
+            if (sharding.leave) |leave| {
+                run.addFileArg2(.{ .cwd_relative = leave }, .{ .prefix = "--leave=" });
+                // Tests left out are no result to keep.
+                run.has_side_effects = true;
+            }
             if (sharding.own_seconds) |seconds| {
                 run.addArg(b.fmt("--own-seconds={d}", .{seconds}));
                 run.has_side_effects = true;

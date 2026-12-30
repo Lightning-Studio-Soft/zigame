@@ -5,10 +5,11 @@
 #   GH_TOKEN=<token with actions: read> bash tools/ci/release_gate.sh <commit>
 #
 # A pull request runs the tests nearest its change, and main the same after the merge
-# (docs/TESTING.md -> "CI"), so a commit is on main before its whole GPU tier has run: that is the
-# nightly run's, or one by hand. This finds a run of ci.yml on the commit whose GPU jobs (`gpu ubuntu
+# (docs/TESTING.md -> "CI"), so a commit is on main before its whole GPU tier has run: that is
+# one by hand. This finds a run of ci.yml on the commit whose GPU jobs (`gpu ubuntu
 # 1/6` to `6/6`, `gpu windows ...`) are all there and passed. It waits for one that is still going,
-# up to ZIGAME_CI_GATE_MINUTES (default 150). A commit with none, whose files no test of the engine
+# up to ZIGAME_CI_GATE_MINUTES (default 150). A night's run that passed is not enough: it leaves out of
+# the GPU tier what passed in the core tier (ran_once.sh), and a release wants both whole. A commit with none, whose files no test of the engine
 # reads (changes.sh --light), is answered for by the commit before it. Anything else is refused, with
 # the command that runs them.
 #
@@ -29,9 +30,9 @@ refuse() {
     exit 1
 }
 
-# state <sha>: what its runs say of the GPU tier: `passed <run>`, `going`, `failed <run>` or `none`.
+# state <sha>: what its runs say of the GPU tier: `passed <run>`, `going`, `failed <run>`, `night` or `none`.
 state() {
-    local runs id event status link jobs said going=0 failed=""
+    local runs id event status link jobs said going=0 failed="" night=0
     runs="$("$gh" api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$1&per_page=100" -q '.workflow_runs[] | "\(.id) \(.event) \(.status) \(.html_url)"')" || return 1
     while read -r id event status link; do
         [ -n "$id" ] || continue
@@ -52,12 +53,15 @@ state() {
         "none push "* | "none schedule "* | "none workflow_dispatch "*) said=going ;;
         esac
         case "$said" in
-        passed) echo "passed $link"; return ;;
-        going) going=1 ;;
+        passed)
+            if [ "$event" != schedule ]; then echo "passed $link"; return; fi
+            night=1
+            ;;
+        going) [ "$event" = schedule ] || going=1 ;;
         failed) failed="$link" ;;
         esac
     done <<< "$runs"
-    if [ "$going" = 1 ]; then echo going; elif [ -n "$failed" ]; then echo "failed $failed"; else echo none; fi
+    if [ "$going" = 1 ]; then echo going; elif [ -n "$failed" ]; then echo "failed $failed"; elif [ "$night" = 1 ]; then echo night; else echo none; fi
 }
 
 until=$((SECONDS + minutes * 60))
@@ -70,6 +74,7 @@ while true; do
         exit 0
         ;;
     failed*) refuse "the GPU tier failed on $at: ${said#failed }" ;;
+    night) refuse "only the nightly run passed on $at, which runs the core tier's tests in one program, not in both" ;;
     going)
         [ "$SECONDS" -lt "$until" ] || refuse "the GPU tier on $at was still going after $minutes minutes"
         echo "the GPU tier is still running on $at"

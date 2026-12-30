@@ -1160,8 +1160,9 @@ with a table of what the release holds and what is left for a person to do.
 It also refuses a commit whose whole GPU tier did not pass: a pull request runs only the tests nearest
 its change, and the nightly run all of them (docs/TESTING.md → "CI"). So before a tag, run the tier on
 the commit it will name, `gh workflow run ci.yml --ref main -f gpu_only=true`, about 45 minutes.
-`tools/ci/release_gate.sh` finds that run, or the night's, and waits for one still going. For a commit
-that has none, it prints the command (`bash tools/ci/release_gate_test.sh` tests it).
+`tools/ci/release_gate.sh` finds that run and waits for one still going. The night's is not enough: it
+leaves out of the GPU tier what passed in the core tier. For a commit that has none, it prints the
+command (`bash tools/ci/release_gate_test.sh` tests it).
 
 A **pre-release** tag (`v1.1.0-rc.1`, a SemVer pre-release after the `-`) makes a GitHub
 pre-release that is never the latest (`tools/ci/release_flags.sh`, tested by `bash

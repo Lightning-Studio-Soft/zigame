@@ -39,6 +39,8 @@ tools/zig build test -Dtest-jobs=8 [-Dtest-shard=3]   # each big test binary (te
                                 # one alone; -Dtest-card=own|shared takes the graphics card for the other kind;
                                 # -Dtest-times=<dir> writes every test's time, -Dtest-weights=<file> deals by
                                 # another weights file than tools/test_runner/slow-tests.tsv (docs/TESTING.md -> "Shards")
+                                # -Dtest-leave=<file> leaves out the tests it names, one a line: how CI's night runs what passed
+                                # in the core tier's own program no second time in the whole one (tools/ci/ran_once.sh)
 tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # `test:all` without the browser game's compile; -Dtest-part runs
                                 # every third shard from the second, one of three machines (CI's GPU jobs, docs/TESTING.md -> "CI")
 tools/zig build test:engine -Dtest-filter=wire -Dtest-filter=server -Dtest-seconds=120   # the first filter's tests first, and
