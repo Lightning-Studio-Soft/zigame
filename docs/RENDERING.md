@@ -4841,7 +4841,9 @@ bounced_light.learn, once a picture, before anything is drawn
   its size, until it moves: probes learn the room with it.
 - **What is larger, or a sheet, is a wall again** once it has stood for ten frames, and the probes near it
   look again. They forget distances only in the directions in which it stands (`probe_is_changed`), and by
-  a tenth a round (`PROBE_EASILY`), so nothing in the room jumps when a car stops. Beside what stops or
+  a tenth a round (`PROBE_EASILY`), so nothing in the room jumps when a car stops. In every other
+  direction up to 511 rounds count (`PROBE_LASTING`): so few rays look along one texel that of 127 rounds a single one moved
+  what a probe knew of a crate's rim by two centimetres, and the wall under it jumped by 8 of 255 with nobody near. Beside what stops or
   sets off again, as long as no other light was heard of (`PROBE_GENTLY`), it is a twentieth
   (`PROBE_CALMLY`) and no more than 4 centimetres in a grid of a metre (`PROBE_PACE`): a surface is lit or
   hidden within a tenth of a step. Light is taken up by a tenth a round at most there. Where it set off and
