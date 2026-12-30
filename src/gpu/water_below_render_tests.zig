@@ -10,6 +10,7 @@ const fixture = @import("water_look_fixture.zig");
 const stage_fixture = @import("sky_stage_fixture.zig");
 const reference_picture = @import("reference_picture.zig");
 const support = @import("render_test_support.zig");
+const headless = @import("headless.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 
 const allocator = std.testing.allocator;
@@ -24,7 +25,12 @@ fn light(color: [3]f64) f64 {
 }
 
 fn luma(pixels: []const u8, x: usize, y: usize) f64 {
-    const pixel = pixels[(y * width + x) * 4 ..][0..3];
+    return lumaOf(pixels, width, x, y);
+}
+
+/// Of a picture `wide` pixels across.
+fn lumaOf(pixels: []const u8, wide: usize, x: usize, y: usize) f64 {
+    const pixel = pixels[(y * wide + x) * 4 ..][0..3];
     return 0.299 * @as(f64, @floatFromInt(pixel[0])) + 0.587 * @as(f64, @floatFromInt(pixel[1])) + 0.114 * @as(f64, @floatFromInt(pixel[2]));
 }
 
@@ -38,6 +44,39 @@ fn dots(pixels: []const u8) [2]f64 {
         most = @max(most, off);
     };
     return .{ sum / @as(f64, @floatFromInt((width - 40) * (height - 40))), most };
+}
+
+/// Large enough for bands to be some pixels wide.
+const large = [2]u32{ 640, 360 };
+
+/// By how much `one` is brighter than `other` in the block of four times four pixels at `(x, y)`, both `large`.
+fn brighter(one: []const u8, other: []const u8, x: usize, y: usize) f64 {
+    var sum: f64 = 0;
+    for (0..4) |down| for (0..4) |along| {
+        const at = ((y * 4 + down) * large[0] + x * 4 + along) * 4;
+        for ([_]f64{ 0.299, 0.587, 0.114 }, 0..) |counts, lane| sum += counts * (@as(f64, @floatFromInt(one[at + lane])) - @as(f64, @floatFromInt(other[at + lane])));
+    };
+    return sum / 16;
+}
+
+/// How much of what `one` is brighter than `other` is so only for some pixels' breadth: bands that the one has.
+/// A fine grain is nothing of it, nor an edge that both have, nor what changes gently over the whole picture.
+fn bands(one: []const u8, other: []const u8) f64 {
+    const wide = large[0] / 4;
+    const tall = large[1] / 4;
+    var sum: f64 = 0;
+    for (2..tall - 2) |y| for (2..wide - 2) |x| {
+        const around = brighter(one, other, x - 2, y) + brighter(one, other, x + 2, y) + brighter(one, other, x, y - 2) + brighter(one, other, x, y + 2);
+        sum += @abs(brighter(one, other, x, y) - 0.25 * around);
+    };
+    return sum / ((wide - 4) * (tall - 4));
+}
+
+/// Planks over deep, clear water, whose shade one sees from in it.
+fn planks(stage: *stage_fixture.Stage) !void {
+    try stage.thing("cube", .{ 0, -8.5, 0 }, .{ 120, 1, 120 }, fixture.rock);
+    var x: f32 = -6;
+    while (x < 7) : (x += 3) try stage.thing("cube", .{ x, 1, -6 }, .{ 1.2, 0.12, 24 }, fixture.wood);
 }
 
 fn bluer(color: [3]f64) f64 {
@@ -133,6 +172,78 @@ test "water, below: what stands over it throws a shadow through it without a pat
         if (support.printMode()) std.debug.print("\n[below] in the shade, {t}: a pixel is {d:.2} of 255 beside those around it, {d:.1} at most\n", .{ quality, found[0], found[1] });
         try std.testing.expect(found[0] < 0.6 and found[1] < 6);
     }
+}
+
+test "water, below: at a lower quality the shade of a pier lies in clear water without bands" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try planks(&stage);
+    var sea = still;
+    sea.color = .{ 0.02, 0.2, 0.28, 1 };
+    // Windows' software driver draws the least at every quality: there this compares the same with itself.
+    const water = try fixture.water(&stage, 0, sea);
+    for ([_][2][3]f32{ .{ .{ 8, -2, 0 }, .{ 0, -2, -6 } }, .{ .{ 0.7, -1, 5 }, .{ 0, -5, -4 } } }, [_]f32{ 8, 30 }) |view, clarity| {
+        stage.world.getComponentMut(water, components.Water).?.clarity = clarity;
+        stage.view = fixture.lookingFrom(view[0], view[1]);
+        var pictures: [3][]u8 = undefined;
+        var drawn: usize = 0;
+        defer for (pictures[0..drawn]) |pixels| allocator.free(pixels);
+        for (&pictures, [_]rendering_settings.Resolution.Quality{ .standard, .balanced, .low }) |*pixels, quality| {
+            stage.settings.resolution = .{ .quality = quality };
+            pixels.* = try headless.renderToPixelsWithSettings(allocator, &stage.renderer, stage.device.instance, &stage.world, stage.view.camera(), large[0], large[1], stage.time, null, stage.settings);
+            drawn += 1;
+        }
+        const balanced = bands(pictures[1], pictures[0]);
+        const low = bands(pictures[2], pictures[0]);
+        errdefer std.debug.print("\n[below] clear for {d} m, bands of {d:.2} of 255 at balanced and {d:.2} at low\n", .{ clarity, balanced, low });
+        if (support.printMode()) std.debug.print("\n[below] clear for {d} m, bands of {d:.2} of 255 at balanced and {d:.2} at low\n", .{ clarity, balanced, low });
+        try std.testing.expect(balanced < 0.35 and low < 0.35);
+    }
+}
+
+test "water, below: a shadow on the surface has an edge without teeth, seen from below" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    try planks(&stage);
+    var sea = still;
+    sea.color = .{ 0.02, 0.2, 0.28, 1 };
+    sea.clarity = 30;
+    _ = try fixture.water(&stage, 0, sea);
+    // As wide as a player's: a narrower view has a finer map of the sun, and hides what this is about.
+    const wide = 1280;
+    const tall = 720;
+    stage.view = fixture.lookingFrom(.{ 8, -2, 0 }, .{ 0, -2, -6 });
+    const pixels = try headless.renderToPixelsWithSettings(allocator, &stage.renderer, stage.device.instance, &stage.world, stage.view.camera(), wide, tall, stage.time, null, stage.settings);
+    defer allocator.free(pixels);
+    // The shadow of the plank nearest to the eye, whose edge falls from the left to the right here.
+    const from = [2]usize{ 790, 20 };
+    const size = [2]usize{ 140, 100 };
+    const Seen = struct {
+        fn at(all: []const u8, x: usize, y: usize) f64 {
+            return lumaOf(all, wide, from[0] + x, from[1] + y);
+        }
+    };
+    var darkest: f64 = 255;
+    var brightest: f64 = 0;
+    for (0..size[1]) |y| for (0..size[0]) |x| {
+        darkest = @min(darkest, Seen.at(pixels, x, y));
+        brightest = @max(brightest, Seen.at(pixels, x, y));
+    };
+    const half = 0.5 * (darkest + brightest);
+    // In which row the shadow ends, column by column.
+    var rows: [size[0]]f64 = undefined;
+    for (&rows, 0..) |*row, x| {
+        var y: usize = 1;
+        while (y < size[1] - 1 and Seen.at(pixels, x, y) < half) y += 1;
+        const before = Seen.at(pixels, x, y - 1);
+        row.* = @as(f64, @floatFromInt(y)) - 1 + (half - before) / @max(Seen.at(pixels, x, y) - before, 1e-3);
+    }
+    var most: f64 = 0;
+    for (rows[0 .. rows.len - 1], rows[1..]) |here, next| most = @max(most, @abs(next - here));
+    errdefer std.debug.print("\n[below] a shadow {d:.0} darker from row {d:.0} to {d:.0} goes {d:.2} rows at most from one column to the next\n", .{ brightest - darkest, rows[0], rows[rows.len - 1], most });
+    if (support.printMode()) std.debug.print("\n[below] a shadow {d:.0} darker from row {d:.0} to {d:.0} goes {d:.2} rows at most from one column to the next\n", .{ brightest - darkest, rows[0], rows[rows.len - 1], most });
+    try std.testing.expect(brightest - darkest > 20 and rows[0] > 5 and rows[0] + 30 < rows[rows.len - 1] and rows[rows.len - 1] < size[1] - 5);
+    try std.testing.expect(most < 1.25);
 }
 
 test "water, below: a camera that looks straight down is under water too, and one under its floor is not" {

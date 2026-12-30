@@ -1491,8 +1491,8 @@ what a boat rides, never changes:
 | Picture quality | What such water does without |
 | --- | --- |
 | Standard | nothing |
-| Balanced | The small waves and what they do to the light on the floor come from a picture of them (`gpu/water_chops.zig`: three squares of 128 × 128, 2 to 18 m wide, drawn once a frame and repeated). What is mirrored is looked for in ten longer steps. Under water a pixel takes seven steps and not twelve. |
-| Low, Minimum | That too, and nothing of the picture is mirrored, only the sky or the probe. The floor is seen where it is, not bent aside. Foam has torn edges in place of bubbles. Under water a pixel takes four steps, so the shade of a pier lies in very clear water in bands. |
+| Balanced | The small waves and what they do to the light on the floor come from a picture of them (`gpu/water_chops.zig`: three squares of 128 × 128, 2 to 18 m wide, drawn once a frame and repeated). What is mirrored is looked for in ten longer steps. Under water a pixel takes seven steps and not twelve, and asks in two places of each whether the sun comes there. |
+| Low, Minimum | That too, and nothing of the picture is mirrored, only the sky or the probe. The floor is seen where it is, not bent aside. Foam has torn edges in place of bubbles. Under water a pixel takes four steps, and asks in three places of each. |
 
 A file of the project's gets the same from `water_shaded` ("Water of your own"); where it calls `water_mirrored`
 itself it finds the land at Low too, in the ten longer steps. While the pipeline of another quality is being made,
@@ -1528,6 +1528,7 @@ across the lens is as sharp as anything else, and `resolution` only counts for a
   millimetre's rounding.
 - **What lies in it asks for the sun by one comparison** of the shadow map (`water_sun_at`), under a soft sun
   too: a shadow on the bed is seen through waves in moving light, and one soft edge more would show nowhere.
+  Only a shadow on the surface, seen from below, has the soft edge it has on land (`sun_tent`).
 
 #### How high it is
 
@@ -1648,7 +1649,9 @@ a depth in it already, and nothing takes it a second time. From there it dims as
 darker `color` makes a dark water. Half in and half out, the line runs across the lens where the waves are.
 It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, seven or
 four at a lower picture quality, each with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
-camera is not dimmed by the water behind it, nor by the water before it. No camera under water, no pass. A
+camera is not dimmed by the water behind it, nor by the water before it. No camera under water, no pass. Whether the sun comes to a step it asks
+in 48 places or more for four pixels together, whatever the quality, and a fixed pattern shares what is between
+them with the pixels around: with fewer, a shadow lies in the water in bands. A
 room under a lake is in the dry when the water's `depth` ends over it.
 
 ### Height maps

@@ -404,11 +404,13 @@ fn water_shore(at: vec2<f32>, depth: f32) -> f32 {
 
 /// How much of the sun comes to `place` in the water, 0 to 1. One comparison, where a
 /// lit surface asks by many: a shadow down there is seen through waves, in moving
-/// light, and one soft edge more would show nowhere. It is asked twelve times on a
+/// light, and one soft edge more would show nowhere. It is asked twelve times or more on a
 /// way under water, and Direct3D 12's old compiler takes four times as long for a
 /// water that holds the surface's own question twice (docs/RENDERING.md -> "Traps").
+/// Not so `on_top`, on the water's own surface: from below one sees a shadow's edge there
+/// as on land, and with one comparison it has the map's texels for teeth.
 /// Without what the clouds take: two places a few metres apart lie under the same one.
-fn water_sun_past_things(place: vec3<f32>) -> f32 {
+fn water_sun_past_things(place: vec3<f32>, on_top: bool) -> f32 {
     let light = lights[u32(water_data.sun.w)];
     var lit = 1.0;
     if (shadow_data.sun_enabled != 0u && light.params.z > 0.5) {
@@ -421,7 +423,12 @@ fn water_sun_past_things(place: vec3<f32>) -> f32 {
         let uv = vec2<f32>(clip.x * 0.5 + 0.5, -clip.y * 0.5 + 0.5);
         if (cascades.layers > 0u && all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)) && clip.z > 0.0 && clip.z < 1.0) {
             let bias = sun_world_bias(texel.x, 1.0 - water_data.sun.y, shadow_data.cascade_count <= 1u);
-            lit = sun_lit(uv, i32(cascades.index), clip.z - bias / texel.y);
+            let depth = clip.z - bias / texel.y;
+            if (on_top) {
+                lit = sun_tent(uv, i32(cascades.index), depth, SHADOW_TENT_PBR);
+            } else {
+                lit = sun_lit(uv, i32(cascades.index), depth);
+            }
             // The last one's far end fades to lit, as on land.
             lit = mix(lit, 1.0, select(cascades.fade, 0.0, cascades.layers > 1u));
         }
@@ -430,8 +437,8 @@ fn water_sun_past_things(place: vec3<f32>) -> f32 {
 }
 
 /// The same, and what the clouds leave of it.
-fn water_sun_at(place: vec3<f32>) -> f32 {
-    var lit = water_sun_past_things(place);
+fn water_sun_at(place: vec3<f32>, on_top: bool) -> f32 {
+    var lit = water_sun_past_things(place, on_top);
     if (env.clouds_cover.w > 0.0) {
         lit = lit * env_cloud_shade(place, water_data.sun.xyz);
     }
@@ -443,7 +450,7 @@ fn water_sun_at(place: vec3<f32>) -> f32 {
 fn water_light_down(place: vec3<f32>) -> vec3<f32> {
     var light = water_sky_down(place);
     if (water_data.sun.w >= 0.0 && water_data.sun.y > 0.0) {
-        light = light + light_radiance(lights[u32(water_data.sun.w)], place) * (water_data.sun.y / PI * water_sun_at(place));
+        light = light + light_radiance(lights[u32(water_data.sun.w)], place) * (water_data.sun.y / PI * water_sun_at(place, true));
     }
     return light;
 }

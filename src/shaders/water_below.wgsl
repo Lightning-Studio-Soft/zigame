@@ -42,6 +42,12 @@ fn below_steps() -> u32 {
     return select(4u, 7u, WATER_DETAIL == 1u);
 }
 
+/// In how many places of a step the sun is asked for. A shadow has an edge, where all else changes gently:
+/// with fewer steps it needs as many places as with the most, or it lies in the water in bands.
+fn below_asks() -> u32 {
+    return min(WATER_DETAIL, 2u) + 1u;
+}
+
 /// The mean of `value` over the four pixels that are shaded together, `corner` being
 /// which of them this is: but for one that looks through less water, or through more. That
 /// tells `all`, how much light comes on its way, and not how long it is: level with the eye
@@ -89,7 +95,7 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
     if (!dry && !out_of_it && there.w < 1.0 && down > 0.01) {
         var light = below_dims(takes, down, deep);
         if (shines && water_data.look.w > 0.0) {
-            let lit = water_sun_at(there.xyz);
+            let lit = water_sun_at(there.xyz, false);
             let came_in = there.xyz - into * (down / max(-into.y, 0.2));
             let bright = water_caustics(there.xz, down, into, far * 0.002) * water_rings_light(came_in, (1.0 - 1.0 / WATER_INDEX) * min(down, 1.5));
             light = light * max(1.0 + water_data.look.w * lit * exp(-down / (water_data.color.w + 0.5)) * (bright - 1.0), 0.3);
@@ -108,12 +114,14 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
     // little of the shafts left. One looks along a single one there: straight down, all of
     // the picture would be as bright or as dark as that.
     let clear = mix(0.3, 1.0, smoothstep(-0.95, -0.3, sunwards));
-    // Where a step asks for the shadows: each of four pixels elsewhere in it, the same four
-    // places everywhere, and all four have the mean. So a shadow's edge is not seen once for
-    // each step, and there are no dots in it. All else changes gently, and is asked for in
-    // the middle.
+    // Where a step asks for the shadows: each of four pixels elsewhere in it, and all four
+    // have the mean. Four such fours beside each other share what is between those places. So
+    // a shadow's edge is not seen once for each step, and what is left of it is finer than
+    // one sees. All else changes gently, and is asked for in the middle.
     let corner = vec2<f32>(vec2<u32>(position.xy) & vec2<u32>(1u));
-    let start = (corner.x + 2.0 * corner.y + 0.5) / 4.0;
+    let four = vec2<u32>(position.xy) / 2u & vec2<u32>(1u);
+    let start = (corner.x + 2.0 * corner.y + (f32(four.x ^ four.y) * 2.0 + f32(four.y) + 0.5) / 4.0) / 4.0;
+    let asks = below_asks();
     // How far a metre of the way goes across the shafts.
     let across = length((way + into * (climbs / max(-into.y, 0.2))).xz);
     var own = vec3<f32>(0.0);
@@ -128,7 +136,11 @@ fn below_color(position: vec4<f32>) -> vec4<f32> {
         var light = sky;
         if (shines) {
             let slant = down / max(-into.y, 0.2);
-            let lit = water_sun_at(eye + way * (-log(1.0 - all * (f32(i) + start) / f32(steps)) / least));
+            var lit = 0.0;
+            for (var j: u32 = 0u; j < asks; j = j + 1u) {
+                lit = lit + water_sun_at(eye + way * (-log(1.0 - all * (f32(i) + (f32(j) + start) / f32(asks)) / f32(steps)) / least), false);
+            }
+            lit = lit / f32(asks);
             light = light + sun * (lit * forwards * below_shaft(at - into * slant, across * (end - before), clear));
         }
         let after = exp(-takes * end);
