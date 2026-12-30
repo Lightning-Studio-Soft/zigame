@@ -191,7 +191,7 @@ pub const LayeredPipelines = struct {
         behind_stage: ?BehindStage = null,
         screen: ?Screen = null,
 
-        fn ensureStage(self: *Made, device: wgpu.WGPUDevice, format: wgpu.WGPUTextureFormat) *const BehindStage {
+        fn ensureStage(self: *Made, device: wgpu.WGPUDevice, format: wgpu.WGPUTextureFormat) *BehindStage {
             if (self.behind_stage == null) self.behind_stage = .create(device, format);
             return &self.behind_stage.?;
         }
@@ -274,11 +274,19 @@ pub const LayeredPipelines = struct {
         return made.screen.?.view;
     }
 
+    /// Have the pipeline there that a frame with a `screenView` ends with; false when it was.
+    pub fn prepareScreen(self: *LayeredPipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, format: wgpu.WGPUTextureFormat) bool {
+        const stage = self.ensureMade(device, queue).ensureStage(device, format);
+        if (stage.made.get(.show) != null) return false;
+        _ = stage.pipeline(device, .show);
+        return true;
+    }
+
     /// The finished `screenView` onto the frame's own `target`, submitted.
     pub fn showScreen(self: *LayeredPipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, target: wgpu.WGPUTextureView) void {
         const made = &self.made.?;
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = label("glass_screen") });
-        fill(encoder, target, made.behind_stage.?.show, made.screen.?.reader);
+        fill(encoder, target, made.behind_stage.?.pipeline(device, .show), made.screen.?.reader);
         submit.submitEncoder(queue, encoder, "glass_screen");
     }
 
@@ -407,12 +415,14 @@ fn upper(comptime name: []const u8) *const [name.len]u8 {
 /// The shader that fills `Behind`, once for every size.
 const BehindStage = struct {
     layout: wgpu.WGPUBindGroupLayout,
-    copy: wgpu.WGPURenderPipeline,
-    decode: wgpu.WGPURenderPipeline,
-    halve: wgpu.WGPURenderPipeline,
-    show: wgpu.WGPURenderPipeline,
+    module: wgpu.WGPUShaderModule,
+    pipeline_layout: wgpu.WGPUPipelineLayout,
+    /// Each made as something first goes through it: water one sees into only needs `show`.
+    made: std.EnumArray(Step, wgpu.WGPURenderPipeline) = .initFill(null),
     /// The window's, and `Screen`'s.
     format: wgpu.WGPUTextureFormat,
+
+    const Step = enum { copy, decode, halve, show };
 
     fn create(device: wgpu.WGPUDevice, format: wgpu.WGPUTextureFormat) BehindStage {
         var entries: [2]wgpu.WGPUBindGroupLayoutEntry = undefined;
@@ -420,27 +430,32 @@ const BehindStage = struct {
         entries[0].texture = sampled(wgpu.WGPUTextureViewDimension_2D);
         entries[1].sampler = filtering;
         const layout = createBindGroupLayout(device, &entries);
-        const module = forward.createShaderModule(device, "scene_behind", behind_src);
-        defer pipeline_share.releaseShaderModule(module);
-        const pipeline_layout = pipeline_share.pipelineLayout(device, &.{
-            .nextInChain = null,
-            .label = label("scene_behind"),
-            .bindGroupLayoutCount = 1,
-            .bindGroupLayouts = &layout,
-        });
-        defer pipeline_share.releasePipelineLayout(pipeline_layout);
         return .{
             .layout = layout,
-            .copy = createBehindPipeline(device, module, pipeline_layout, "fs_behind_copy", Behind.format),
-            .decode = createBehindPipeline(device, module, pipeline_layout, "fs_behind_decode", Behind.format),
-            .halve = createBehindPipeline(device, module, pipeline_layout, "fs_behind_halve", Behind.format),
-            .show = createBehindPipeline(device, module, pipeline_layout, "fs_behind_show", format),
+            .module = forward.createShaderModule(device, "scene_behind", behind_src),
+            .pipeline_layout = pipeline_share.pipelineLayout(device, &.{
+                .nextInChain = null,
+                .label = label("scene_behind"),
+                .bindGroupLayoutCount = 1,
+                .bindGroupLayouts = &layout,
+            }),
             .format = format,
         };
     }
 
+    fn pipeline(self: *BehindStage, device: wgpu.WGPUDevice, step: Step) wgpu.WGPURenderPipeline {
+        const place = self.made.getPtr(step);
+        if (place.* == null) place.* = switch (step) {
+            .show => createBehindPipeline(device, self.module, self.pipeline_layout, "fs_behind_show", self.format),
+            inline else => |other| createBehindPipeline(device, self.module, self.pipeline_layout, "fs_behind_" ++ @tagName(other), Behind.format),
+        };
+        return place.*;
+    }
+
     fn deinit(self: *BehindStage) void {
-        for ([_]wgpu.WGPURenderPipeline{ self.copy, self.decode, self.halve, self.show }) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        for (self.made.values) |one| if (one) |there| pipeline_share.releaseRenderPipeline(there);
+        pipeline_share.releasePipelineLayout(self.pipeline_layout);
+        pipeline_share.releaseShaderModule(self.module);
         pipeline_share.releaseBindGroupLayout(self.layout);
         self.* = undefined;
     }
@@ -543,17 +558,17 @@ const Behind = struct {
         self.* = undefined;
     }
 
-    fn take(self: *const Behind, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, stage: *const BehindStage, sampler: wgpu.WGPUSampler, source: wgpu.WGPUTextureView, encoded: bool, over: ?forward.Over) void {
+    fn take(self: *const Behind, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, stage: *BehindStage, sampler: wgpu.WGPUSampler, source: wgpu.WGPUTextureView, encoded: bool, over: ?forward.Over) void {
         const first = stage.group(device, source, sampler);
         defer wgpu.wgpuBindGroupRelease(first);
         var encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = label("scene_behind") });
-        fill(encoder, self.levels[0], if (encoded) stage.decode else stage.copy, first);
+        fill(encoder, self.levels[0], stage.pipeline(device, if (encoded) .decode else .copy), first);
         if (over) |more| {
             submit.submitEncoder(queue, encoder, "scene_behind");
             more.draw(more.context, self.levels[0]);
             encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = label("scene_behind") });
         }
-        for (self.levels[1..self.count], self.readers[0 .. self.count - 1]) |target, reader| fill(encoder, target, stage.halve, reader);
+        for (self.levels[1..self.count], self.readers[0 .. self.count - 1]) |target, reader| fill(encoder, target, stage.pipeline(device, .halve), reader);
         submit.submitEncoder(queue, encoder, "scene_behind");
     }
 };

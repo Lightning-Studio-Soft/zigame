@@ -104,6 +104,14 @@ pub const FrameRate = struct {
         renderer.frame_clock.mark(0);
     }
 
+    /// Flat water stands in for some that one sees into, or that comes over it: this frame costs
+    /// less than its level will, or more.
+    pub fn leaveOutWater(self: *FrameRate, renderer: *WorldRenderer) void {
+        if (!self.on or renderer.readback or renderer.capturing or self.quality.request == null) return;
+        self.quality.waits();
+        renderer.frame_clock.mark(0);
+    }
+
     /// The frame `begin` was asked about is drawn. A reflection probe's faces,
     /// drawn on the way, are a part of it.
     pub fn end(self: *FrameRate, renderer: *WorldRenderer) void {

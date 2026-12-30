@@ -16,6 +16,7 @@ const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
 const ops_mod = @import("../ops/ops.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
+const world_water = @import("../gpu/world_water.zig");
 const headless = @import("../gpu/headless.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const pipeline_share = @import("../gpu/pipeline_share.zig");
@@ -532,7 +533,7 @@ pub const PreviewScene = struct {
     /// Whether a picture of `world` would wait for its screen shader or a water's now.
     fn isMaking(ctx: *anyopaque, world: *const @import("../ecs/world.zig").World) bool {
         const self: *PreviewScene = @ptrCast(@alignCast(ctx));
-        return self.renderer.screen_shaders.isMaking(&self.renderer, world) or self.renderer.water_shaders.isMaking(world);
+        return self.renderer.screen_shaders.isMaking(&self.renderer, world) or world_water.isMaking(&self.renderer, world);
     }
 
     /// Go on with the path-traced picture the agent waits for, between two frames.

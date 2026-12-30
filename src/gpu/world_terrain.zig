@@ -538,10 +538,14 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         // Water one sees into is drawn pixel by pixel, and its grid is only for a
         // probe's picture and for the map of what falls: here it is the box its
         // surface lies in.
-        const deep = water.isDeep() and !self.capturing;
+        const sees_into = water.isDeep() and !self.capturing;
+        // While its shaders are made a window goes on with its grid, as water one doesn't
+        // see into, and that is under it still as it comes.
+        const deep = sees_into and world_water.isReady(self, water, mesh.look);
+        const flat = !deep or world_water.isOnItsWay(self, mesh.look);
         const falls_on = deep and world_downfall.takesWater(self);
-        if ((!deep or falls_on) and !std.mem.eql(u32, &written, &mesh.written)) {
-            if (!deep) self.motion.rewrite(self, key, &mesh.buffer.vertex_buffer, mesh.buffer.vertex_count);
+        if ((flat or falls_on) and !std.mem.eql(u32, &written, &mesh.written)) {
+            if (flat) self.motion.rewrite(self, key, &mesh.buffer.vertex_buffer, mesh.buffer.vertex_count);
             self.writeWater(mesh, water, resolution);
             mesh.written = written;
         }
@@ -553,7 +557,7 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             .metallic = 0,
         };
         var material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
-        if (deep) material.params.alpha = @min(material.params.alpha, world_water.most_opaque);
+        if (sees_into) try world_water.dress(self, &mesh.look, &material, deep);
         const placed = self.world_matrices.worldOf(entity);
         var model = placed;
         // The tide is in metres, and not in the entity's own.
@@ -566,7 +570,9 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         mesh.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, mesh.buffer.vertex_count);
         if (try self.pushDraw(&mesh.buffer, model, self.previousWorld(entity, model), material, .{}, true, camera_pos, null, 0, mesh.bounds) == .drawn) {
             self.noteHeaviest(entity, meshTriangles(mesh.buffer));
-            if (deep and material.isTranslucent()) try world_water.note(self, &mesh.look, world, entity, placed, material.params.albedo, camera_pos, true);
+            if (deep and material.isTranslucent()) {
+                try world_water.note(self, &mesh.look, world, entity, placed, material.params.albedo, camera_pos, true);
+            } else if (sees_into and !deep) try world_water.noteFlat(self, water, &mesh.look);
         } else if (deep) try world_water.note(self, &mesh.look, world, entity, placed, material.params.albedo, camera_pos, false);
     }
     self.pruneMeshes(WaterMesh, &self.water_meshes);

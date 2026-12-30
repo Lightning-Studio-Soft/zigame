@@ -90,9 +90,9 @@ const water_shader = @This();
 pub const Files = struct {
     files: picture_shader.Files(Kind) = .{},
     /// How long a scene's first frame waits for the file of a water in it, counted as
-    /// `whole_picture_ms`: as long as an old compiler takes for the scene's own surfaces,
-    /// which are waited for too. A sea that comes after the shore is no beginning.
-    first_frame_ms: u32 = 30_000,
+    /// `whole_picture_ms`, where the driver is quick: it has what it kept by then. Flat water
+    /// stands in for one that takes longer.
+    first_frame_ms: u32 = 1000,
     whole_picture_ms: u32 = picture_shader.whole_picture_ms,
 
     pub fn deinit(self: *Files, allocator: std.mem.Allocator) void {
@@ -107,15 +107,22 @@ pub const Files = struct {
 
     /// Before a scene's first frame: have the files of all the waters in `world` made, each
     /// on a thread, for the `kinds` of picture (`[hdr]`) that are drawn first, and with
-    /// `wait` go on when they are there, or after `first_frame_ms`.
+    /// `wait` go on when they are there, or after `first_frame_ms`. A run that is measured
+    /// has them in its first picture.
     pub fn warm(self: *Files, renderer: *WorldRenderer, world: *const World, kinds: [2]bool, wait: bool) void {
+        const patience = if (!wait) 0 else if (renderer.measured) self.whole_picture_ms else self.first_frame_ms;
         for (world.entitiesWith(components.Water)) |entity| {
             const water = world.getComponent(entity, components.Water).?;
             if (water.shader_len == 0) continue;
             for (kinds, [_]bool{ false, true }) |asked, hdr| {
-                if (asked) _ = self.files.pipelineOf(renderer, water.getShader(), Kind.Way.of(renderer, hdr).slot(), if (wait) self.first_frame_ms else 0);
+                if (asked) _ = self.files.pipelineOf(renderer, water.getShader(), Kind.Way.of(renderer, hdr).slot(), patience);
             }
         }
+    }
+
+    /// Have the file that `water` names begun, if it names one.
+    pub fn ask(self: *Files, renderer: *WorldRenderer, water: *const components.Water, hdr: bool) void {
+        if (water.shader_len > 0) _ = self.files.pipelineOf(renderer, water.getShader(), Kind.Way.of(renderer, hdr).slot(), 0);
     }
 
     /// Whether a picture of `world` that has to be whole would wait for one of its waters now.

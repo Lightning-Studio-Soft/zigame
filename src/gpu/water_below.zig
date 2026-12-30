@@ -82,6 +82,23 @@ pub const Passes = struct {
 
     /// Darken what `numbers` has wet in `picture`, by the scene's `depth`.
     pub fn drawWet(self: *Passes, owner: *const forward.ForwardPipeline, picture: wgpu.WGPUTextureView, numbers: *const Wet, hdr: bool) void {
+        const one = self.wetOne(owner, hdr);
+        // Of its own submit, so the next water's numbers are not this one's.
+        wgpu.wgpuQueueWriteBuffer(owner.queue, one.numbers, 0, numbers, @sizeOf(Wet));
+        const group = screen_pass.createGroup(owner.device, "water_wet", one.layout, &.{
+            .{ .uniform = .{ .buffer = one.numbers, .size = @sizeOf(Wet) } },
+            .{ .view = owner.depth_view },
+        });
+        defer wgpu.wgpuBindGroupRelease(group);
+        over(owner, picture, "water_wet", one.pipelines[@intFromBool(hdr)].?, &.{group}, null);
+    }
+
+    pub fn hasWet(self: *const Passes, hdr: bool) bool {
+        return if (self.wet) |*one| one.pipelines[@intFromBool(hdr)] != null else false;
+    }
+
+    /// What the ground is wetted with, there from here on.
+    pub fn wetOne(self: *Passes, owner: *const forward.ForwardPipeline, hdr: bool) *One {
         const device = owner.device;
         if (self.wet == null) self.wet = .{
             .layout = screen_pass.createLayout(device, "water_wet", &.{ .uniform, .depth }),
@@ -90,15 +107,8 @@ pub const Passes = struct {
         };
         const one = &self.wet.?;
         const pipeline = &one.pipelines[@intFromBool(hdr)];
-        if (pipeline.* == null) pipeline.* = pipelineOf(device, one.module, &.{one.layout}, "vs_wet", if (hdr) "fs_wet" else "fs_wet_shown", if (hdr) post_pipeline.hdr_format else owner.surface_format, true, &.{});
-        // Of its own submit, so the next water's numbers are not this one's.
-        wgpu.wgpuQueueWriteBuffer(owner.queue, one.numbers, 0, numbers, @sizeOf(Wet));
-        const group = screen_pass.createGroup(device, "water_wet", one.layout, &.{
-            .{ .uniform = .{ .buffer = one.numbers, .size = @sizeOf(Wet) } },
-            .{ .view = owner.depth_view },
-        });
-        defer wgpu.wgpuBindGroupRelease(group);
-        over(owner, picture, "water_wet", pipeline.*.?, &.{group});
+        if (pipeline.* == null) pipeline.* = pipelineOf(device, one.module, &.{one.layout}, "vs_wet", if (hdr) "fs_wet" else "fs_wet_shown", if (hdr) post_pipeline.hdr_format else owner.surface_format, &darkening, &.{});
+        return one;
     }
 
     /// The picture from inside of a water, whose `group` has its numbers and the
@@ -106,24 +116,27 @@ pub const Passes = struct {
     pub fn drawBelow(_: *Passes, owner: *forward.ForwardPipeline, picture: wgpu.WGPUTextureView, group: wgpu.WGPUBindGroup, hdr: bool) void {
         const pipeline = owner.water.own(owner, .under, hdr);
         const made = &owner.water.made.?;
-        over(owner, picture, "water_below", pipeline, &.{ owner.scene_bind_group, made.lit, made.nothing, group });
+        over(owner, picture, "water_below", pipeline, &.{ owner.scene_bind_group, made.lit, made.nothing, group }, null);
     }
 };
 
 /// The picture from inside of a water, by the `module` that holds its surface too.
 pub fn createPipeline(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, groups: []const wgpu.WGPUBindGroupLayout, format: wgpu.WGPUTextureFormat, hdr: bool, switches: []const wgpu.WGPUConstantEntry) wgpu.WGPURenderPipeline {
-    return pipelineOf(device, module, groups, "vs_water", if (hdr) "fs_below_hdr" else "fs_below", format, false, switches);
+    return pipelineOf(device, module, groups, "vs_water", if (hdr) "fs_below_hdr" else "fs_below", format, null, switches);
 }
 
-fn pipelineOf(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, groups: []const wgpu.WGPUBindGroupLayout, vertex: []const u8, fragment: []const u8, format: wgpu.WGPUTextureFormat, multiplies: bool, switches: []const wgpu.WGPUConstantEntry) wgpu.WGPURenderPipeline {
+/// What is there times what is written; its alpha stays.
+const darkening = wgpu.WGPUBlendState{
+    .color = .{ .srcFactor = wgpu.WGPUBlendFactor_Dst, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
+    .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_Zero, .dstFactor = wgpu.WGPUBlendFactor_One, .operation = wgpu.WGPUBlendOperation_Add },
+};
+
+/// One triangle over a picture of such a `format`, and with no `blend` in the place of
+/// what is there.
+pub fn pipelineOf(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, groups: []const wgpu.WGPUBindGroupLayout, vertex: []const u8, fragment: []const u8, format: wgpu.WGPUTextureFormat, blend: ?*const wgpu.WGPUBlendState, switches: []const wgpu.WGPUConstantEntry) wgpu.WGPURenderPipeline {
     const layout = pipeline_share.pipelineLayout(device, &.{ .label = label(vertex), .bindGroupLayoutCount = groups.len, .bindGroupLayouts = groups.ptr });
     defer pipeline_share.releasePipelineLayout(layout);
-    // What is there times what is written; its alpha stays.
-    const blend = wgpu.WGPUBlendState{
-        .color = .{ .srcFactor = wgpu.WGPUBlendFactor_Dst, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
-        .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_Zero, .dstFactor = wgpu.WGPUBlendFactor_One, .operation = wgpu.WGPUBlendOperation_Add },
-    };
-    const target = wgpu.WGPUColorTargetState{ .format = format, .blend = if (multiplies) &blend else null, .writeMask = wgpu.WGPUColorWriteMask_All };
+    const target = wgpu.WGPUColorTargetState{ .format = format, .blend = blend, .writeMask = wgpu.WGPUColorWriteMask_All };
     return pipeline_share.renderPipeline(device, &.{
         .label = label(vertex),
         .layout = layout,
@@ -134,7 +147,8 @@ fn pipelineOf(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, groups: []
     });
 }
 
-fn over(owner: *const forward.ForwardPipeline, picture: wgpu.WGPUTextureView, name: []const u8, pipeline: wgpu.WGPURenderPipeline, groups: []const wgpu.WGPUBindGroup) void {
+/// Draw such a `pipeline` over `picture`. `constant` is what its blend may ask for.
+pub fn over(owner: *const forward.ForwardPipeline, picture: wgpu.WGPUTextureView, name: []const u8, pipeline: wgpu.WGPURenderPipeline, groups: []const wgpu.WGPUBindGroup, constant: ?f32) void {
     const encoder = wgpu.wgpuDeviceCreateCommandEncoder(owner.device, &.{ .label = label(name) });
     const attachment = wgpu.WGPURenderPassColorAttachment{
         .view = picture,
@@ -144,6 +158,7 @@ fn over(owner: *const forward.ForwardPipeline, picture: wgpu.WGPUTextureView, na
     };
     const pass = passes.beginRender(encoder, &.{ .label = label(name), .colorAttachmentCount = 1, .colorAttachments = &attachment });
     wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+    if (constant) |share| wgpu.wgpuRenderPassEncoderSetBlendConstant(pass, &.{ .r = share, .g = share, .b = share, .a = share });
     for (groups, 0..) |group, index| wgpu.wgpuRenderPassEncoderSetBindGroup(pass, @intCast(index), group, 0, null);
     wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
     passes.endRender(pass);

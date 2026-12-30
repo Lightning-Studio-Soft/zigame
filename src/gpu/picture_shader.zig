@@ -37,7 +37,8 @@ pub fn moduleOf(arena: Allocator, engine: custom_module.Engine, file: []const u8
 
 /// How long the picture at hand waits for a file's pipeline: a window doesn't, and `whole_ms` one that has to be whole.
 pub fn patienceOf(renderer: *const WorldRenderer, whole_ms: u32) u32 {
-    return if (renderer.pipeline.builder.beside and !renderer.measured) 0 else whole_ms;
+    // Neither in the frame that light which bounces comes into, which makes all else itself.
+    return if (renderer.pipeline.watched or (renderer.pipeline.builder.beside and !renderer.measured)) 0 else whole_ms;
 }
 
 /// The picture at `path` for such a file to read, or a white one.
@@ -292,9 +293,10 @@ pub fn Files(comptime Of: type) type {
             return !making.done.isSet() and making.age() < whole_ms;
         }
 
-        /// Whether the file `named` will not be drawn as long as it is what it is.
+        /// Whether the file `named` will not be drawn as long as it is what it is. Of one that
+        /// nobody has asked for yet nothing says so.
         pub fn gaveUp(self: *const Self, named: []const u8) bool {
-            const file = self.find(named) orelse return true;
+            const file = self.find(named) orelse return false;
             return file.failed;
         }
 

@@ -758,9 +758,13 @@ one:
   motion blur also prepare motion for the hair. An animated model can have
   rigid and skinned parts, so both are prepared even while the file loads.
   A scene with no coats makes none of these pipelines.
+- **Water one sees into** is made beside all that, both of its sides, from over it and from in it
+  (`gpu/water_ahead.zig`). The first frame waits for it for a second at most, in which a driver has what it
+  kept, and is drawn with flat water when that is over ("Water one sees into").
 - **What comes later is made beside the frames** (`gpu/pipeline_builder.zig`), on worker threads: a
   bullet hole's first decal from a script, snow switched on. Until it is there a surface is drawn as
-  if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all.
+  if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all. Water one sees
+  into is the flat water until then ("Water one sees into").
 - **A picture that is read back waits** for everything it needs: a screenshot, a thumbnail, a
   capture, a replay's, a test's. None of them depends on how fast a driver is. A reflection probe
   takes its picture again when something was missing from it ("Reflection probes").
@@ -785,15 +789,18 @@ the game asks for Vulkan first, so this is a PC without a Vulkan driver. On that
   files name (`project/named_looks.zig` reads its scenes, prefabs, materials and scripts and the
   heads of its models for toon, see-through, both sides, bones and post-processing). Then the rest.
 - **What nobody foresaw, the frame waits for**: nothing is drawn late or plain, but for a lit decal
-  that nobody foresaw, which comes when its pipeline is ready, as on every card. The frame makes it
+  and water one sees into that nobody foresaw, which come when their pipelines are ready, as on every card. The frame makes it
   itself, all of it together, or waits for the worker that has it in hand: the picture stands still
   for one compile and then has the thing in it. That goes for a surface with parts of its own too,
   one that a script gives snow for example, though a plain one could stand in.
 - A game's own shaders that the scene shows are made with them (`gpu/custom_ahead.zig`), for the kind
   of picture that is drawn, with post-processing or without, and for the other when one is drawn.
   When the compiler refuses one of them, each is made alone as it is first drawn, and the log names
-  the one that is wrong. The engine's own water one sees into is made with them too, from over it and from
-  in it (`gpu/water_ahead.zig`).
+  the one that is wrong.
+- **Water one sees into keeps no first frame waiting there**, the engine's or a project's own: it is the first
+  thing made behind the frames. The flat water that stands in lets nothing through, for it is drawn with the
+  pipeline that most of a scene's ground is drawn with too; one that blends would be another long compile. The
+  real water comes over it when that one is there as well.
 - **Under a hard sun a shader has nothing of a soft one in it** (`sun_asks.hardOnly`, `shaders/sun_hard.wgsl`): the
   rays and the wide filter are a third of what FXC has to do, whether a pixel comes by them or not. It draws the same
   picture to the byte. That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
@@ -1467,6 +1474,16 @@ has drawn again every 12 cm. From below, the world above is seen in a round wind
 Everything comes from the place and the scene clock, so at a given time it is always the same. A
 reflection probe's capture has the flat water in it.
 
+**Its shaders keep no window waiting.** They may take a driver that never saw them some seconds, and one that
+compiles slowly a quarter of a minute at every start. A window shows the flat water, as with a `clarity` of 0,
+while they are made beside its frames, and then the real one comes over twenty pictures, a third of a second at
+60 (`gpu/water_coming.zig`). A scene's first frame gives a quick driver a second, so where it has kept them a
+scene begins with the real water. One that is out of the picture when it is ready is there at once. The first
+dive is the same, for what one sees from down there, which is made as soon as the camera looks into some water.
+So is a project's own `Water.shader`. Auto chooses no picture quality by such frames. What somebody keeps has the
+real water at once: a screenshot, a photo, a film, a replay's picture and a test's wait for it, and so does
+`bench`.
+
 #### How the surface is found
 
 Such water has no mesh. One triangle covers the part of the picture its box may be in, and every pixel goes
@@ -1556,10 +1573,10 @@ is what the `fn mirror` of a material's shader ("To mirror the screen") is to a 
 
 A file that does not compile is named once in the log with its line, and the engine's water stands in for it;
 `zigame check` says the same without a graphics card (`project/shader_check.zig`). An edit shows while the
-game runs. It is compiled and its loops are counted as a camera's ("Screen shaders"): before the scene's
-first frame on a thread of its own, also while `clarity` is still 0, so that a sea which comes at dusk stops
-nothing when it does. That frame waits for it for up to 30 seconds, for the whole lit shader is in it. A
-file that is not there yet leaves its water out of a window's picture. The 16,384 steps of a pixel's loops
+game runs. It is compiled and its loops are counted as a camera's ("Screen shaders"): as the scene begins, on
+a thread of its own, also while `clarity` is still 0, so that a sea which comes at dusk is there when it does.
+No window waits for it but for the second that the engine's own has: flat water stands in, and it comes as that
+does. The 16,384 steps of a pixel's loops
 are for both functions together, and `fn water_height` is asked some dozens of times a pixel: give its loops
 a fixed number of steps.
 

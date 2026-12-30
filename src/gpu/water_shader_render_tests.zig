@@ -233,6 +233,18 @@ fn flood(window: *first_use.Window) !void {
     try window.slab.world.setComponent(sea, components.Water, water);
 }
 
+/// The same world with flat water in the place of the file's.
+fn flatStill(window: *first_use.Window) !first_use.Shot {
+    const world = &window.slab.world;
+    const water = world.getComponentMut(world.entitiesWith(components.Water)[0], components.Water).?;
+    const own = water.*;
+    defer water.* = own;
+    water.setShader("");
+    water.clarity = 0;
+    water.color[3] = @min(water.color[3], @import("world_water.zig").most_opaque);
+    return window.still();
+}
+
 fn isFlooded(window: *first_use.Window) !bool {
     const shot = try window.shown();
     defer shot.deinit();
@@ -263,6 +275,11 @@ test "a window goes on without water of its own that a slow driver compiles, and
     // Whoever can take a picture later is told to.
     try testing.expect(renderer.water_shaders.isMaking(&window.slab.world));
     try testing.expect(try Slow.hasBegun());
+    // And the engine's own water, which nobody sees, is not made before it.
+    for (&renderer.pipeline.water.sides.values) |*side| {
+        const slots: []const @import("pipeline_builder.zig").Slot = @ptrCast(side);
+        for (slots) |*slot| try testing.expect(slot.order == null and slot.pipeline == null);
+    }
     Slow.end();
     try testing.expect(try floodsInTime(&window));
     try testing.expect(!renderer.water_shaders.isMaking(&window.slab.world));
@@ -271,7 +288,7 @@ test "a window goes on without water of its own that a slow driver compiles, and
     try testing.expectEqual(0, renderer.custom_failures);
 }
 
-test "a scene's first frame has its water, and a compiler that never ends holds up neither the scene nor its end" {
+test "a scene's first frame has its water, and with a compiler that never ends flat water, and neither the scene nor its end waits" {
     for ([_]bool{ false, true }) |ends_never| {
         var window: first_use.Window = undefined;
         try window.initOn(false);
@@ -283,6 +300,13 @@ test "a scene's first frame has its water, and a compiler that never ends holds 
         window.slab.renderer.water_shaders.first_frame_ms = if (ends_never) 20 else 60_000;
         try window.frame();
         try testing.expectEqual(!ends_never, try isFlooded(&window));
+        if (ends_never) {
+            const shown = try window.shown();
+            defer shown.deinit();
+            const flat = try flatStill(&window);
+            defer flat.deinit();
+            try testing.expectEqual(0, shown.furthest(flat));
+        }
         // The renderer goes, and the compiler is at work still.
         window.deinit();
         is_there = false;

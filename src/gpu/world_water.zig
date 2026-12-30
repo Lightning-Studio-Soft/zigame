@@ -7,11 +7,17 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
+const surface_layers = @import("../assets/surface_layers.zig");
 const forward = @import("forward_pipeline.zig");
+const lit_ahead = @import("lit_ahead.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
+const water_ahead = @import("water_ahead.zig");
+const water_coming = @import("water_coming.zig");
 const water_pipeline = @import("water_pipeline.zig");
 const water_rays = @import("water_rays.zig");
 const water_shader = @import("water_shader.zig");
 const world_camera = @import("world_camera.zig");
+const ResolvedMaterial = @import("world_materials.zig").ResolvedMaterial;
 const gpu_types = @import("gpu_types.zig");
 const culling = @import("culling.zig");
 const wading = @import("../water/water.zig");
@@ -51,6 +57,10 @@ const Look = struct {
     from_above: bool,
     /// Farther than any of it is.
     past: f32,
+    /// How much of it this picture shows, where a window went on without it before.
+    share: f32 = 1,
+    /// What the material of its flat grid is made of, for a share of less than all of it.
+    grid: struct { layers: surface_layers.LayerSet = .empty, surface: surface_pipeline.PartSet = .empty } = .{},
 
     /// Whether a file of the project's draws it.
     fn isOwn(self: *const Look) bool {
@@ -65,11 +75,17 @@ pub const Looks = struct {
     staging: ?*[wading.ripples.count]wading.ripples.Texel = null,
     /// The one the camera is in, drawn or not.
     under: ?Look = null,
+    /// What was there before the ones that are coming.
+    fade: water_coming.Fade = .{},
+    /// How many pictures the window has shown. One that is read back between two of them
+    /// is none of those.
+    shown: u64 = 0,
     /// The light of the sky on something small and white, `skyLight`.
     sky: [3]f32 = no_sky,
 
     pub fn deinit(self: *Looks, allocator: std.mem.Allocator) void {
         self.list.deinit(allocator);
+        self.fade.deinit();
         if (self.staging) |staging| allocator.destroy(staging);
     }
 
@@ -108,6 +124,101 @@ pub const Scene = struct {
     lights: []const GpuLight,
 };
 
+/// Whether the engine draws `water`: that of a file that doesn't compile too.
+fn isEngines(self: *const WorldRenderer, water: *const components.Water) bool {
+    return water.shader_len == 0 or self.water_shaders.gaveUp(water);
+}
+
+/// Whether `water`, which one sees into, can be drawn so in this frame. If not it is
+/// being made for the frames after (`water_ahead.zig`).
+pub fn isReady(self: *WorldRenderer, water: *const components.Water, surface: ?*const Surface) bool {
+    const owner = &self.pipeline;
+    const hdr = owner.picture_hdr;
+    if (water.shader_len > 0 and self.water_shaders.pipelineFor(self, water, hdr) == null) {
+        if (!self.water_shaders.gaveUp(water)) return false;
+        if (!water_ahead.isReady(owner, .over, hdr)) return false;
+    } else if (water.shader_len == 0 and !water_ahead.isReady(owner, .over, hdr)) return false;
+    // It comes over what stood in for it, which is to be blended by then.
+    if (!isOnItsWay(self, surface) or !surface.?.coming.getPtrConst(.over).solid) return true;
+    const blended = standInOf(owner, hdr, false);
+    if (owner.lit.standing(blended) != null) return true;
+    lit_ahead.expect(owner, blended);
+    return false;
+}
+
+/// Whether a picture of `world` that has to be whole would wait for some of its water now.
+/// That water is begun: a window that draws no frames asks for none.
+pub fn isMaking(self: *WorldRenderer, world: *const World) bool {
+    const hdr = self.pipeline.picture_hdr;
+    var is_making = false;
+    for (world.entitiesWith(components.Water)) |entity| {
+        const water = world.getComponent(entity, components.Water).?;
+        if (!water.isDeep()) continue;
+        self.water_shaders.ask(self, water, hdr);
+        if (isEngines(self, water) and water_ahead.isMaking(self, hdr)) is_making = true;
+    }
+    return is_making or self.water_shaders.isMaking(world);
+}
+
+/// What the flat grid is drawn with that stands in for water one sees into: as water one
+/// doesn't see into, or as the ground is, `solid`.
+pub fn standInOf(owner: *const forward.ForwardPipeline, hdr: bool, solid: bool) forward.LitVariant {
+    return .{ .toon = false, .holes = !solid, .skinned = false, .hdr = hdr, .translucent = !solid, .double_sided = false, .probes = owner.probes, .weather = if (solid) owner.weathered else .none, .soft_sun = owner.soft_sun };
+}
+
+/// What the grid of a water one sees into is made of. `deep`: the real one is drawn, over
+/// it as long as that comes.
+pub fn dress(self: *WorldRenderer, surface: *?*Surface, material: *ResolvedMaterial, deep: bool) !void {
+    material.params.alpha = @min(material.params.alpha, most_opaque);
+    if (!self.pipeline.watched or !self.pipeline.sparing) return;
+    const is_coming = isOnItsWay(self, surface.*);
+    if (deep and !is_coming) return;
+    const coming = (try surfaceOf(self, surface)).coming.getPtr(.over);
+    // It stays what it was when it began.
+    if (!is_coming) coming.solid = self.pipeline.lit.standing(standInOf(&self.pipeline, self.pipeline.picture_hdr, false)) == null;
+    if (!coming.solid) return;
+    material.params.alpha = if (deep) most_opaque else 1;
+    material.double_sided = false;
+}
+
+/// Whether the last frame that showed this water had something else in its place still.
+pub fn isOnItsWay(self: *const WorldRenderer, surface: ?*const Surface) bool {
+    const known = surface orelse return false;
+    return self.pipeline.watched and known.coming.getPtrConst(.over).left > 0;
+}
+
+/// This frame shows the flat grid of a `water` one is to see into, by its other side too
+/// before long.
+pub fn noteFlat(self: *WorldRenderer, water: *const components.Water, surface: *?*Surface) !void {
+    if (!self.pipeline.watched) return;
+    const known = try surfaceOf(self, surface);
+    known.coming.getPtr(.over).wait(self.looks.shown);
+    const hdr = self.pipeline.picture_hdr;
+    if (isEngines(self, water)) water_ahead.expectDive(&self.pipeline, hdr);
+    self.frame_rate.leaveOutWater(self);
+    // What the real one is to come over is made beside it, not after it.
+    if (known.coming.getPtr(.over).solid) lit_ahead.expect(&self.pipeline, standInOf(&self.pipeline, hdr, false));
+    // A scene's first frame has much to make as it is, and a later one little time.
+    while (prepareOne(self, hdr)) if (!self.pipeline.new_scene) break;
+}
+
+/// Have one more of the small things there that a frame with such water is drawn with; false
+/// when nothing is missing.
+fn prepareOne(self: *WorldRenderer, hdr: bool) bool {
+    const owner = &self.pipeline;
+    if (owner.water.prepareOne(owner, hdr) or self.looks.fade.prepareOne(owner, hdr)) return true;
+    // Without post-processing the frame is drawn on a copy of the screen (`WorldRenderer.render`).
+    return !hdr and owner.layered.prepareScreen(self.device, self.queue, owner.surface_format);
+}
+
+fn surfaceOf(self: *WorldRenderer, surface: *?*Surface) !*Surface {
+    if (surface.*) |there| return there;
+    const made = try self.allocator.create(Surface);
+    made.* = .{};
+    surface.* = made;
+    return made;
+}
+
 /// The `Water` on `entity` is water one sees into: it is `drawn`, and then its draw
 /// was queued last, or it is out of the picture, and the camera may be in it all the
 /// same. `surface` is its grid's, made here when it has none.
@@ -123,16 +234,12 @@ pub fn note(self: *WorldRenderer, surface: *?*Surface, world: *const World, enti
     // A project's own shader draws it as it likes.
     if (pending) |queued| if (queued.draw.custom != null) return;
     if (pending == null and !under) return;
-    if (surface.* == null) {
-        const made = try self.allocator.create(Surface);
-        made.* = .{};
-        surface.* = made;
-    }
+    const known = try surfaceOf(self, surface);
     const angle = finite(water.direction, 0) * (std.math.pi / 180.0);
     const middle = math.vec3(plane.middle[0], plane.middle[1], plane.middle[2]);
     const past = math.length3(middle - camera_pos)[0] + @sqrt(plane.half[0] * plane.half[0] + plane.half[1] * plane.half[1]) + 1;
-    const look: Look = .{
-        .surface = surface.*.?,
+    var look: Look = .{
+        .surface = known,
         .water = water,
         .color = .{ albedo[0], albedo[1], albedo[2], std.math.clamp(water.clarity, 0.01, 1000) },
         .look = .{ share(water.foam, 0.6) * breaks(water), std.math.clamp(finite(water.foam_width, 0.35), 0.01, 100), share(water.chop, 0.35), share(water.caustics, 0.6) },
@@ -148,14 +255,34 @@ pub fn note(self: *WorldRenderer, surface: *?*Surface, world: *const World, enti
         .from_above = eye[1] > 0,
         .past = past,
     };
-    if (under) self.looks.under = look;
+    const hdr = self.pipeline.picture_hdr;
+    if (!under) {
+        if (isEngines(self, water)) water_ahead.expectDive(&self.pipeline, hdr);
+    } else if (water_ahead.isReady(&self.pipeline, .under, hdr)) {
+        look.share = shareOf(self, known, .under);
+        self.looks.under = look;
+    } else known.coming.getPtr(.under).wait(self.looks.shown);
     const queued = pending orelse return;
+    look.share = shareOf(self, known, .over);
+    if (look.share < 1) {
+        look.grid = .{ .layers = queued.draw.layers, .surface = queued.draw.surface };
+        look.wetness *= look.share;
+    }
     try self.looks.list.append(self.allocator, look);
     // What flies over it is before it, wherever its middle is.
     queued.depth = past;
-    queued.draw.water = surface.*;
+    queued.draw.water = known;
     queued.draw.layers = .empty;
     queued.draw.surface = .empty;
+}
+
+/// How much of `side` of it this picture shows: all of it but in a window that went on
+/// without.
+fn shareOf(self: *WorldRenderer, surface: *Surface, side: water_pipeline.Side) f32 {
+    if (!self.pipeline.watched) return 1;
+    const there = surface.coming.getPtr(side).share(self.looks.shown);
+    if (there < 1) self.frame_rate.leaveOutWater(self);
+    return there;
 }
 
 /// How much of its foam a water has by its waves, 0 to 1: none where it is still, for
@@ -187,12 +314,23 @@ fn share(value: f32, otherwise: f32) f32 {
 /// And a camera that is under one with its surface out of the picture, straight down,
 /// has nothing to wait for.
 pub fn begin(self: *WorldRenderer, scene: Scene) void {
+    // A picture of a probe is none of the window's.
+    if (self.capturing) return;
+    if (self.pipeline.watched) self.looks.shown += 1;
+    if (!isComing(&self.looks)) self.looks.fade.rest();
     if (!self.looks.any()) return;
     for (self.looks.list.items) |*look| wetGround(self, look, scene);
     const under = &(self.looks.under orelse return);
     for (self.looks.list.items) |look| if (look.surface == under.surface) return;
     wetGround(self, under, scene);
     lookFromBelow(self, under, scene);
+}
+
+/// Whether this picture has something still of what was there before some water.
+fn isComing(looks: *const Looks) bool {
+    if (looks.under) |*under| if (under.share < 1) return true;
+    for (looks.list.items) |*look| if (look.share < 1) return true;
+    return false;
 }
 
 fn wetGround(self: *WorldRenderer, look: *const Look, scene: Scene) void {
@@ -226,7 +364,17 @@ pub fn drawAmong(self: *WorldRenderer, draws: []const forward.DrawCommand, scene
             takeBehind(self, scene);
             drawn = null;
         };
+        if (look.share < 1) {
+            var flat = draw;
+            flat.water = null;
+            flat.layers = look.grid.layers;
+            flat.surface = look.grid.surface;
+            // Into the copy: the picture itself would keep it wherever the real one is not.
+            self.pipeline.renderTranslucent(self.looks.fade.keep(&self.pipeline, scene.picture, scene.width, scene.height, scene.hdr), &.{flat}, scene.hdr);
+            count += 1;
+        }
         if (!drawSurface(self, look, scene, region)) continue;
+        if (look.share < 1) self.looks.fade.lay(&self.pipeline, scene.picture, look.share, scene.hdr);
         drawn = if (drawn) |changed| changed.with(region) else region;
         count += 1;
     };
@@ -250,7 +398,11 @@ fn drawSurface(self: *WorldRenderer, look: *const Look, scene: Scene, region: wa
     const pipelines = &self.pipeline.water;
     const numbers = numbersOf(self, look, scene);
     const own = self.water_shaders.pipelineFor(self, look.water, scene.hdr);
-    if (own == null and look.isOwn() and !self.water_shaders.gaveUp(look.water)) return false;
+    if (own == null) {
+        if (look.isOwn() and !self.water_shaders.gaveUp(look.water)) return false;
+        // Its file was refused just now, and the engine's is not there yet.
+        if (!water_ahead.isReady(&self.pipeline, .over, scene.hdr)) return false;
+    }
     const group = pipelines.groupOf(self.device, self.queue, look.surface, &numbers, water_shader.Files.picturesOf(self, look.water));
     defer wgpu.wgpuBindGroupRelease(group);
     pipelines.draw(&self.pipeline, scene.picture, own orelse pipelines.own(&self.pipeline, .over, scene.hdr), group, region);
@@ -260,10 +412,12 @@ fn drawSurface(self: *WorldRenderer, look: *const Look, scene: Scene, region: wa
 fn lookFromBelow(self: *WorldRenderer, under: *const Look, scene: Scene) void {
     const pipelines = &self.pipeline.water;
     takeBehind(self, scene);
+    if (under.share < 1) _ = self.looks.fade.keep(&self.pipeline, scene.picture, scene.width, scene.height, scene.hdr);
     const numbers = numbersOf(self, under, scene);
     const group = pipelines.groupOf(self.device, self.queue, under.surface, &numbers, water_shader.Files.picturesOf(self, under.water));
     defer wgpu.wgpuBindGroupRelease(group);
     pipelines.passes.drawBelow(&self.pipeline, scene.picture, group, scene.hdr);
+    if (under.share < 1) self.looks.fade.lay(&self.pipeline, scene.picture, under.share, scene.hdr);
 }
 
 fn takeBehind(self: *WorldRenderer, scene: Scene) void {
@@ -440,6 +594,7 @@ test {
     _ = @import("water_wade_render_tests.zig");
     _ = @import("water_below_render_tests.zig");
     _ = @import("water_below.zig");
+    _ = water_coming;
     _ = @import("water_rays.zig");
     _ = @import("water_shader.zig");
 }
