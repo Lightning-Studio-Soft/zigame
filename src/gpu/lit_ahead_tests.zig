@@ -699,11 +699,12 @@ fn pond(window: *Window, name: []const u8, x: f32, shader: []const u8) !void {
     try window.slab.world.setComponent(entity, components.Water, water);
 }
 
-test "the water of a scene is made with the rest before its first frame, the engine's from over it and from in it, and a project's own" {
+test "the water of a scene is made with the rest before the first frame of a run that is measured, the engine's from over it and from in it, and a project's own" {
     var window: Window = undefined;
     try window.initOn(true);
     defer window.deinit();
     const renderer = &window.slab.renderer;
+    renderer.measured = true;
     const own = "assets/lava.wgsl";
     try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = own, .data = "fn water(in: Water) -> vec4<f32> { return vec4<f32>(water_shaded(in).rgb + vec3<f32>(0.3, 0.05, 0.0), select(0.0, 1.0, in.met)); }\n" });
     try pond(&window, "Pond", -0.5, "");
@@ -727,6 +728,7 @@ test "water that is refused takes nothing with it that was made beside it" {
     try window.initOn(true);
     defer window.deinit();
     const renderer = &window.slab.renderer;
+    renderer.measured = true;
     try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/refused.wgsl", .data = "override strength: f32;\nfn water(in: Water) -> vec4<f32> { return vec4<f32>(in.color * strength, 1.0); }\n" });
     try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/plain.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n" });
     var look = gray;

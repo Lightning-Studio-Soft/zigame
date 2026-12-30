@@ -35,6 +35,7 @@ const world_lighting = @import("world_lighting.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
 const world_surface = @import("world_surface.zig");
+const world_water = @import("world_water.zig");
 
 const Entity = world_mod.Entity;
 const Material = components.MaterialComponent;
@@ -107,13 +108,20 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     walk.gather(world) catch {};
     // First, so that they are made beside all else.
     const kinds = [2]bool{ walk.pictures.begins(false), walk.pictures.begins(true) };
+    // Where the driver compiles slowly a window's first frame has the processors to itself, and
+    // water is begun after it.
+    const water_later = wait and !seen and self.pipeline.sparing and !self.measured;
     for (walk.worlds.items) |one| {
         self.screen_shaders.warm(self, one, false);
-        self.water_shaders.warm(self, one, kinds, false);
+        if (!water_later) self.water_shaders.warm(self, one, kinds, false);
     }
     // What another scene might have been drawn with next is not this one's.
     if (!seen) self.pipeline.ahead.expected = .empty;
     walk.go();
+    // In a window's first frame flat water stands in for it, but where the driver has it kept.
+    const waits_for_water = wait and !seen and !self.pipeline.sparing and !self.measured;
+    const water_ends = water_ahead.now() + @as(i96, self.pipeline.water.first_frame_ms) * std.time.ns_per_ms;
+    if (waits_for_water and walk.has_water) water_ahead.order(&self.pipeline, kinds);
     self.warmKept(walk.counted.draws, walk.counted.triangles, walk.pictures.moving);
     self.warmShadowMaps();
     // Where the driver compiles slowly no picture waits for the fog's blocks: the first frame has them made.
@@ -124,10 +132,11 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     }
     if (walk.plain.items.len > 0) self.pipeline.ensureLitTogether(walk.plain.items);
     walk.makeShown();
-    if (self.pipeline.sparing) builder.finishNeeded() else builder.finish();
+    if (self.pipeline.sparing) builder.finishNeeded() else builder.finishScene();
     if (blocks) if (self.air.?.air.coming) |coming| coming.finish();
     self.screen_shaders.warm(self, world, true);
-    self.water_shaders.warm(self, world, kinds, true);
+    if (!water_later) self.water_shaders.warm(self, world, kinds, true);
+    if (waits_for_water and walk.has_water) water_ahead.waitFor(&self.pipeline, self.allocator, kinds, water_ends);
 }
 
 /// What the things of a scene are drawn into.
@@ -365,8 +374,10 @@ const Walk = struct {
             if (several) material.surface = .{} else world_surface.putWear(renderer, thing.overrides, &material);
             self.ask(&thing, &material, .{ .ground = several });
         }
-        if (self.own and renderer.pipeline.sparing) for (world.entitiesWith(components.Water)) |entity| {
-            self.has_water = self.has_water or water_ahead.isEngines(world.getComponent(entity, components.Water).?);
+        if (self.own) for (world.entitiesWith(components.Water)) |entity| {
+            const water = world.getComponent(entity, components.Water).?;
+            self.has_water = self.has_water or water_ahead.isEngines(water);
+            if (water.isDeep()) self.expectStandIn();
         };
         for (world.entitiesWith(components.Cloth)) |entity| {
             const cloth = world.getComponent(entity, components.Cloth).?;
@@ -519,7 +530,7 @@ const Walk = struct {
         const kinds = [2]bool{ self.pictures.begins(false), self.pictures.begins(true) };
         // With no memory for them the frame makes them.
         const makings: []custom_ahead.Making = custom_ahead.begin(renderer, self.arena, self.shaders.items, kinds, self.pictures.mirrors > 0) catch &.{};
-        const waters: []water_ahead.Making = if (self.has_water) water_ahead.begin(renderer, self.arena, kinds) catch &.{} else &.{};
+        const waters: []water_ahead.Making = if (self.has_water and renderer.measured) water_ahead.begin(renderer, self.arena, kinds) catch &.{} else &.{};
         lit_ahead.makeWith(&renderer.pipeline, &self.shown, makings, waters);
         const refused = custom_ahead.anyRefused(makings) or water_ahead.anyRefused(waters);
         water_ahead.end(waters, refused);
@@ -527,6 +538,17 @@ const Walk = struct {
         // The only glossy thing in view may have a shader of its own.
         if (mirrors and self.pictures.mirrors > 0 and renderer.reflections == null)
             renderer.reflections = .init(renderer.device, renderer.queue);
+    }
+
+    /// What a window draws in the place of water one sees into where the driver compiles slowly:
+    /// what most of a scene's ground is drawn with too.
+    fn expectStandIn(self: *Walk) void {
+        const owner = &self.renderer.pipeline;
+        if (!owner.sparing or self.renderer.measured) return;
+        for ([_]bool{ false, true }) |hdr| if (self.pictures.begins(hdr)) {
+            self.shown.set(lit_ahead.placeOf(world_water.standInOf(owner, hdr, true)));
+            lit_ahead.expect(owner, world_water.standInOf(owner, hdr, false));
+        };
     }
 
     /// Note the plain pipeline of such a mesh and its twin, for when it starts

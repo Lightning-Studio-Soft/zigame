@@ -234,6 +234,32 @@ pub const Builder = struct {
         if (slot.order) |order| order.stood_for = true;
     }
 
+    /// Have `slot` made beside the frames, before all else that is kept back, or `at_once`.
+    /// Whether it is there: whoever asks goes on without, however long it takes.
+    pub fn without(self: *Builder, slot: *Slot, recipe: Recipe, at_once: bool) bool {
+        if (slot.pipeline != null) return true;
+        const order = slot.order orelse blk: {
+            const later = self.later;
+            defer self.later = later;
+            self.later = true;
+            const sent = self.send(slot, recipe) orelse {
+                self.now(slot, recipe);
+                return true;
+            };
+            const orders = self.orders.items;
+            for (orders, 0..) |other, index| if (!other.handed and !other.stood_for) {
+                std.mem.rotate(*Order, orders[index..], orders.len - index - 1);
+                break;
+            };
+            sent.stood_for = true;
+            break :blk sent;
+        };
+        if (at_once and !order.handed) self.hand(order);
+        if (!order.done) return false;
+        self.require(slot);
+        return slot.pipeline != null;
+    }
+
     /// Whether something else stands in for one of those still.
     pub fn standsFor(self: *const Builder) bool {
         for (self.orders.items) |order| if (order.stood_for and !order.done and !order.unwanted) return true;
@@ -327,6 +353,18 @@ pub const Builder = struct {
             left -= 1;
             const order = self.orders.items[left];
             if (order.isAskedFor()) self.wait(order);
+        }
+    }
+
+    /// `finish` for a scene's first frame, which has flat water in the place of water one sees
+    /// into until that is made (`water_ahead.zig`).
+    pub fn finishScene(self: *Builder) void {
+        self.handOut(std.math.maxInt(usize));
+        var left = self.orders.items.len;
+        while (left > 0) {
+            left -= 1;
+            const order = self.orders.items[left];
+            if (order.isAskedFor() and order.recipe != .water) self.wait(order);
         }
     }
 

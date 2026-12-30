@@ -21,6 +21,7 @@ const submit = @import("submit.zig");
 const sun_asks = @import("sun_asks.zig");
 const ripples = @import("../water/ripples.zig");
 const water_below = @import("water_below.zig");
+const water_coming = @import("water_coming.zig");
 const math = @import("../math/vec.zig");
 const Plane = @import("../water/plane.zig").Plane;
 const Wave = @import("../components/water.zig").Wave;
@@ -146,6 +147,8 @@ pub const Surface = struct {
     /// What its current was and where what drifts on it had come to by then, so that
     /// a current that turns moves nothing at once (`Drift`).
     drift: Drift = .{},
+    /// How far each side of it has come, where a window went on without.
+    coming: std.EnumArray(Side, water_coming.Coming) = .initFill(.{}),
 
     pub fn deinit(self: *Surface) void {
         if (self.numbers) |buffer| wgpu.wgpuBufferRelease(buffer);
@@ -225,6 +228,8 @@ pub const WaterPipelines = struct {
     made: ?Made = null,
     /// The engine's own: `[light probes][hdr][soft sun]` of each side.
     sides: std.EnumArray(Side, [2][2][2]pipeline_builder.Slot) = .initFill(@splat(@splat(@splat(.{})))),
+    /// How long a scene's first frame waits for it, where the driver is quick.
+    first_frame_ms: u32 = 1000,
     /// The wet ground and the picture from below (`water_below.zig`).
     passes: water_below.Passes = .{},
     /// Pictures since something was looked at through water.
@@ -249,6 +254,12 @@ pub const WaterPipelines = struct {
         /// The picture behind the water, and how far off it is.
         light: ?screen_pass.Surface = null,
         depth: ?screen_pass.Surface = null,
+
+        fn behindPipeline(self: *Made, device: wgpu.WGPUDevice, encoded: bool) wgpu.WGPURenderPipeline {
+            const pipeline = &self.behind[@intFromBool(encoded)];
+            if (pipeline.* == null) pipeline.* = screen_pass.createPipeline(device, "water_behind", behind_src, self.behind_layout, "vs_kept", if (encoded) "fs_kept_shown" else "fs_kept", &.{ light_format, depth_format });
+            return pipeline.*.?;
+        }
 
         /// The groups every pipeline of water is made over.
         pub fn layouts(self: *const Made, scene: wgpu.WGPUBindGroupLayout) [4]wgpu.WGPUBindGroupLayout {
@@ -309,11 +320,66 @@ pub const WaterPipelines = struct {
         return &self.sides.getPtr(side)[@intFromBool(owner.probes)][@intFromBool(hdr)][@intFromBool(owner.soft_sun)];
     }
 
-    /// The pipeline of the engine's own water. When the sun turns soft in play the one for
-    /// a hard sun draws until this one is there, and no frame waits.
+    fn slotAt(self: *WaterPipelines, side: Side, probes: bool, hdr: bool, soft_sun: bool) *pipeline_builder.Slot {
+        return &self.sides.getPtr(side)[@intFromBool(probes)][@intFromBool(hdr)][@intFromBool(soft_sun)];
+    }
+
+    /// The one that is there and least unlike what the frame asks for, or null: there is none yet.
+    fn nearest(self: *WaterPipelines, owner: *const ForwardPipeline, side: Side, hdr: bool) ?struct { probes: bool, soft_sun: bool } {
+        for ([_]bool{ owner.probes, !owner.probes }) |probes| for ([_]bool{ owner.soft_sun, !owner.soft_sun }) |soft_sun| {
+            if (self.slotAt(side, probes, hdr, soft_sun).pipeline != null) return .{ .probes = probes, .soft_sun = soft_sun };
+        };
+        return null;
+    }
+
+    /// Whether a frame has something to draw the engine's own water with, and waits for no
+    /// compiler (`own`).
+    pub fn has(self: *WaterPipelines, owner: *const ForwardPipeline, side: Side, hdr: bool) bool {
+        return self.nearest(owner, side, hdr) != null;
+    }
+
+    /// Whether some form of it is being made. One that is ready is taken over.
+    pub fn anyOrdered(self: *WaterPipelines, owner: *ForwardPipeline, side: Side, hdr: bool) enum { none, making, made } {
+        var is_making = false;
+        for ([_]bool{ false, true }) |probes| for ([_]bool{ false, true }) |soft_sun| {
+            const slot = self.slotAt(side, probes, hdr, soft_sun);
+            const order = slot.order orelse continue;
+            if (!order.done) {
+                is_making = true;
+                continue;
+            }
+            owner.builder.require(slot);
+            if (slot.pipeline != null) return .made;
+        };
+        return if (is_making) .making else .none;
+    }
+
+    /// The pipeline of the engine's own water. When the sun turns soft in play or light begins
+    /// to bounce, the one from before draws until this one is there. No frame that a person
+    /// watches waits, a scene's first neither.
     pub fn own(self: *WaterPipelines, owner: *ForwardPipeline, side: Side, hdr: bool) wgpu.WGPURenderPipeline {
-        const other = &self.sides.getPtr(side)[@intFromBool(owner.probes)][@intFromBool(hdr)][@intFromBool(!owner.soft_sun)];
-        return owner.eitherOf(self.slotOf(owner, side, hdr), other, owner.soft_sun, .{ .water = self.recipeOf(owner, side, hdr) });
+        const slot = self.slotOf(owner, side, hdr);
+        const recipe = pipeline_builder.Recipe{ .water = self.recipeOf(owner, side, hdr) };
+        const other = self.nearest(owner, side, hdr) orelse return owner.eitherOf(slot, null, true, recipe);
+        const stands_in = self.slotAt(side, other.probes, hdr, other.soft_sun);
+        // One for a wide sun draws a hard one too, and goes on.
+        const missed = other.probes != owner.probes or owner.soft_sun;
+        if (!owner.watched) return owner.eitherOf(slot, stands_in, missed, recipe);
+        if (slot.pipeline == null and missed) _ = owner.builder.without(slot, recipe, !owner.sparing);
+        return slot.pipeline orelse stands_in.pipeline;
+    }
+
+    /// Have one more of the small things there that water is drawn with, while flat water
+    /// stands in: made together they are a halt of the frame that shows the first of it.
+    /// False when there is nothing left.
+    pub fn prepareOne(self: *WaterPipelines, owner: *const ForwardPipeline, hdr: bool) bool {
+        const made = self.ensureMade(owner);
+        if (made.behind[@intFromBool(!hdr)] == null) {
+            _ = made.behindPipeline(owner.device, !hdr);
+        } else if (!self.passes.hasWet(hdr)) {
+            _ = self.passes.wetOne(owner, hdr);
+        } else return false;
+        return true;
     }
 
     pub fn recipeOf(self: *WaterPipelines, owner: *const ForwardPipeline, side: Side, hdr: bool) Recipe {
@@ -337,12 +403,11 @@ pub const WaterPipelines = struct {
         self.idle = 0;
         const light = screen_pass.Surface.ensure(&made.light, device, width, height, light_format, "water_behind");
         const far = screen_pass.Surface.ensure(&made.depth, device, width, height, depth_format, "water_behind_depth");
-        const pipeline = &made.behind[@intFromBool(encoded)];
-        if (pipeline.* == null) pipeline.* = screen_pass.createPipeline(device, "water_behind", behind_src, made.behind_layout, "vs_kept", if (encoded) "fs_kept_shown" else "fs_kept", &.{ light_format, depth_format });
+        const pipeline = made.behindPipeline(device, encoded);
         const group = screen_pass.createGroup(device, "water_behind", made.behind_layout, &.{ .{ .view = picture }, .{ .view = depth } });
         defer wgpu.wgpuBindGroupRelease(group);
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = screen_pass.label("water_behind") });
-        screen_pass.draw(encoder, "water_behind", pipeline.*.?, group, &.{ light.view, far.view });
+        screen_pass.draw(encoder, "water_behind", pipeline, group, &.{ light.view, far.view });
         submit.submitEncoder(owner.queue, encoder, "water_behind");
     }
 

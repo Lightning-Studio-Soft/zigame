@@ -351,7 +351,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     if (renderer.frame_size.resized()) try list.use("the scene at its own resolution", .{ post.hdr, pipeline.depth_texture, screen });
     // What was not counted above.
     try list.use("the picture before its effects", .{ post.hdr, post.ldr, pipeline.depth_texture, screen });
-    if (pipeline.water.made) |*made| try list.use("what is seen through water", .{ made.light, made.depth, made.calm, pipeline.water.passes.buffers() });
+    if (pipeline.water.made) |*made| try list.use("what is seen through water", .{ made.light, made.depth, made.calm, pipeline.water.passes.buffers(), renderer.looks.fade.before });
     try effects(list, renderer);
     try effectFiles(list, renderer);
     try sky(list, renderer);
