@@ -1510,7 +1510,8 @@ test "light_follow: a recess in a wall is as dark as traced from close by, and n
     // Only the finest probes know of what is as small as that. Theirs surely see it and those of the
     // next level don't: with all of them in one sum its back was dark from one picture to the next.
     // One of them stands before it, a little to this side or that as its first rays tell it, and by that its back is lighter or
-    // darker from afar: how much darker it grows is the mean of several starts.
+    // darker from afar: how much darker it grows is the mean of several starts. So is the most that it does in one picture, for a texel
+    // may have its light from the picture before: three in four do, and where they all ask again as it changes they catch up at once.
     const starts = [_]u16{ 0, 331, 662 };
     const deep = 0.4;
     const beside = struct {
@@ -1523,6 +1524,7 @@ test "light_follow: a recess in a wall is as dark as traced from close by, and n
     for ([_]Quality{ .medium, .high }) |quality| {
         var first: f64 = 0;
         var last: f64 = 0;
+        var most: f64 = 0;
         for (starts) |start| {
             const now = try Live.init();
             defer now.deinit();
@@ -1538,14 +1540,18 @@ test "light_follow: a recess in a wall is as dark as traced from close by, and n
             try now.daylight(quality);
             const seen = try Approach.walk(now, math.vec3(-3.2, 1, -10), 8, 3, beside.share);
             lab.say("recess {t} from {d}: {d:.3} of the wall beside it from 8 m, {d:.3} from 3 m; {d:.3} of that at most in a picture, {d:.2} m away\n", .{ quality, start, seen.first, seen.last, seen.most, seen.where });
-            evenly = evenly and seen.most < 0.04;
+            evenly = evenly and seen.most < 0.05;
+            most += seen.most / starts.len;
             first += seen.first / starts.len;
             last += seen.last / starts.len;
         }
-        lab.say("recess {t}: {d:.3} of the wall beside it from 8 m, {d:.3} from 3 m, on average\n", .{ quality, first, last });
+        lab.say("recess {t}: {d:.3} of the wall beside it from 8 m, {d:.3} from 3 m, and {d:.3} at most in a picture, on average\n", .{ quality, first, last, most });
         // Traced it has 0.825 of the wall from 8 m and from 3 m. From close by it has to be as dark as that, or this would say
         // nothing. From afar it may be lighter: at `high` one of the starts still finds it as light as the wall.
-        evenly = evenly and @abs(last - 0.825) < 0.04;
+        // At `high` it grows darker by 0.030 at most in a picture where every texel asks, and by 0.041 where one in four does: one that
+        // takes over what it had catches up in one step.
+        const limit: f64 = if (quality == .high) 0.045 else 0.03;
+        evenly = evenly and @abs(last - 0.825) < 0.04 and most < limit;
     }
     try testing.expect(evenly);
 }

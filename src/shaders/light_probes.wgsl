@@ -272,6 +272,12 @@ fn probe_within(level: f32, position: vec3<f32>) -> f32 {
     return saturate(min(min(left.x, left.y), left.z) / PROBE_FADE);
 }
 
+// How far a place is past the last level, 0 to 1. The place alone tells it, before anybody asks: where it is past at all the
+// plain looks (`PROBE_PLAIN`) have no answer.
+fn probe_past(position: vec3<f32>) -> f32 {
+    return 1.0 - probe_within(env.probe_size.w - 1.0, position);
+}
+
 // The place nearest to `position` where a level ends. A level that draws in still has its probes: a roof just past that
 // asks where it is, and nothing stands for it.
 fn probe_last_place(level: f32, position: vec3<f32>) -> vec3<f32> {
