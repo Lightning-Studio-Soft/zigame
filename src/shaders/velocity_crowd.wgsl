@@ -103,7 +103,7 @@ fn vs_velocity_card(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
         axis_z = vec3<f32>(hx, 0.0, hz);
     }
     let center = placed.position + vec3<f32>(0.0, crowd.atlas.w, 0.0);
-    let to_camera = normalize(crowd.camera.xyz - center);
+    let to_camera = crowd_to_eye(center);
     let yaw = atan2(dot(to_camera, axis_x), dot(to_camera, axis_z));
     let pitch = asin(clamp(to_camera.y, 0.0, 1.0));
     let forward = vec3<f32>(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));

@@ -97,6 +97,15 @@ pub inline fn splat3(value: f32) Vec {
 pub const identity = zm.identity;
 pub const mul = zm.mul;
 pub const transpose = zm.transpose;
+/// Where the eye of the camera at `place` is, and 1. Without perspective it sees every point from a
+/// place of its own: then the way to it, which is the same everywhere, and 0. So
+/// `normalize(eye.xyz - point * eye.w)` in a shader is the way from `point` to the eye.
+pub fn eyeOf(view_proj: Mat, place: Vec) [4]f32 {
+    if (view_proj[0][3] != 0 or view_proj[1][3] != 0 or view_proj[2][3] != 0) return .{ place[0], place[1], place[2], 1 };
+    const back = normalize3(vec3(-view_proj[0][2], -view_proj[1][2], -view_proj[2][2]));
+    return .{ back[0], back[1], back[2], 0 };
+}
+
 pub const lookAtRh = zm.lookAtRh;
 /// A view matrix from a DIRECTION rather than from a target point.
 ///

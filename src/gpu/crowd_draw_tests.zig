@@ -332,6 +332,10 @@ test "crowd draw: the frame's cull carries the sun's direction, the camera's axi
     const params = crowd_draw.paramsFor(cube_box, &cull, 10, 0, 16, 64);
     try expectEqual(@as(f32, 1), params.slices[3]);
     try expectApproxEqAbs(frame.camera_forward[2], params.slices[2], 1e-6);
+    // Its cards face the camera, and without perspective all of them the same way.
+    try expectEqual([4]f32{ 0, 10, 10, 1 }, params.eye);
+    const flat = crowd_draw.cullFor(zm.mul(view, zm.orthographicRh(20, 20, 0.1, 100)), math.vec3(0, 10, 10), &frame, &.{}, 0, true);
+    for (crowd_draw.paramsFor(cube_box, &flat, 10, 0, 16, 64).eye, [4]f32{ 0, @sqrt(0.5), @sqrt(0.5), 0 }) |lane, wanted| try expectApproxEqAbs(wanted, lane, 1e-6);
     try expectEqual(@as(f32, -2), params.sun[3]);
     try expectApproxEqAbs(@as(f32, 50), params.cascade_slabs[1][1], 0.06);
     // Switched off, the shader keeps every caster in each cascade's volume.

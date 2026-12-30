@@ -3599,7 +3599,9 @@ of "rotation about Z" — a 2D game only ever rotates about Z, but nothing stops
 matrix scales its geometry. `pivot` (0..1, default the centre) moves where `Transform.position`
 sits within the quad. `billboard = true` swaps this for a camera-facing basis, computed in
 the shader every frame from the way to the eye (`scene_to_eye`, the same construction `particles.wgsl` already
-uses) — for a sprite dropped into an otherwise-3D scene. A `Tilemap`'s cells use the *same*
+uses) — for a sprite dropped into an otherwise-3D scene. Without perspective that way is the same everywhere, and
+the passes that work something out about such a quad (its motion, a crowd card's shadow) turn it the same way;
+`gpu/eye_scan_tests.zig` finds a shader that turns to where the camera is. A `Tilemap`'s cells use the *same*
 basis construction (`world_sprites.spriteWorldBasis`, shared by the `Sprite` and `Tilemap`
 loops inside `collectSprites`): cell
 `(col, row)` of the parsed file sits at local offset `(col * cell_size.x, (height - 1 - row) *

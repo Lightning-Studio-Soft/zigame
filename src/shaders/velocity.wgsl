@@ -23,7 +23,8 @@ struct VelocityUniforms {
     before: mat4x4<f32>,
     // .x this frame's clock, .y the last frame's; .zw the picture's size.
     clocks: vec4<f32>,
-    // Where the camera is, and where it was.
+    // Where the camera is, and where it was; one without perspective is a way to it
+    // and no place, with .w at 0 (`eyeOf` in `math/vec.zig`).
     eye: vec4<f32>,
     eye_before: vec4<f32>,
 };

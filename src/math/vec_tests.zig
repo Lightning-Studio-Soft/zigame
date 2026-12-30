@@ -92,6 +92,15 @@ test "matToColMajor keeps zmath rows as GPU columns" {
     try expect(moved[15] == 1.0);
 }
 
+test "the eye of a camera is its place, and without perspective the way to it" {
+    const place = math.vec3(3, 4, 5);
+    const view = math.lookToRh(math.vec4(3, 4, 5, 1), math.vec4(0, -0.6, -0.8, 0), math.vec4(0, 1, 0, 0));
+    const near = math.eyeOf(math.mul(view, math.perspectiveFovRh(1, 1.5, 0.1, 100)), place);
+    try std.testing.expectEqual([4]f32{ 3, 4, 5, 1 }, near);
+    const flat = math.eyeOf(math.mul(view, math.orthographicOffCenterRh(-8, 8, 4, -4, 0.1, 100)), place);
+    for (flat, [4]f32{ 0, 0.6, 0.8, 0 }) |lane, wanted| try expectApprox(wanted, lane, 1e-6);
+}
+
 test "matToBytes produces 64 bytes" {
     const m = math.identity();
     const bytes = math.matToBytes(m);

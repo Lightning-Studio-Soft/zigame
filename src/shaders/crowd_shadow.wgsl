@@ -131,7 +131,7 @@ fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i
     // The unit's own card, as `vs_impostor` stands it: facing the camera
     // (from below, a side cell), as big as the unit's box seen that way. How
     // far its corners reach along the light is how far the quad steps back.
-    let to_camera = normalize(crowd.camera.xyz - unit_center);
+    let to_camera = crowd_to_eye(unit_center);
     let yaw = atan2(dot(to_camera, axis_x), dot(to_camera, axis_z));
     let pitch = asin(clamp(to_camera.y, 0.0, 1.0));
     let card_forward = vec3<f32>(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));

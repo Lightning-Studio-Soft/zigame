@@ -49,8 +49,9 @@ const QUAD = array<vec2<f32>, 4>(
 
 // A corner of a quad in the world; one whose `center.w` is 1 faces the camera at
 // `eye` (`vs_main` of `sprites.wgsl`).
-fn corner_at(corner: vec2<f32>, center: vec4<f32>, right: vec3<f32>, up: vec3<f32>, eye: vec3<f32>) -> vec4<f32> {
-    let to_camera = (eye - center.xyz) / max(length(eye - center.xyz), 0.0001);
+fn corner_at(corner: vec2<f32>, center: vec4<f32>, right: vec3<f32>, up: vec3<f32>, eye: vec4<f32>) -> vec4<f32> {
+    let to_eye = eye.xyz - center.xyz * eye.w;
+    let to_camera = to_eye / max(length(to_eye), 0.0001);
     let steep = abs(to_camera.y) > 0.999;
     let side = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), steep), to_camera));
     let faces = center.w > 0.5;
@@ -63,8 +64,8 @@ fn corner_at(corner: vec2<f32>, center: vec4<f32>, right: vec3<f32>, up: vec3<f3
 fn vs_velocity_sprite(in: SpriteIn) -> SpriteOut {
     let corner = QUAD[in.vertex_index];
     let placed = velocity_out(
-        corner_at(corner, in.center, in.right.xyz, in.up.xyz, motion.eye.xyz),
-        corner_at(corner, in.center_before, in.right_before.xyz, in.up_before.xyz, motion.eye_before.xyz),
+        corner_at(corner, in.center, in.right.xyz, in.up.xyz, motion.eye),
+        corner_at(corner, in.center_before, in.right_before.xyz, in.up_before.xyz, motion.eye_before),
     );
     var out: SpriteOut;
     out.clip_position = placed.clip_position;

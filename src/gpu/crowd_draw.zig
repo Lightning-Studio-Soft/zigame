@@ -106,6 +106,8 @@ pub const Params = extern struct {
     /// mid-distance mesh's distance, w how far a mid-distance unit still
     /// casts its own mesh's shadow (past it, its card's quad).
     act_more: [4]f32 = @splat(0),
+    /// The camera again, 1; the way to one without perspective, 0 (`math.eyeOf`).
+    eye: [4]f32 = .{ 0, 0, 0, 1 },
     /// What the units attack, nearest the camera first: two vec4 each —
     /// (centre x, centre z, half x, half z; half z below 0 for a disc of
     /// radius half x) and the footprint's turn (x and z of the box's own X
@@ -114,7 +116,7 @@ pub const Params = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Params) == (20 + 6 + 6 + max_cascades * 7 + max_spheres + max_attackables * 2) * 16);
+    std.debug.assert(@sizeOf(Params) == (21 + 6 + 6 + max_cascades * 7 + max_spheres + max_attackables * 2) * 16);
 }
 
 /// The most attackables whose reach a crowd's units show their attack in,
@@ -220,6 +222,8 @@ pub const Cull = struct {
     /// The camera frustum, normalised planes.
     planes: [6][4]f32 = @splat(.{ 0, 0, 0, 1 }),
     camera: [3]f32 = .{ 0, 0, 0 },
+    /// `Params.eye`.
+    eye: [4]f32 = .{ 0, 0, 0, 1 },
     cascade_count: u32 = 0,
     cascade_planes: [max_cascades][6][4]f32 = @splat(@splat(.{ 0, 0, 0, 1 })),
     under: Under = .{},
@@ -298,7 +302,7 @@ pub fn cascadeSlabs(frame: *const shadow_system.ShadowFrameData) [max_cascades][
 /// passes will draw them, and the reach of every point light with a cube map
 /// and every spot with a map.
 pub fn cullFor(view_proj: Mat, camera: Vec, frame: *const shadow_system.ShadowFrameData, lights: []const GpuLight, time: f32, enabled: bool) Cull {
-    var cull = Cull{ .enabled = enabled, .camera = .{ camera[0], camera[1], camera[2] }, .time = time };
+    var cull = Cull{ .enabled = enabled, .camera = .{ camera[0], camera[1], camera[2] }, .eye = math.eyeOf(view_proj, camera), .time = time };
     cull.planes = normalizedPlanes(culling.Frustum.fromViewProj(view_proj));
     if (frame.has_directional) {
         cull.cascade_count = @min(frame.cascade_count, max_cascades);
@@ -1727,6 +1731,7 @@ pub fn paramsFor(look: Look, cull: *const Cull, rows: u32, followers: u32, capac
     params.size[2] = reach_body + bob;
     params.inverse[2] = reach_centre[1];
     params.camera = .{ cull.camera[0], cull.camera[1], cull.camera[2], cull.time };
+    params.eye = cull.eye;
     params.planes = cull.planes;
     for (0..max_cascades) |cascade| {
         for (0..6) |plane| params.cascade_planes[cascade * 6 + plane] = cull.cascade_planes[cascade][plane];

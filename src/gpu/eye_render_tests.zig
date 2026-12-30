@@ -6,6 +6,10 @@ const components = @import("../components/mod.zig");
 const fixture = @import("sky_stage_fixture.zig");
 const headless = @import("headless.zig");
 const support = @import("render_test_support.zig");
+const scenes = @import("motion_scenes.zig");
+const velocity = @import("velocity_render_tests.zig");
+const world_renderer = @import("world_renderer.zig");
+const math = @import("../math/vec.zig");
 
 const allocator = std.testing.allocator;
 const tall = 135;
@@ -53,32 +57,47 @@ test "eye: without perspective smooth ground shines as evenly as through a very 
     try std.testing.expect(all);
 }
 
-test "eye: no shader but one works out the way to the eye from where the camera is" {
-    const sources = [_]struct { []const u8, []const u8 }{
-        .{ "pbr.wgsl", @embedFile("../shaders/pbr.wgsl") },
-        .{ "pbr_layers.wgsl", @embedFile("../shaders/pbr_layers.wgsl") },
-        .{ "pbr_surface.wgsl", @embedFile("../shaders/pbr_surface.wgsl") },
-        .{ "custom_material.wgsl", @embedFile("../shaders/custom_material.wgsl") },
-        .{ "decals_lit.wgsl", @embedFile("../shaders/decals_lit.wgsl") },
-        .{ "decal_surface_deep.wgsl", @embedFile("../shaders/decal_surface_deep.wgsl") },
-        .{ "reflection_surface.wgsl", @embedFile("../shaders/reflection_surface.wgsl") },
-        .{ "fur_light.wgsl", @embedFile("../shaders/fur_light.wgsl") },
-        .{ "frame_views.wgsl", @embedFile("../shaders/frame_views.wgsl") },
-        .{ "crowd_vs.wgsl", @embedFile("../shaders/crowd_vs.wgsl") },
-        .{ "particles.wgsl", @embedFile("../shaders/particles.wgsl") },
-        .{ "sprites.wgsl", @embedFile("../shaders/sprites.wgsl") },
-    };
-    var own: usize = 0;
-    for (sources) |source| {
-        try std.testing.expect(std.mem.indexOf(u8, source[1], "scene_to_eye(") != null);
-        var lines = std.mem.splitScalar(u8, source[1], '\n');
-        var number: usize = 0;
-        while (lines.next()) |line| {
-            number += 1;
-            if (std.mem.indexOf(u8, line, "normalize(scene.camera_pos") == null) continue;
-            own += 1;
-            std.debug.print("{s}:{d}: {s}\n", .{ source[0], number, std.mem.trim(u8, line, " ") });
-        }
+/// The pixels of `mover`, `aside` metres beside the picture's middle, that are drawn, and those where the
+/// motion pass (`velocity_pass.zig`) and the picture don't agree that it is there.
+fn followed(mover: scenes.Mover, mode: components.ProjectionMode, aside: f32) ![2]usize {
+    const device = try headless.sharedDevice();
+    var scene = try scenes.Scene.init(mover, .{ .motion_blur = 1 });
+    defer scene.deinit();
+    if (mover == .sprite) scene.world.getComponentMut(scene.thing, components.Sprite).?.billboard = true;
+    var view = scene.camera();
+    view.pos += math.vec3(-aside, 0, 0);
+    view.mode = mode;
+    view.ortho_size = 4;
+    var renderer = scene.renderer(device);
+    defer renderer.deinit();
+    allocator.free(try scene.draw(&renderer, device, view));
+    try scene.step();
+    allocator.free(try scene.draw(&renderer, device, view));
+    const vectors = try velocity.readVectors(&renderer, device);
+    defer allocator.free(vectors);
+    // The same frame again, for the blur spreads what is drawn.
+    for (scene.world.entitiesWith(components.PostProcess)) |eye| scene.world.getComponentMut(eye, components.PostProcess).?.motion_blur = 0;
+    const shown = try scene.draw(&renderer, device, view);
+    defer allocator.free(shown);
+    var drawn: usize = 0;
+    var apart: usize = 0;
+    for (vectors, 0..) |vector, index| {
+        const here = for (shown[index * 4 ..][0..3], world_renderer.clear_color[0..3]) |lane, clear| {
+            if (@abs(@as(f64, @floatFromInt(lane)) - @round(clear * 255)) > 3) break true;
+        } else false;
+        drawn += @intFromBool(here);
+        apart += @intFromBool(here != velocity.isOwn(vector));
     }
-    try std.testing.expectEqual(@as(usize, 0), own);
+    return .{ drawn, apart };
+}
+
+test "eye: what always faces the camera is followed where it is drawn, with perspective and without" {
+    var all = true;
+    for ([_]scenes.Mover{ .sprite, .crowd_card }) |mover| for ([_]components.ProjectionMode{ .perspective, .orthographic }, [_]f32{ 2, 3.5 }) |mode, side| for ([_]f32{ 0, side }) |aside| {
+        const drawn, const apart = try followed(mover, mode, aside);
+        const good = drawn > 100 and apart * 50 < drawn;
+        all = all and good;
+        if (!good or support.printMode()) std.debug.print("\n[eye] {t}, {t}, {d} m beside the middle: {d} pixels drawn, {d} of the motion's are others\n", .{ mover, mode, aside, drawn, apart });
+    };
+    try std.testing.expect(all);
 }
