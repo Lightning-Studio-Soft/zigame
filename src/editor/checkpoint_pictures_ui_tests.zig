@@ -191,6 +191,8 @@ test "checkpoint_pictures: with light still on its way a checkpoint's picture an
     defer stage.deinit();
     try stage.settle(ui_dump.Run.settle_frames);
     const renderer = &stage.scene.preview.scene.renderer;
+    // Nobody looks at how right the light is here: one round of it will do.
+    renderer.bounced.rounds = 1;
     const session = stage.session;
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
@@ -241,6 +243,8 @@ test "checkpoint_pictures: on a lower picture quality a picture has the lesser l
     defer stage.deinit();
     try stage.settle(ui_dump.Run.settle_frames);
     const renderer = &stage.scene.preview.scene.renderer;
+    // Nobody looks at how right the light is here: one round of it will do.
+    renderer.bounced.rounds = 1;
     const behind = &renderer.bounced.behind;
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
