@@ -17,6 +17,9 @@
 //!                     in a new folder of a random name under <dir>, removed
 //!                     at the end, so no two processes share one; settings
 //!                     paths from outside are dropped
+//!   --words=<file>    run nothing: say which of these words, one a line, no test of
+//!                     this binary has in its name, and end with 1 for any
+//!   --left=<file>     write those there instead, for the next binary's --words
 //!   --times=<file>    append `# started <name>` as each test starts and
 //!                     `<nanoseconds>\t<name>` when it ends, so a process
 //!                     killed mid-test leaves the name of the test it was in,
@@ -148,6 +151,8 @@ pub fn main(init: std.process.Init.Minimal) void {
     var own_path: ?[]const u8 = null;
     var world_path: ?[]const u8 = null;
     var times_path: ?[]const u8 = null;
+    var words_path: ?[]const u8 = null;
+    var left_path: ?[]const u8 = null;
 
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--listen=-")) {
@@ -178,6 +183,10 @@ pub fn main(init: std.process.Init.Minimal) void {
             world_path = arg["--world=".len..];
         } else if (std.mem.startsWith(u8, arg, "--times=")) {
             times_path = arg["--times=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--words=")) {
+            words_path = arg["--words=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--left=")) {
+            left_path = arg["--left=".len..];
         } else {
             panic("unrecognized command line argument: {s}", .{arg});
         }
@@ -188,6 +197,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         fuzz_abi.fuzzer_init(.fromSlice(cache_dir));
     }
 
+    if (words_path) |path| return lookFor(path, left_path);
     selection = selectTests(weights_path, own_path, first_path);
     if (builtin.os.tag == .windows) leftovers.dieWithThisProcess();
     test_environ = if (world_path) |path| world.enter(init.environ, path) else init.environ;
@@ -200,6 +210,30 @@ pub fn main(init: std.process.Init.Minimal) void {
     } else {
         return mainTerminal(init);
     }
+}
+
+/// `--words`: whether each word of the file `words_path` names is in the name of a test here. A filter compiles only the
+/// tests whose names hold one, but every unnamed `test {}` block, so a run whose word is misspelt is green all the same.
+fn lookFor(words_path: []const u8, left_path: ?[]const u8) void {
+    const gpa = std.heap.page_allocator;
+    var words = linesOf(gpa, "--words", words_path);
+    defer words.deinit(gpa);
+    var left: std.ArrayList(u8) = .empty;
+    defer left.deinit(gpa);
+    for (words.items) |word| {
+        if (isInAName(word)) continue;
+        left.print(gpa, "{s}\n", .{word}) catch @panic("OOM");
+        if (left_path == null) std.debug.print("error: -Dtest-filter={s}: no test of this run has that in its name\n", .{word});
+    }
+    if (left_path) |path| return Io.Dir.cwd().writeFile(runner_threaded_io, .{ .sub_path = path, .data = left.items }) catch |err| fatal("--left={s}: {t}", .{ path, err });
+    if (left.items.len == 0) return;
+    std.debug.print("A name is the file's path in src/ and the words of the test, `nav.mesh_tests.test.a hill is walked over`. What names it: tools/graph tests <file or word>\n", .{});
+    std.process.exit(1);
+}
+
+fn isInAName(word: []const u8) bool {
+    for (builtin.test_functions) |test_fn| if (shard_mod.isNamed(test_fn.name) and std.mem.indexOf(u8, test_fn.name, word) != null) return true;
+    return false;
 }
 
 /// This shard's tests: `shard.zig`'s split of the whole binary.

@@ -3,13 +3,13 @@
 # windows, packaging. Linux runs all of the tier there; the nightly run runs all of it on Windows
 # too, as can a run by hand with `windows_full`, which takes hours. One `-Dtest-filter` word a
 # line: a module of src/ and a dot (`package.`), or a test file (`gpu.headless_tests`);
-# tools/ci/gpu_windows_own_test.sh checks each names one.
+# tools/ci/gpu_windows_own_test.sh checks each names one that such a run has the time for:
+# gpu.d3d12_fxc_pipelines_tests takes over an hour there, so only the nightly run has it.
 gpu.headless_tests
 gpu.device_tests
 gpu.surface_format_tests
 gpu.surface_present_tests
 gpu.swapchain_release_tests
-gpu.d3d12_fxc_pipelines_tests
 gpu.overlay_surface_tests
 editor.window_icon_tests
 platform.

@@ -42,6 +42,7 @@ pub fn build(b: *std.Build) void {
     // every one with a share of the tests and a world of its own
     // (docs/TESTING.md -> "Shards").
     const sharding = Sharding.fromOptions(b, test_filters);
+    const planned = b.option(bool, "test-planned", "The -Dtest-filter words are those of `tools/graph plan`, which found a test for each: one that this system does not build is no mistake (what CI's own runs pass)") orelse false;
     // The Tracy profiler (docs/TESTING.md): compiles its client from a
     // Tracy checkout (`-Dtracy-src`, never vendored, never fetched) into the
     // `zigame` executable and turns `src/util/trace.zig`'s zones on. Off, the
@@ -631,7 +632,7 @@ pub fn build(b: *std.Build) void {
         const graph_repo = b.addOptions();
         graph_repo.addOptionPath("build_zig", b.path("build.zig"));
         graph_tests_mod.addOptions("graph_repo", graph_repo);
-        const graph_tests = b.addTest(.{ .name = "graph_tests", .root_module = graph_tests_mod, .filters = test_filters });
+        const graph_tests = b.addTest(.{ .name = "graph_tests", .root_module = graph_tests_mod, .filters = test_filters, .test_runner = runnerOf(b) });
         const run_graph_tests = testRun(b, graph_tests);
         // It reads the tree, which no cached result can vouch for.
         run_graph_tests.has_side_effects = true;
@@ -729,6 +730,7 @@ pub fn build(b: *std.Build) void {
         // The browser game compiles as part of "all": see `web_game_compile`.
         if (web_game_compile) |compile| full_test_step.dependOn(compile);
     }
+    if (!planned) lookForFilters(b, test_filters);
 }
 
 /// What compiles a Debug build's Zig code for Windows (`-Dzig-backend`).
@@ -818,7 +820,7 @@ const Sharding = struct {
     }
 
     fn testRunner(sharding: Sharding) std.Build.Step.Compile.TestRunner {
-        return .{ .path = sharding.b.path("tools/test_runner/runner.zig"), .mode = .server };
+        return runnerOf(sharding.b);
     }
 
     /// The Run steps of `tests`, one per shard, each a dependency of every
@@ -884,6 +886,43 @@ fn testRun(b: *std.Build, tests: *std.Build.Step.Compile) *std.Build.Step.Run {
 
 var environment_seen: ?std.Build.LazyPath = null;
 
+/// The runner of every test program whose tests `-Dtest-filter` chooses.
+fn runnerOf(b: *std.Build) std.Build.Step.Compile.TestRunner {
+    return .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server };
+}
+
+/// **A `-Dtest-filter` word that no test has in its name fails the run** (docs/TESTING.md -> "A filter that names no
+/// test"): it chose nothing, and the unnamed `test {}` blocks that every run has pass all the same. Of each step that
+/// runs tests, one program says which words none of its names holds and hands those to the next, and the last one
+/// fails if any are left. A program with Zig's own runner cannot say, so none
+/// of these steps has one.
+fn lookForFilters(b: *std.Build, test_filters: []const []const u8) void {
+    if (test_filters.len == 0) return;
+    const words = b.addWriteFiles().add("words.txt", std.mem.join(b.allocator, "\n", test_filters) catch @panic("OOM"));
+    for ([_][]const u8{ "test", "test:core", "test:rest", "test:tools", "test:engine", "test:all" }) |name| {
+        const tested = b.top_level_steps.get(name) orelse continue;
+        var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
+        for (tested.step.dependencies.items) |dependency| {
+            const run = dependency.cast(std.Build.Step.Run) orelse continue;
+            const tests = run.producer orelse continue;
+            if (tests.test_runner == null or std.mem.indexOfScalar(*std.Build.Step.Compile, programs.items, tests) != null) continue;
+            programs.append(b.allocator, tests) catch @panic("OOM");
+        }
+        var left = words;
+        for (programs.items, 1..) |tests, number| {
+            const look = std.Build.Step.Run.create(b, b.fmt("look for the -Dtest-filter words, {s} {d}/{d}", .{ name, number, programs.items.len }));
+            look.addArtifactArg(tests);
+            look.addFileArg2(left, .{ .prefix = "--words=" });
+            if (number < programs.items.len) {
+                left = look.addOutputFileArg2("left.txt", .{ .prefix = "--left=" });
+            } else {
+                look.expectExitCode(0);
+                tested.step.dependOn(&look.step);
+            }
+        }
+    }
+}
+
 /// The test runner's own tests (`tools/test_runner/`): the split, and a small
 /// binary built with the runner, run in shards both ways a test binary runs.
 fn testRunnerTests(
@@ -905,7 +944,9 @@ fn testRunnerTests(
     paths.addOptionPath("build_zig", b.path("build.zig"));
     const tests_mod = b.createModule(.{ .root_source_file = b.path("tools/test_runner/runner_tests.zig"), .target = target, .optimize = optimize });
     tests_mod.addOptions("runner_paths", paths);
-    const tests = b.addTest(.{ .name = "test_runner_tests", .root_module = tests_mod, .filters = test_filters });
+    // A copy of the runner: these tests import its files, and a file is part of one module only.
+    const runner = b.addWriteFiles().addCopyDirectory(b.path("tools/test_runner"), "runner", .{ .include_extensions = &.{".zig"} });
+    const tests = b.addTest(.{ .name = "test_runner_tests", .root_module = tests_mod, .filters = test_filters, .test_runner = .{ .path = runner.path(b, "runner.zig"), .mode = .server } });
     const run = testRun(b, tests);
     test_step.dependOn(&run.step);
     if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run.step);
@@ -1250,6 +1291,7 @@ fn luaPatchTests(b: *std.Build, test_filters: []const []const u8, test_step: *st
         .name = "lua_patch_tool_tests",
         .root_module = b.createModule(.{ .root_source_file = b.path("vendor/lua/apply_patch.zig"), .target = b.graph.host }),
         .filters = test_filters,
+        .test_runner = runnerOf(b),
     });
     const run = testRun(b, tests);
     test_step.dependOn(&run.step);
@@ -1686,7 +1728,7 @@ fn releaseTools(
     // Embedded, not located: an edit to any of the three re-runs the tests.
     changelog_tests_mod.addAnonymousImport("changelog_md", .{ .root_source_file = b.path("CHANGELOG.md") });
     changelog_tests_mod.addAnonymousImport("version_source", .{ .root_source_file = b.path("src/version.zig") });
-    const changelog_tests = b.addTest(.{ .name = "changelog_tests", .root_module = changelog_tests_mod, .filters = filters });
+    const changelog_tests = b.addTest(.{ .name = "changelog_tests", .root_module = changelog_tests_mod, .filters = filters, .test_runner = runnerOf(b) });
     const run_changelog_tests = testRun(b, changelog_tests);
     test_step.dependOn(&run_changelog_tests.step);
     // Just the release tools' tests, in seconds (they are in `test` too).
@@ -1715,7 +1757,7 @@ fn releaseTools(
     const repo_paths = b.addOptions();
     repo_paths.addOptionPath("agents_md", b.path("AGENTS.md"));
     docs_tests_mod.addOptions("repo_paths", repo_paths);
-    const docs_tests = b.addTest(.{ .name = "docs_site_tests", .root_module = docs_tests_mod, .filters = filters });
+    const docs_tests = b.addTest(.{ .name = "docs_site_tests", .root_module = docs_tests_mod, .filters = filters, .test_runner = runnerOf(b) });
     const run_docs_tests = testRun(b, docs_tests);
     test_step.dependOn(&run_docs_tests.step);
     tools_test_step.dependOn(&run_docs_tests.step);
@@ -1776,12 +1818,13 @@ fn serverBuild(
     // Its dispatch's tests compile against the server's own module, so they
     // too build with no GPU module at all. Only they: the engine's own tests,
     // reached through `serve`, already run in the other test binaries.
-    const server_tests = b.addTest(.{ .name = "server_tests", .root_module = server_mod, .filters = &.{"server build: "} });
+    const server_tests = b.addTest(.{ .name = "server_tests", .root_module = server_mod, .filters = &.{"server build: "}, .test_runner = runnerOf(b) });
     test_step.dependOn(&testRun(b, server_tests).step);
     const check_tests = b.addTest(.{
         .name = "server_link_check_tests",
         .root_module = b.createModule(.{ .root_source_file = b.path("tools/server/link_check_tests.zig"), .target = target, .optimize = optimize }),
         .filters = filters,
+        .test_runner = runnerOf(b),
     });
     const run_check_tests = testRun(b, check_tests);
     test_step.dependOn(&run_check_tests.step);
@@ -1862,7 +1905,7 @@ fn perfCheck(
     const repo_paths = b.addOptions();
     repo_paths.addOptionPath("build_zig", b.path("build.zig"));
     tests_mod.addOptions("repo_paths", repo_paths);
-    const tests = b.addTest(.{ .name = "perf_check_tests", .root_module = tests_mod, .filters = filters });
+    const tests = b.addTest(.{ .name = "perf_check_tests", .root_module = tests_mod, .filters = filters, .test_runner = runnerOf(b) });
     test_step.dependOn(&testRun(b, tests).step);
 }
 

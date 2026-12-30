@@ -522,6 +522,41 @@ test "a shard that is not i/n is refused before any test runs" {
     try expect(std.mem.indexOf(u8, result.stderr, "fixture one") == null);
 }
 
+test "--words runs nothing and fails naming each word that no test has in its name, and --left hands those to the next binary" {
+    var rig = try Rig.init();
+    defer rig.deinit();
+    const Case = struct { words: []const u8, left: []const u8 };
+    for ([_]Case{
+        .{ .words = "fixture one\nfixture_tests.test.fixture t\n", .left = "" },
+        .{ .words = "fixture one\nfixture_one\nno_test_is_called_this\n", .left = "fixture_one\nno_test_is_called_this\n" },
+    }) |case| {
+        try rig.tmp.dir.writeFile(io, .{ .sub_path = "words.txt", .data = case.words });
+        const words = try std.fmt.allocPrint(allocator, "--words={s}/words.txt", .{rig.root});
+        defer allocator.free(words);
+        const left = try std.fmt.allocPrint(allocator, "--left={s}/left.txt", .{rig.root});
+        defer allocator.free(left);
+
+        const last = try std.process.run(allocator, io, .{ .argv = &.{ runner_paths.fixture_exe, words } });
+        defer allocator.free(last.stdout);
+        defer allocator.free(last.stderr);
+        try expectEqual(case.left.len == 0, last.term.success());
+        for ([_][]const u8{ "fixture one", "fixture_one", "no_test_is_called_this" }) |word| {
+            const line = try std.fmt.allocPrint(allocator, "error: -Dtest-filter={s}: ", .{word});
+            defer allocator.free(line);
+            try expectEqual(std.mem.indexOf(u8, case.left, word) != null, std.mem.indexOf(u8, last.stderr, line) != null);
+        }
+        try expect(std.mem.indexOf(u8, last.stderr, "passed") == null);
+
+        const earlier = try std.process.run(allocator, io, .{ .argv = &.{ runner_paths.fixture_exe, words, left } });
+        defer allocator.free(earlier.stdout);
+        defer allocator.free(earlier.stderr);
+        try expect(earlier.term.success());
+        const handed = try rig.tmp.dir.readFileAlloc(io, "left.txt", allocator, .limited(1024));
+        defer allocator.free(handed);
+        try testing.expectEqualStrings(case.left, handed);
+    }
+}
+
 /// How soon a shard must let go of a pipe it was started holding by accident.
 const stray_let_go_within_ms = 10_000;
 

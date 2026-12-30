@@ -936,5 +936,5 @@ test "graph tests: a word in a test's name finds the test and the filter that ru
     try expectHas(word, "src/net/wire_tests.zig: \"wire: a packet round-trips\"  [core `test`]");
     const phrase = try f.ask(&.{ "tests", "a packet" });
     defer gpa.free(phrase);
-    try expectHas(phrase, "a -Dtest-filter with a space matches nothing");
+    try expectHas(phrase, "-Dtest-filter=\"a packet\" matches 1 test in src/");
 }

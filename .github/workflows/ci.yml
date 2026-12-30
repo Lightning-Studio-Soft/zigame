@@ -240,7 +240,7 @@ jobs:
         run: |
           printf '%s\n' "$OWN" > "$RUNNER_TEMP/own.txt"
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-own="$RUNNER_TEMP/own.txt" -Dtest-own-seconds=240 -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-planned -Dtest-own="$RUNNER_TEMP/own.txt" -Dtest-own-seconds=240 -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
@@ -330,6 +330,11 @@ jobs:
           STEP: ${{ needs.changes.outputs.rest == 'true' && 'test:rest' || 'test:tools' }}
         run: bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary new ${{ steps.zig.outputs.flags }}
 
+      - name: A test filter that names no test fails the run
+        if: needs.changes.outputs.tools == 'true' || needs.changes.outputs.rest == 'true'
+        timeout-minutes: 10
+        run: bash tools/test_runner/words_check.sh zig build ${{ steps.zig.outputs.flags }}
+
       # The release tools run as a release would run them. `changelog -- check` validates
       # CHANGELOG.md's shape (the "commits not in it yet" count is information: this clone is
       # shallow). `docs-site` renders every docs/*.md, README, AGENTS.md, CHANGELOG.md and the
@@ -382,7 +387,7 @@ jobs:
           FILTERS: ${{ matrix.filters }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-planned -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
@@ -437,7 +442,7 @@ jobs:
           FILTERS: ${{ matrix.filters }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-weights=tools/test_runner/slow-tests-warp.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-planned -Dtest-weights=tools/test_runner/slow-tests-warp.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
@@ -479,7 +484,7 @@ jobs:
           FILTERS: ${{ matrix.filters }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 2400 zig build test:core --summary new -j"$(sysctl -n hw.ncpu)" $FILTERS -Dtest-weights=tools/test_runner/slow-tests-mac.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 2400 zig build test:core --summary new -j"$(sysctl -n hw.ncpu)" $FILTERS -Dtest-planned -Dtest-weights=tools/test_runner/slow-tests-mac.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}

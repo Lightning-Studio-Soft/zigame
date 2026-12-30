@@ -2901,13 +2901,34 @@ tree would read as dead. `build.zig` hands the filter down in `test_build.filter
 skip is a fact and not a guess. Two things about filtering are worth knowing while you are
 here: the needle matches the **fully qualified** name, so `-Dtest-filter=procgen.gpu`
 compiles one subtree's tests and nothing else (30 s instead of 17 min); and **anonymous
-`test {}` blocks are never filtered out** — the ~170 "passing tests" a nonsense filter
-reports are the import glue, which is why a filtered run's green means so little.
+`test {}` blocks are never filtered out**: a filtered run's "passing tests" are the import glue
+as well, hundreds of them, and a word that names no test would be green by them alone (next section).
 
 ⚠ **The remaining hole is one tier down.** This runs in `test:all` (the widest binary), so
 a file the ENGINE root reaches and the CORE root does not still runs there and silently
 not in the fast `zig build test`. Catching that needs a per-file tier map, which nothing in
 the tree has yet.
+
+### A filter that names no test
+
+**A run fails when one of its `-Dtest-filter` words is in no test's name, and says which word.** One of several words
+too, however many tests the others found. A word must be in a name of the run, not of each of its programs, so
+`test:tools -Dtest-filter=changelog_tests` is fine though the docs site's program has no such test. (Of two
+steps on one command line, each is a run.) An unnamed `test {}` block is no test here.
+
+```
+error: -Dtest-filter=a_hill_is_walked_over: no test of this run has that in its name
+```
+
+A name is the file's path in `src/`, with dots, then the test's own words with their spaces: a word with underscores where
+the test has spaces names nothing. `tools/graph tests <file>` prints the word to use. The other steps of the run
+still say how the tests that were found went.
+
+`lookForFilters` in `build.zig` asks the test programs, which know their tests, one after the other (`--words` and
+`--left` in `tools/test_runner/runner.zig`). `-Dtest-planned` turns it off. That is for CI's own runs, whose words come
+from `tools/graph plan`: the plan fails by itself on a test file no filter finds, and one list goes to every system, also
+where a file has no test on one of them. `bash tools/test_runner/words_check.sh tools/zig build` makes a run with a
+made-up word, and CI does when the tools or the build change.
 
 ### A test file a filter cannot find
 
@@ -3532,7 +3553,9 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   `tools/ci/gpu-windows-own.txt` as `-Dtest-filter` words: the device and its surfaces on
   Direct3D 12, the window code (`platform.`), the game window (`runtime.`), packaging
   (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_own_test.sh`
-  checks every word names a module or a test file). The nightly run runs all of the tier there in
+  checks every word names a module or a test file the run has the time for, and the run itself fails on one that names no test).
+  `gpu.d3d12_fxc_pipelines_tests` is not in the list: it takes over an hour, more than that run has, and
+  the nightly run has it. The nightly run runs all of the tier there in
   ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
   `-f windows_full=true`. A file is never split, so a job takes at least as long as its heaviest one
   (`tools/test_runner/slow-tests-warp.tsv` has them in order).

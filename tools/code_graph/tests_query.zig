@@ -337,12 +337,9 @@ fn forName(ctx: cli.Context, name_query: []const u8) !void {
     }.less);
     const all_tiers = try reach_mod.tiers(ctx);
     try ctx.out.print("tests {s}: {d} test{s} in {d} file{s}", .{ name_query, total, names.plural(total), entries.items.len, names.plural(entries.items.len) });
-    if (std.mem.indexOfScalar(u8, name_query, ' ') != null) {
-        try ctx.out.writeAll("; a -Dtest-filter with a space matches nothing: use one word of it\n");
-    } else {
-        const by_name = try reach_mod.filterCount(ctx, "src", name_query, null);
-        try ctx.out.print("; -Dtest-filter={s} matches {d} test{s} in src/\n", .{ name_query, by_name.total, names.plural(by_name.total) });
-    }
+    const by_name = try reach_mod.filterCount(ctx, "src", name_query, null);
+    const quote = if (std.mem.indexOfScalar(u8, name_query, ' ') != null) "\"" else "";
+    try ctx.out.print("; -Dtest-filter={s}{s}{s} matches {d} test{s} in src/\n", .{ quote, name_query, quote, by_name.total, names.plural(by_name.total) });
     const shown = ctx.options.take(entries.items.len);
     for (entries.items[0..shown]) |entry| {
         const file = ctx.index.files[entry.file];

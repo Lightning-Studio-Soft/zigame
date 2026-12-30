@@ -255,3 +255,8 @@ test "a change's own tests run before every file, each dealt by itself, and the 
     defer testing.allocator.free(alone);
     try expectEqualSlices(u32, &.{ 1, 6, 0 }, alone[0..3]);
 }
+
+test "a test has a name when somebody gave it words, and an unnamed block has none" {
+    for ([_][]const u8{ "nav.mesh_tests.test.a hill is walked over", "probe.decltest.declared", "probe.test.test_0" }) |name| try std.testing.expect(shard.isNamed(name));
+    for ([_][]const u8{ "nav.mesh_tests.test_0", "test_0" }) |name| try std.testing.expect(!shard.isNamed(name));
+}

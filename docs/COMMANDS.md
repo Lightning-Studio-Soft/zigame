@@ -29,7 +29,8 @@ tools/zig build test:all        # all tests, needs GPU deps (headless render, st
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
 tools/watch.sh start test:core a_tests b_tests   # keep those tests built and run them again 1 to 5 seconds after every save (`test:engine` for the
                                 # GPU ones); `tools/watch.sh wait` prints what is wrong, `stop` ends it (docs/TESTING.md -> "Seconds after a save")
-tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word
+tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word;
+                                # a word that no test has in its name fails the run (docs/TESTING.md -> "A filter that names no test")
 tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI's nightly
                                 # run has `test:core` as jobs, each a list of filters from `tools/graph plan` and each in
                                 # -Dtest-jobs shards on its runner's cores (docs/TESTING.md -> "CI")
