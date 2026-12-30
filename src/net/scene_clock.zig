@@ -7,8 +7,8 @@ const std = @import("std");
 const quantize = @import("quantize.zig");
 const sync = @import("state_sync.zig");
 
-/// The first snapshots of a link and of a scene say it, then one in so many: about
-/// four times a second, 16 bytes.
+/// The first snapshots of a link, of a scene and after a halt say it, then one in so
+/// many: about four times a second, 16 bytes.
 const said_first: u32 = 8;
 const said_each: u32 = 8;
 /// Further off than this it is put right at once, seconds.
@@ -16,19 +16,24 @@ const too_far: f32 = 1;
 
 /// The host's side of it, one for each client: which of its snapshots say the clock.
 pub const Teller = struct {
-    /// Snapshots since the client came, or went to another scene.
+    /// Snapshots since the client came, went to another scene, or the clock went on.
     nth: u32 = 0,
     /// The clock when the last one left.
     last: f32 = -1,
+    /// It was the same as in the one before.
+    stood: bool = false,
 
     /// Whether the next one says it, being at `seconds`. One that stands is said every
     /// time, or a client goes on by the ticks, which a screen that stops the world does
-    /// not stop.
+    /// not stop. And one that goes on again is said a few times at once: whoever hears of
+    /// it late stands on, and has to catch up.
     pub fn says(self: *Teller, seconds: f32) bool {
         const stands = seconds == self.last;
+        if (self.stood and !stands) self.nth = 0;
         defer {
             self.nth +%= 1;
             self.last = seconds;
+            self.stood = stands;
         }
         return stands or self.nth < said_first or self.nth % said_each == 0;
     }

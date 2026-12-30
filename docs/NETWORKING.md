@@ -627,7 +627,7 @@ keeps the last 32.
   four times a second (16 bytes); a client's is brought there at once when it is more than a second off, a
   little at a time otherwise, and never goes back. Behind a screen that stops the world the clock stands: on
   every machine that shows it, and on a client also where only the host's world is stopped, for while the clock
-  stands every snapshot says so. `zigame.water` asks by it. `zigame.time.elapsed()` stays the
+  stands every snapshot says so, and so do the first eight when it goes on. `zigame.water` asks by it. `zigame.time.elapsed()` stays the
   machine's own: a script counts by that, and it may not jump.
 - **What the host puts elsewhere is there at once**: a respawn, a portal, a bullet out of its
   pool. A step of more than `correction_jump` (3 m), and of more than twice what the thing's

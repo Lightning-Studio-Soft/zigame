@@ -97,13 +97,19 @@ test "scene clock: behind a screen that stops the world the sea stands still, wh
         // And on it goes: at once where it fell behind, and nowhere back.
         if (who != .client) try match.host.ops().hideScreen(.{ .name = "break" });
         if (who != .host) try two.ops().hideScreen(.{ .name = "break" });
-        for (0..180) |_| {
+        var late: u32 = 0;
+        for (0..180) |frame| {
             match.run(1);
             const now = two.sceneClock();
             errdefer std.debug.print("[clock] {t} stopped, {d} ms, on again: {d:.2} s after {d:.2} s\n", .{ who, wire.latency_ms, now, last });
             try expect(now > last - 0.01 * sync.tick_seconds);
+            if (now <= last + 0.01 * sync.tick_seconds) late = @intCast(frame + 1);
             last = now;
         }
+        errdefer std.debug.print("[clock] {t} stopped, {d} ms: on again after {d} frames\n", .{ who, wire.latency_ms, late });
+        // It hears so as soon as anything comes: no snapshot is waited for that says the time.
+        const way = @as(f32, @floatFromInt(wire.latency_ms + wire.jitter_ms)) / 1000 / sync.tick_seconds;
+        try expect(@as(f32, @floatFromInt(late)) <= way + 4);
         try expect(match.host.sceneClock() > stood + 2);
         try expectApproxEqAbs(match.host.sceneClock(), last, near);
     };
@@ -139,6 +145,9 @@ test "scene clock: it is said at first and four times a second, and one that no 
     // One that stands is said each time.
     for (0..20) |_| said += @intFromBool(teller.says(119.0 / 30.0));
     try expectEqual(@as(u32, 8 + 14 + 20), said);
+    // And when it goes on, as at first.
+    for (0..120) |nth| said += @intFromBool(teller.says(4 + @as(f32, @floatFromInt(nth)) / 30));
+    try expectEqual(@as(u32, 8 + 14 + 20 + 8 + 14), said);
     for ([_]?f32{ null, 0, 3599.75, -1, std.math.inf(f32), std.math.nan(f32) }, [_]?f32{ null, 0, 3599.75, null, null, null }) |told, wanted| {
         var bytes: [8]u8 = undefined;
         var writer = quantize.BitWriter.init(&bytes);
