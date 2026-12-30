@@ -17,6 +17,7 @@ const glow_share = @import("../gpu/glow_share.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const primitive_mesh = @import("../scene/mesh/primitive.zig");
+const labelOf = @import("layer_check.zig").labelOf;
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -278,13 +279,6 @@ fn shineOf(material: *const components.MaterialComponent) f32 {
 fn brightest(glow: [3]f32) f32 {
     const most = @max(glow[0], glow[1], glow[2]);
     return if (std.math.isFinite(most)) @max(most, 0) else 0;
-}
-
-fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
-    if (world.getName(entity)) |name| {
-        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
-    }
-    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
 }
 
 test {

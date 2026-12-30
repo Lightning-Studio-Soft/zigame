@@ -17,6 +17,7 @@ const lamp_count = @import("../gpu/lamp_count.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const project_mod = @import("project.zig");
 const Severity = @import("../ops/api.zig").Severity;
+const labelOf = @import("layer_check.zig").labelOf;
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -212,13 +213,6 @@ fn describe(err: hdr.Error) []const u8 {
         error.Malformed => "a scanline contradicts itself",
         error.OutOfMemory => "out of memory",
     };
-}
-
-fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
-    if (world.getName(entity)) |name| {
-        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
-    }
-    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
 }
 
 test {

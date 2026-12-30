@@ -29,6 +29,7 @@ const effects_check = @import("effects_check.zig");
 const event_name = @import("../effects/event_name.zig");
 const behaviour = @import("behaviour.zig");
 const Nearest = @import("../util/nearest_name.zig").Nearest;
+const labelOf = @import("layer_check.zig").labelOf;
 
 const Allocator = std.mem.Allocator;
 const World = world_mod.World;
@@ -317,13 +318,6 @@ const Hint = struct {
         return self.buffer[0..self.length];
     }
 };
-
-fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
-    if (world.getName(entity)) |name| {
-        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
-    }
-    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
-}
 
 test {
     _ = @import("states_check_tests.zig");

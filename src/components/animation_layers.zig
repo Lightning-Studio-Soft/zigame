@@ -18,6 +18,7 @@
 //! game, the network and a rollback resume in the middle of a fade. What the
 //! tick remembers to notice a change of clip is runtime state.
 const std = @import("std");
+const store = @import("short_text.zig").store;
 const component_meta = @import("../ecs/component_meta.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -195,13 +196,6 @@ pub const Layer = struct {
     /// The clip the last tick saw.
     pub fn getSeenClip(self: *const Layer) []const u8 {
         return self.seen_clip[0..self.seen_clip_len];
-    }
-
-    fn store(buffer: []u8, text: []const u8) u8 {
-        const length = @min(text.len, buffer.len - 1);
-        @memcpy(buffer[0..length], text[0..length]);
-        @memset(buffer[length..], 0);
-        return @intCast(length);
     }
 };
 

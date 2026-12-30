@@ -1822,20 +1822,7 @@ pub fn splitPlan(plan: []const u8) struct { title: []const u8, body: []const u8 
     return .{ .title = if (heading.len > 0) heading else default_title, .body = rest };
 }
 
-/// Plain text that wraps instead of ellipsizing (a dvui label does the latter);
-/// error messages and Lua tracebacks are both longer than the pane is wide.
-pub fn drawWrapped(src: std.builtin.SourceLocation, text: []const u8, text_font: dvui.Font, color: dvui.Color) void {
-    var wrapped = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .expand = .horizontal,
-        .background = false,
-        .padding = dvui.Rect.all(0),
-        .margin = dvui.Rect.all(0),
-        .font = text_font,
-        .color_text = .{ .color = color },
-    });
-    defer wrapped.deinit();
-    wrapped.addText(text, .{});
-}
+pub const drawWrapped = @import("wrapped_text.zig").draw;
 
 pub fn stringField(object: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const value = object.get(key) orelse return null;

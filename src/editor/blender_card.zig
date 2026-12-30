@@ -34,6 +34,7 @@ const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.editor);
 const shell_word = @import("../util/shell_word.zig");
+const wrapped = @import("wrapped_text.zig").draw;
 
 /// The Install / Enable add-on button.
 pub const install_tag = "blender-card-install";
@@ -240,21 +241,6 @@ pub const BlenderCard = struct {
         return click;
     }
 };
-
-/// A sentence that wraps at the card's width (a label is cut with "…" at its
-/// edge, which the 1.75 review showed on every line of this card).
-fn wrapped(src: std.builtin.SourceLocation, text: []const u8, font: dvui.Font, color: dvui.Color) void {
-    var sentence = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .expand = .horizontal,
-        .background = false,
-        .padding = dvui.Rect.all(0),
-        .margin = dvui.Rect.all(0),
-        .font = font,
-        .color_text = .{ .color = color },
-    });
-    sentence.addText(text, .{});
-    sentence.deinit();
-}
 
 /// Where a Blender was found, in words.
 pub fn sourceWords(source: api.BlenderSource) []const u8 {

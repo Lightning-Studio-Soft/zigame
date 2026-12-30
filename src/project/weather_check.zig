@@ -6,6 +6,7 @@
 const std = @import("std");
 const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
+const labelOf = @import("layer_check.zig").labelOf;
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -49,13 +50,6 @@ pub fn check(collector: anytype, world: *const World, rel: []const u8, two_d: bo
         if (world.getComponent(entity, components.MeshRenderer) != null) continue;
         try collector.add(.warn, rel, null, "{s}: NightLight dims nothing: put it on the entity with the Light or the glowing mesh", .{labelOf(world, entity, &label_buffer)});
     }
-}
-
-fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
-    if (world.getName(entity)) |name| {
-        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
-    }
-    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
 }
 
 test {

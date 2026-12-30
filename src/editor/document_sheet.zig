@@ -17,6 +17,7 @@ const layout = @import("layout.zig");
 const chat_links = @import("chat_links.zig");
 const chat_images = @import("chat_images.zig");
 const Project = @import("../project/project.zig").Project;
+const drawWrapped = @import("wrapped_text.zig").draw;
 
 /// The sheet's close button.
 pub const close_tag = "document-sheet-close";
@@ -541,19 +542,6 @@ fn drawListing(sheet: *Sheet) void {
         const note = std.fmt.bufPrint(&buffer, "Lines 1–{d} of {d}; open the file in your editor for the rest.", .{ sheet.lines.len, sheet.line_count }) catch "";
         drawWrapped(@src(), note, ds.font(theme.font_size_sm), theme.text_muted);
     }
-}
-
-fn drawWrapped(src: std.builtin.SourceLocation, text: []const u8, text_font: dvui.Font, color: dvui.Color) void {
-    var wrapped = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .expand = .horizontal,
-        .background = false,
-        .padding = dvui.Rect.all(0),
-        .margin = dvui.Rect.all(0),
-        .font = text_font,
-        .color_text = .{ .color = color },
-    });
-    defer wrapped.deinit();
-    wrapped.addText(text, .{});
 }
 
 test {

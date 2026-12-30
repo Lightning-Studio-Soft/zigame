@@ -19,6 +19,7 @@ const shader_check = @import("shader_check.zig");
 const height_files = @import("../terrain/height_files.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
+const labelOf = @import("layer_check.zig").labelOf;
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -410,14 +411,6 @@ fn checkLod(
             try collector.add(.warn, rel, null, "{s}: Lod.cull_distance ({d}) hides the entity before its last level ({d} m) is ever drawn", .{ label, lod.cull_distance, last });
         }
     }
-}
-
-/// `"name" (id N)` or `entity N`, the way every other check names an entity.
-fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
-    if (world.getName(entity)) |name| {
-        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
-    }
-    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
 }
 
 test {

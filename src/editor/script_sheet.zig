@@ -21,6 +21,7 @@ const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const Project = @import("../project/project.zig").Project;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
+const drawWrapped = @import("wrapped_text.zig").draw;
 
 pub const close_tag = "script-sheet-close";
 pub const select_tag = "script-sheet-select";
@@ -539,19 +540,6 @@ fn colorOf(kind: TokenKind) dvui.Color {
         .comment => theme.text_muted,
         .number => theme.warning,
     };
-}
-
-fn drawWrapped(src: std.builtin.SourceLocation, text: []const u8, text_font: dvui.Font, color: dvui.Color) void {
-    var wrapped = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .expand = .horizontal,
-        .background = false,
-        .padding = dvui.Rect.all(0),
-        .margin = dvui.Rect.all(0),
-        .font = text_font,
-        .color_text = .{ .color = color },
-    });
-    defer wrapped.deinit();
-    wrapped.addText(text, .{});
 }
 
 test {
