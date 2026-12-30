@@ -32,7 +32,7 @@ zigame signing ls [--json] | set <json-object>      # this machine's code signin
   CREDITS.md            whose work it uses, on what terms: generated from credits.json when the project
                         credits anything (docs/ASSETS.md -> "Credits and licences")
   THIRD_PARTY_NOTICES.md  the licences of what the executable is built from ("Licences and notices")
-  zigame-LICENSE.txt    zigame's own licence, MIT
+  zigame-LICENSE.txt    zigame's own licence
   game/
     project.json
     scenes/  scripts/  assets/   and every other project file
@@ -392,7 +392,7 @@ the game, written from copies embedded in the binary (`src/package/notices.zig`)
 
 - `THIRD_PARTY_NOTICES.md`: every piece, where it ends up and its licence text (the
   repository's root file);
-- `zigame-LICENSE.txt`: zigame's MIT licence (the root `LICENSE`, renamed so nobody takes it
+- `zigame-LICENSE.txt`: zigame's licence (the root `LICENSE`, renamed so nobody takes it
   for the game's own).
 
 They sit at the folder bundle's root, beside the single file, in the `.app`'s

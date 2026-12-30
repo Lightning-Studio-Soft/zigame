@@ -235,7 +235,7 @@ jobs:
                  --notes "zigame $TAG, and its runtimes for packaging a game to every platform (docs/PACKAGING.md)."
 
       # The licences go beside the runtimes (docs/PACKAGING.md -> "Licences and
-      # notices"): zigame's MIT licence and the third-party notices of what every
+      # notices"): zigame's licence and the third-party notices of what every
       # runtime is built from. A packaged game carries the same two files.
       - name: Attach the licence and the third-party notices
         if: steps.tag.outputs.publish == 'true'

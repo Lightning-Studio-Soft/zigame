@@ -1,10 +1,11 @@
 # Third-party notices
 
-zigame is made by Lightning Studio LLC and released under the MIT License (see `LICENSE`; a
+zigame is made by Lightning Studio LLC and released under the zigame License (see `LICENSE`; a
 packaged game carries it as `zigame-LICENSE.txt`). It is built from the work of the people and
-projects below, each under its own licence. This file goes everywhere zigame's code goes: the
-source repository, every engine release, every game `zigame build` packages (folder, single file,
-`.app`, tarball, `.deb`, Inno Setup installer) and every browser build.
+projects below, each under its own licence, which zigame's doesn't change. This file goes
+everywhere zigame's code goes: the source repository, every engine release, every game
+`zigame build` packages (folder, single file, `.app`, tarball, `.deb`, Inno Setup installer) and
+every browser build.
 
 Where a piece is offered under a choice of licences, zigame takes it under the one written in
 **bold** in the table. The "In" column says where the piece ends up:
@@ -61,8 +62,8 @@ Where a piece is offered under a choice of licences, zigame takes it under the o
 | [RiggedSimple model](#fox-and-riggedsimple-models) | (glTF sample) | CC BY 4.0 | source |
 
 Templates and example games in `src/templates/` (models, sounds, scripts, scenes) are zigame's own
-work under its MIT License: the models are made by the Blender scripts beside them (`art/*.py`)
-and the sounds by zigame's own sound generator.
+work, and yours to use in your project (`LICENSE`, "What is yours"): the models are made by the
+Blender scripts beside them (`art/*.py`) and the sounds by zigame's own sound generator.
 
 ## Zig standard library and runtime
 

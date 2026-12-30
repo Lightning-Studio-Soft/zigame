@@ -93,13 +93,13 @@ fn rows(comptime keys: features.Keys) []const Fact {
             .name = "What zigame costs (it is free)",
             // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
             // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
-            .answer = "Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.",
+            .answer = "Nothing. zigame is free, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You may read and change its code too, but not use it in other engines (its own licence). You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.",
             .also = "free price prices priced pay paid paying buy bought cost costs much cheap expensive subscription subscribe trial open source mit licence license licensed licences under tokens credits card ads who made makes maker creator company behind",
         },
         .{
             .key = "sell",
             .name = "Selling your game, its licence, and who owns it",
-            .answer = "Yes, you may sell it. The game is yours, and you owe zigame nothing: no royalties, no fee, no logo to show; once it is built, it runs without zigame, too. zigame's MIT licence asks one thing, that its licence files stay in the build, and zigame puts them there. What others made keeps its own terms: a kit, a font, a song, and whatever your agent's maker or Tripo say about what their services make.",
+            .answer = "Yes, you may sell it. The game is yours, and you owe zigame nothing: no royalties, no fee, no logo to show; once it is built, it runs without zigame, too. zigame's licence asks one thing of a game, that the licence files stay in the build, and zigame puts them there. What others made keeps its own terms: a kit, a font, a song, and whatever your agent's maker or Tripo say about what their services make.",
             .also = "sell selling sold sale commercial commercially money earn profit revenue royalty royalties fee own owns owner ownership rights copyright license licence licensed legal logo splash price happens exist existing",
             .doc = .{ .file = "PACKAGING.md", .heading = "Licences and notices" },
         },

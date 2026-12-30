@@ -1,6 +1,6 @@
 //! **The notices a game carries** (docs/PACKAGING.md → "Licences and notices").
 //!
-//! zigame is MIT (`LICENSE`), and the executable a game ships is zigame's own
+//! zigame has a licence of its own (`LICENSE`), and the executable a game ships is zigame's
 //! binary, so every artefact `zigame build` writes — the folder, the single
 //! file's folder, the `.app`, the browser build, and through the folder the
 //! tarball, the `.deb` and the Inno Setup installer — carries two files beside
@@ -50,8 +50,8 @@ pub fn writeInto(allocator: Allocator, io: std.Io, directory: []const u8) !Writt
     return written;
 }
 
-test "the embedded licence is zigame's MIT licence and the notices name what the engine links" {
-    try std.testing.expect(std.mem.startsWith(u8, license, "MIT License\n\nCopyright (c) 2026 Lightning Studio LLC\n"));
+test "the embedded licence is zigame's own and the notices name what the engine links" {
+    try std.testing.expect(std.mem.startsWith(u8, license, "zigame License 1.0\n\nCopyright (c) 2026 Lightning Studio LLC\n"));
     try std.testing.expect(std.mem.startsWith(u8, third_party, "# Third-party notices\n"));
     // One per library the executable or the browser build links: a new one
     // without its notice is a release that breaks somebody's licence.

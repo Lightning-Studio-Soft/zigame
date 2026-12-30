@@ -70,7 +70,7 @@ pub const license_name = "LICENSE";
 pub const mac_category = "public.app-category.developer-tools";
 
 /// What `NSHumanReadableCopyright` says (the LICENSE's own line).
-pub const copyright = "Copyright (c) 2026 Lightning Studio LLC. MIT License.";
+pub const copyright = "Copyright (c) 2026 Lightning Studio LLC. zigame License 1.0.";
 
 /// The Windows copy's `CompanyName`, the publisher Explorer shows.
 pub const publisher = "Lightning Studio LLC";

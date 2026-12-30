@@ -4,7 +4,7 @@
 
 **Describe a game. Your coding agent builds it in a real engine, and you play it as it grows.**
 
-[![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+[![zigame licence: free for games](https://img.shields.io/badge/licence-free%20for%20games-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/Lightning-Studio-Soft/zigame)](https://github.com/Lightning-Studio-Soft/zigame/releases/latest)
 ![Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-555)
 ![Written in Zig](https://img.shields.io/badge/written%20in-Zig-f7a41d)
@@ -214,6 +214,14 @@ controls are not yet tried on a real phone.
 
 ## Licence
 
-MIT ([LICENSE](LICENSE)), Copyright (c) 2026 Lightning Studio LLC. Built on wgpu-native, SDL3,
-dvui, Lua, Jolt, Box2D, miniaudio and more ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md));
-every game `zigame build` packages carries both files.
+zigame License 1.0 ([LICENSE](LICENSE)), Copyright (c) 2026 Lightning Studio LLC. In short:
+
+- **Free for games made with zigame,** also when you sell them. Your games are yours.
+- **You may read and change the code** and pass zigame on, free of charge and under the same licence.
+- **Not for other engines:** using zigame's code in another engine, in a tool or plug-in for one, or
+  in a game built with one needs our written permission. So does selling zigame itself.
+
+Versions published under the MIT licence stay under it. zigame is built on wgpu-native, SDL3, dvui,
+Lua, Jolt, Box2D, miniaudio and more, which keep their own licences
+([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Every game `zigame build` packages carries both
+files.
