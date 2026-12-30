@@ -162,7 +162,7 @@ test "water look: under a roof the rain draws no rings on it" {
     var stage = try fixture.day();
     defer stage.deinit();
     try stage.thing("cube", .{ 0, -2.5, 0 }, .{ 60, 1, 60 }, fixture.chalk);
-    try stage.world.setComponent(stage.sky, components.Weather, .{ .kind = .rain, .begun = true, .heading = .rain, .change = 1, .now_sky = .{ 1, 0.3, 0.6, 0 }, .now_fall = .{ 1, 0, 0, 0 } });
+    try stage.world.setComponent(stage.sky, components.Weather, .{ .kind = .rain, .begun = true, .heading = .rain, .change = 1, .now_sky = .{ 1, 0.3, 0.6, 0 }, .now_fall = .{ 1, 0, 0, 0 }, .wetness = 0.7 });
     _ = try fixture.water(&stage, 0, still);
     stage.view = fixture.lookingFrom(.{ 0, 1.2, 0 }, .{ 0, 0, -1 });
     for ([_]bool{ false, true }) |roofed| {
