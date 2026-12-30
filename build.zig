@@ -894,7 +894,8 @@ fn runnerOf(b: *std.Build) std.Build.Step.Compile.TestRunner {
 /// **A `-Dtest-filter` word that no test has in its name fails the run** (docs/TESTING.md -> "A filter that names no
 /// test"): it chose nothing, and the unnamed `test {}` blocks that every run has pass all the same. Of each step that
 /// runs tests, one program says which words none of its names holds and hands those to the next, and the last one
-/// fails if any are left. A program with Zig's own runner has the same tests whatever the words are.
+/// fails if any are left. A program with Zig's own runner cannot say, so none
+/// of these steps has one.
 fn lookForFilters(b: *std.Build, test_filters: []const []const u8) void {
     if (test_filters.len == 0) return;
     const words = b.addWriteFiles().add("words.txt", std.mem.join(b.allocator, "\n", test_filters) catch @panic("OOM"));
@@ -1817,7 +1818,7 @@ fn serverBuild(
     // Its dispatch's tests compile against the server's own module, so they
     // too build with no GPU module at all. Only they: the engine's own tests,
     // reached through `serve`, already run in the other test binaries.
-    const server_tests = b.addTest(.{ .name = "server_tests", .root_module = server_mod, .filters = &.{"server build: "} });
+    const server_tests = b.addTest(.{ .name = "server_tests", .root_module = server_mod, .filters = &.{"server build: "}, .test_runner = runnerOf(b) });
     test_step.dependOn(&testRun(b, server_tests).step);
     const check_tests = b.addTest(.{
         .name = "server_link_check_tests",
