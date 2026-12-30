@@ -436,6 +436,7 @@ test "the first sun that shines is the one whose light plays on the floor" {
 
 test {
     _ = @import("water_look_render_tests.zig");
+    _ = @import("water_bent_render_tests.zig");
     _ = @import("water_wade_render_tests.zig");
     _ = @import("water_below_render_tests.zig");
     _ = @import("water_below.zig");

@@ -20,9 +20,14 @@ fn water_lit(in: Water, color: vec3<f32>, normal: vec3<f32>, roughness: f32) -> 
     return shade_maps(pixel, maps);
 }
 
-/// Whether `place` of the picture stands before the surface at `at`, or out of the water.
-fn water_hides(place: vec3<f32>, at: vec3<f32>, view_dir: vec3<f32>) -> bool {
-    return place.y >= at.y + 0.01 || dot(place - at, view_dir) >= 0.02;
+/// Whether what the picture shows at `uv` stands before the bent ray, or out of the
+/// water: then the ray goes behind it. The ray comes in at `at`, and `ray.xy` is one
+/// over how far from the camera it begins and how much that changes over the whole
+/// way to the floor, of which it has gone `share`; `ray.z` is how long that is.
+fn water_hides(uv: vec2<f32>, share: f32, at: vec3<f32>, ray: vec3<f32>) -> bool {
+    let place = water_floor(uv).xyz;
+    let far = 1.0 / (ray.x + ray.y * share);
+    return place.y >= at.y + 0.01 || dot(place - scene.camera_pos, water_data.forward.xyz) < far - (0.02 + 0.05 * share * ray.z);
 }
 
 /// From over it.
@@ -52,49 +57,76 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
     let down = clamp(at.y - straight.y, 0.0, deepest);
     let bent = refract(-view_dir, normal, 1.0 / WATER_INDEX);
     let steepness = max(-bent.y, 0.3);
-    let place = water_place(at + bent * (down / steepness));
+    var reach = down / steepness;
+    var place = water_place(at + bent * reach);
     var uv = screen;
     var under = straight;
     if (place.z > 0.05) {
-        // The picture shows what is before a rock there, where the bent ray goes
-        // behind it: the farther off the ray, the less the picture is bent, or the
-        // rock has a second outline round it.
-        let found = water_floor(place.xy).xyz;
-        let met = found - at;
-        let off = length(met - bent * max(dot(met, bent), 0.0));
-        let fits = select(1.0 - smoothstep(0.15, 0.5, off / (length(met) + 0.05)), 1.0, water_hides(found, at, view_dir));
-        // And there is no picture past its edge: the nearer to that, the shorter the
-        // way there, so it is never reached and nothing is seen twice.
-        let shift = (place.xy - screen) * fits;
-        let room = select(screen, 1.0 - screen, shift > vec2<f32>(0.0));
-        let way = shift * (1.0 - exp(-room / max(abs(shift), vec2<f32>(1e-5))));
-        // What stands before the water, or out of it, may be in the picture there, or so
-        // near that its light runs in: then it is the last place on the way that is free
-        // of it. With the straight one instead, a box behind the rim of a pool is seen twice.
-        let pixels = max(length(way / in.pixel_size), 1.0);
-        let further = way * (1.0 + 1.5 / pixels);
-        uv = screen + way;
-        under = water_floor(uv);
-        let behind = water_hides(under.xyz, at, view_dir);
-        if (behind || water_hides(water_floor(screen + further).xyz, at, view_dir)) {
-            var free = 0.0;
-            var hidden = select(1.0, pixels / (pixels + 1.5), behind);
-            for (var i: u32 = 0u; i < 6u; i = i + 1u) {
+        let near = 1.0 / max(dot(at - scene.camera_pos, water_data.forward.xyz), 1e-3);
+        var found = water_floor(place.xy).xyz;
+        // The ray may not be at the floor there yet, before the side of a rock: it goes on, a
+        // little farther than that place is deep, so that the floor is on its way.
+        for (var i: u32 = 0u; i < 3u; i = i + 1u) {
+            let deeper = min(max(1.5 * (at.y - found.y) / steepness - 0.5 * reach, 1.6 * reach + 0.1), deepest / steepness);
+            let next = water_place(at + bent * deeper);
+            if (next.z <= 0.05 || dot(found - scene.camera_pos, water_data.forward.xyz) < place.z + 0.02 + 0.05 * reach) {
+                break;
+            }
+            reach = deeper;
+            place = next;
+            found = water_floor(place.xy).xyz;
+        }
+        let ray = vec3<f32>(near, 1.0 / place.z - near, reach);
+        // Something may stand before the bent ray there, or so near that its light runs
+        // in: then it is the last place on the way that is free of it. With the straight
+        // one instead, a box behind the rim of a pool is seen twice.
+        var shift = place.xy - screen;
+        let room = max(select(screen, 1.0 - screen, shift > vec2<f32>(0.0)), vec2<f32>(1e-4));
+        let inside = min(1.0 / max(max(abs(shift.x) / room.x, abs(shift.y) / room.y), 1e-4), 1.0);
+        let pixels = max(length(shift / in.pixel_size) * inside, 1.0);
+        let whole = inside * (1.0 + 1.5 / pixels);
+        var free = 0.0;
+        var hidden = 0.0;
+        for (var i: u32 = 1u; i <= 6u; i = i + 1u) {
+            hidden = f32(i) / 6.0;
+            if (water_hides(screen + shift * (whole * hidden), whole * hidden, at, ray)) {
+                break;
+            }
+            free = hidden;
+        }
+        if (free < hidden) {
+            for (var i: u32 = 0u; i < 5u; i = i + 1u) {
                 let middle = 0.5 * (free + hidden);
-                if (water_hides(water_floor(screen + further * middle).xyz, at, view_dir)) {
+                if (water_hides(screen + shift * (whole * middle), whole * middle, at, ray)) {
                     hidden = middle;
                 } else {
                     free = middle;
                 }
             }
-            uv = screen + further * max(free - 1.5 / pixels, 0.0);
-            under = water_floor(uv);
-            // A corner that the way only touches.
-            if (water_hides(under.xyz, at, view_dir)) {
-                uv = screen;
-                under = straight;
+        }
+        // There is no picture past its edge: the nearer to that, the shorter the way
+        // there, so it is never reached and nothing is seen twice.
+        var share = whole * free;
+        if (inside < 1.0 && free == hidden) {
+            // It leaves the picture: towards where the floor at the edge would end it.
+            let end = water_place(at + bent * (max(at.y - found.y, 0.0) / steepness));
+            if (end.z > 0.05) {
+                shift = end.xy - screen;
+                share = 1.0;
             }
         }
+        let past = shift * share / room;
+        let shorter = 1.0 / sqrt(sqrt(1.0 + past * past * past * past));
+        uv = screen + shift * share * shorter;
+        if (free < hidden) {
+            // Beside an outline only a pixel that was looked at is sure to be free of what
+            // stands there, and only its very middle has nothing of the next one in it.
+            if (water_hides(uv, share * min(shorter.x, shorter.y), at, ray)) {
+                uv = screen + shift * share;
+            }
+            uv = (floor(uv / in.pixel_size) + 0.5) * in.pixel_size;
+        }
+        under = water_floor(uv);
     }
     let depth = clamp(at.y - under.y, 0.0, deepest);
     let left = exp(-water_takes() * depth / steepness);

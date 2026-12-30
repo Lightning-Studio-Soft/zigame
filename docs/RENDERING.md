@@ -1444,7 +1444,10 @@ bytes a pixel; once for all waters that do not lie before one another, and given
 last of them), and a pixel of the surface
 
 - looks for the floor where the light that comes up through it left it: the ray bent by the surface at an
-  index of 1.33. What stands before the water, or out of it, is not taken for its floor;
+  index of 1.33. It is followed through the picture until it meets a floor, the side of a rock, or something
+  that stands before it: that hides the ray, and the last place beside it is taken. So a rock is seen once,
+  and as high as water shows it. Only what is in the picture can be found: where the ray ends past its edge,
+  as from low over the water, it is the floor near the edge;
 - takes away, for every metre of that way, most of the colours `color` has least of;
 - lays its own light over it: `color` for what was taken away, foam where the water is shallow, lit by
   the same lights, shadows and sky as any surface;
