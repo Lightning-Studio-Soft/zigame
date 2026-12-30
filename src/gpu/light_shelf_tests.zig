@@ -264,16 +264,21 @@ fn bedroom(aside: f32) !*Live {
         .{ .{ 2.2, 0, 1.1 }, .{ 2.4, 2.6, 2.7 }, plaster },    .{ .{ 2.2, 0, -0.7 }, .{ 2.4, 0.9, 1.1 }, plaster },
         .{ .{ 2.2, 2.1, -0.7 }, .{ 2.4, 2.6, 1.1 }, plaster }, .{ .{ -0.25, 2.58, -0.05 }, .{ 0.25, 2.6, 0.45 }, lamp },
     }) |box| _ = try live.build(.{ box[0][0] + aside, box[0][1], box[0][2] + aside }, .{ box[1][0] + aside, box[1][1], box[1][2] + aside }, box[2]);
+    try nightIn(live, .medium);
+    return live;
+}
+
+/// Somebody to look with, a black sky, and a picture of `width` by `height`.
+fn nightIn(live: *Live, quality: Quality) !void {
     const eye = try live.world.createEntity();
     try live.world.setComponent(eye, Transform, Transform.ident);
     try live.world.setComponent(eye, components.CameraComponent, .{ .active = true });
     try live.world.setComponent(eye, components.PostProcess, .{ .exposure = 1.1, .fxaa = true });
     const sky = try live.world.createEntity();
-    try live.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0, 0, 0, 1 }, .horizon_color = .{ 0, 0, 0, 1 }, .ground_color = .{ 0, 0, 0, 1 }, .bounced_light = .medium });
+    try live.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0, 0, 0, 1 }, .horizon_color = .{ 0, 0, 0, 1 }, .ground_color = .{ 0, 0, 0, 1 }, .bounced_light = quality });
     const device = try headless.sharedDevice();
     live.target.deinit();
     live.target = try .create(device.device, width, height);
-    return live;
 }
 
 test "light_shelf: by lamplight no board has dark spots between the probes over it" {
@@ -561,6 +566,73 @@ test "light_shelf: low_sill: at `low` the wall between a window's sill and a des
     try testing.expect(beside > 90);
     try testing.expect(mean < 1.2 * beside);
     try testing.expect(most < 1.3 * beside);
+}
+
+/// How much the light of the wall between a window's sill and a desk changes at most from one picture to the next, of 255, while somebody
+/// walks from eight metres to five and a half, or back, by five centimetres a picture; and how far away that is. The room is twenty metres
+/// long, with a lamp in its ceiling every four, and the wall is as large in the picture from everywhere.
+fn walksUp(quality: Quality, there: bool) !struct { most: f64, where: f32, darkest: f64, lightest: f64 } {
+    const live = try Live.init();
+    defer live.deinit();
+    const plaster: components.MaterialComponent = .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 };
+    const wood: components.MaterialComponent = .{ .base_color = .{ 0.55, 0.42, 0.3, 1 }, .roughness = 0.95 };
+    for ([_]struct { [3]f32, [3]f32, components.MaterialComponent }{
+        .{ .{ -18, -0.3, -2.7 }, .{ 2.4, 0, 2.7 }, wood },     .{ .{ -18, 2.6, -2.7 }, .{ 2.4, 2.9, 2.7 }, plaster },
+        .{ .{ -18.2, 0, -2.7 }, .{ -18, 2.6, 2.7 }, plaster }, .{ .{ -18, 0, -2.7 }, .{ 2.2, 2.6, -2.5 }, plaster },
+        .{ .{ -18, 0, 2.5 }, .{ 2.2, 2.6, 2.7 }, plaster },    .{ .{ 2.2, 0, -2.7 }, .{ 2.4, 2.6, -0.7 }, plaster },
+        .{ .{ 2.2, 0, 1.1 }, .{ 2.4, 2.6, 2.7 }, plaster },    .{ .{ 2.2, 0, -0.7 }, .{ 2.4, 0.9, 1.1 }, plaster },
+        .{ .{ 2.2, 2.1, -0.7 }, .{ 2.4, 2.6, 1.1 }, plaster }, .{ .{ 2, 0.9, -0.75 }, .{ 2.3, 0.94, 1.15 }, plaster },
+        .{ .{ 1.2, 0.72, -0.5 }, .{ 1.9, 0.76, 0.9 }, wood },
+    }) |box| _ = try live.build(box[0], box[1], box[2]);
+    const lamp: components.MaterialComponent = .{ .base_color = .{ 0.8, 0.8, 0.8, 1 }, .roughness = 0.95, .emissive = .{ 1, 0.9, 0.75, 1 }, .emissive_strength = 12 };
+    for (0..5) |number| {
+        const at = -4 * @as(f32, @floatFromInt(number));
+        _ = try live.build(.{ at - 0.25, 2.58, -0.05 }, .{ at + 0.25, 2.6, 0.45 }, lamp);
+    }
+    try nightIn(live, quality);
+    var before: [8]f64 = undefined;
+    var most: f64 = 0;
+    var where: f32 = 0;
+    var darkest: f64 = 255;
+    var lightest: f64 = 0;
+    for (0..51) |step| {
+        const gone = 0.05 * @as(f32, @floatFromInt(step));
+        const away: f32 = if (there) 8 - gone else 5.5 + gone;
+        live.from = .lookingAt(math.vec3(2.2 - away, 1.5, 0.2), math.vec3(2.2, 0.8, 0.2));
+        live.from.fov_y = 2 * std.math.atan(0.55 / away);
+        try live.frames(if (step == 0) 400 else 1);
+        const picture = try live.shown();
+        defer allocator.free(picture);
+        for (&before, 0..) |*was, cell| {
+            const light = wallLight(live, picture, 0, 0.825, -0.3 + 0.12 * @as(f32, @floatFromInt(cell)));
+            if (step > 0 and @abs(light - was.*) > most) {
+                most = @abs(light - was.*);
+                where = away;
+            }
+            darkest = @min(darkest, light);
+            lightest = @max(lightest, light);
+            was.* = light;
+        }
+    }
+    return .{ .most = most, .where = where, .darkest = darkest, .lightest = lightest };
+}
+
+test "light_shelf: walks_up: the wall under a window's sill gets no lighter at a stroke while somebody walks up to it or away" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // At `low` the lamp in the ceiling is two and a half steps of the finest probes from it, and a step and a quarter of the next. Where the
+    // finest had half of the wall it lost at once what it had asked the lamp itself: 33 of 255 lighter from one picture to the next. The
+    // limit leaves room for a spot at `medium` that changes by 9 on the way back. It did so before that was mended, and has another cause.
+    var good = true;
+    for ([_]Quality{ .low, .medium }) |quality| for ([_]bool{ true, false }) |there| {
+        const has = try walksUp(quality, there);
+        const said = "`{t}`, {s} the window: the wall under its sill changes by {d:.1} of 255 at most from one picture to the next, {d:.2} m away; {d:.0} to {d:.0} on the way\n";
+        const told = .{ quality, if (there) "up to" else "away from", has.most, has.where, has.darkest, has.lightest };
+        lab.say(said, told);
+        if (has.most < 12 and has.darkest > 60) continue;
+        std.debug.print(said, told);
+        good = false;
+    };
+    try testing.expect(good);
 }
 
 test "light_shelf: by day no compartment of a shelf stands out from those beside it" {

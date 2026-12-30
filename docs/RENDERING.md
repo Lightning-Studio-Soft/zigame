@@ -5484,6 +5484,10 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
   glows and one by chance, in every other picture. Each square of eight by eight texels notes the things close to it first, a bit
   each, so hundreds of lamps cost no more than a few. ⚠ All 64 texels go through the list together: with one that went through
   it while the others waited, a street with ninety lamps took up to a millisecond longer.
+  - The steps are those of the grids that hold the place, mixed by how much each of them does. ⚠ Not those of the one that
+    holds half of it: as somebody walked up to a window the finest grid took over the wall under its sill, the steps halved,
+    the lamp in the ceiling was too many of them away at once, and at `low` the wall was 40 of 255 lighter from one picture to
+    the next.
   - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
     chose, a hall's ceiling had an edge.
   - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand

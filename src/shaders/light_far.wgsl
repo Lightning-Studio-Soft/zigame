@@ -288,12 +288,14 @@ fn probe_far_beside(place: vec3<f32>) -> f32 {
     // Most of a picture has none.
     var close = 0.0;
     if (min(nearest.x, nearest.y) < PROBE_FAR_BESIDE.y * probe_far_beside_step()) {
+        // In steps as long as the levels that hold the place have them, each by how much it does. By the one that holds half of it the rays lost
+        // their say all at once: for who walks up to a window the wall under its sill was 40 of 255 lighter from one picture to the next.
         let last = min(probe_far_from(PROBE_FAR_WIDE_STEP), env.probe_size.w - 1.0);
-        var level = 0.0;
-        while (level < last && probe_within(level, place) < 0.5) {
-            level += 1.0;
+        var step = env.probe_levels[0].w * exp2(last);
+        for (var level = last - 1.0; level >= 0.0; level -= 1.0) {
+            step = mix(step, env.probe_levels[0].w * exp2(level), probe_within(level, place));
         }
-        let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / (env.probe_levels[0].w * exp2(level)));
+        let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / step);
         // One that is close to both has the lit one's, and says no number that means a dark one.
         close = select(min(near.y, PROBE_FAR_BESIDE_DARK), max(near.x, PROBE_FAR_BESIDE_DARK + 1.0 / 255.0), near.x > 0.0);
     }
