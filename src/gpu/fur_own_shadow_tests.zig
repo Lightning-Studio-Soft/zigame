@@ -1140,6 +1140,32 @@ test "A coat is ready before it comes in view: some in a scene's first picture, 
     try testing.expectEqual(1, cache.undercoats.count());
 }
 
+test "A painted coat that nobody sees reads none of its maps, and has what its mesh gives" {
+    var scene: Scene = undefined;
+    try scene.init();
+    defer scene.deinit();
+    const cache = &scene.painter.fur_cache;
+    try scene.shine(.hard_sun, .{});
+    // A file that isn't there: whoever reads it notes that there is nothing to have.
+    const fur = scene.world.getComponentMut(scene.ball, components.Fur).?;
+    const name = "assets/shape.png";
+    @memcpy(fur.shape_map[0..name.len], name);
+    fur.shape_map_len = name.len;
+    scene.aside = 60;
+    for (0..3) |_| {
+        allocator.free(try scene.draw());
+        try testing.expectEqual(0, cache.coats.count());
+        try testing.expectEqual(0, cache.undercoats.count());
+        try testing.expectEqual(1, cache.places.count());
+        try testing.expectEqual(1, cache.edges.count());
+    }
+    // It waits no longer, so that the others have their turns.
+    try testing.expectEqual(0, cache.waiting.items.len);
+    scene.aside = 0;
+    allocator.free(try scene.draw());
+    try testing.expect(cache.coats.contains(scene.ball));
+}
+
 test "Fur has the shadow of a crowd over it, of its units and of the cards for those far off" {
     var scene: Scene = undefined;
     try scene.init();

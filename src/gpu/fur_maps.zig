@@ -179,12 +179,20 @@ pub const Cache = struct {
 
     /// A coat over a mesh that nobody sees, `far` from the camera, waits for a turn if it isn't ready (`dressWaiting` in `world_instances.zig`), so that
     /// the picture in which it comes in view doesn't wait for it.
-    pub fn wait(self: *Cache, allocator: Allocator, id: Entity, hull: ?wgpu.WGPUBuffer, far: f32) !void {
-        const buffer = hull orelse return;
-        if (self.undercoats.contains(.{ .entity = id, .hull = @intFromPtr(buffer) })) return;
+    pub fn wait(self: *Cache, allocator: Allocator, world: *const World, id: Entity, source: *const Fur, hull: ?wgpu.WGPUBuffer, far: f32) !void {
+        const buffer = @intFromPtr(hull orelse return);
+        if (self.undercoats.contains(.{ .entity = id, .hull = buffer })) return;
+        if (self.isPainted(world, id, source) and self.edges.contains(buffer)) return;
         // Its maps can't be read, and will not be the next time.
         if (self.coats.getPtr(id)) |coat| if (coat.maps == null) return;
         try self.waiting.append(allocator, .{ .id = id, .far = far });
+    }
+
+    /// Whether a coat has painted maps that aren't read yet. Reading them holds up a picture, so nobody but the coat in view asks for them:
+    /// ahead of that it gets what its mesh gives.
+    pub fn isPainted(self: *const Cache, world: *const World, id: Entity, coat: *const Fur) bool {
+        if (self.coats.contains(id)) return false;
+        return coat.shapeMap().len + coat.colorMap().len + coat.stateMap().len > 0 or world.fur_edits.by_entity.contains(id);
     }
 
     /// Keep a coat even out of view. Drop it when its owner goes away.
@@ -250,15 +258,20 @@ pub const Cache = struct {
         return maps;
     }
 
+    /// The table of a mesh's places, for all coats over it.
+    pub fn placesOf(self: *Cache, owner: *WorldRenderer, arena: Allocator, part: Part) !*const undercoat_mod.Places {
+        const slot = try self.places.getOrPut(owner.allocator, @intFromPtr(part.hull));
+        if (!slot.found_existing) {
+            errdefer self.places.removeByPtr(slot.key_ptr);
+            slot.value_ptr.* = try .init(owner.allocator, arena, part.mesh orelse try part.primitive.?.build(arena));
+        }
+        return slot.value_ptr;
+    }
+
     /// Have the coat's undercoat over one mesh, made anew where the hair is.
     pub fn undercoat(self: *Cache, owner: *WorldRenderer, arena: Allocator, id: Entity, maps: *Maps, part: Part, length: f32, scale: f32) !void {
         const hull = @intFromPtr(part.hull);
-        const places = try self.places.getOrPut(owner.allocator, hull);
-        if (!places.found_existing) {
-            errdefer self.places.removeByPtr(places.key_ptr);
-            places.value_ptr.* = try .init(owner.allocator, arena, part.mesh orelse try part.primitive.?.build(arena));
-        }
-        const of = places.value_ptr;
+        const of = try self.placesOf(owner, arena, part);
         const hair: undercoat_mod.Lengths = .{ .width = maps.shape.width, .height = maps.shape.height, .texels = maps.hair };
         const slot = try self.undercoats.getOrPut(owner.allocator, .{ .entity = id, .hull = hull });
         const one = slot.value_ptr;

@@ -7726,11 +7726,12 @@ kind, so what throws shadows has a second one for these maps, made while a scene
 `sun_things` half as wide, light shone in between a thin post and its shadow on the fur. `zigame perf` names the passes `sun_things` and `sun_undercoats`.
 
 **A coat is made ready before it is seen** (`dressWaiting` in `gpu/world_instances.zig`), or the picture in which it comes in view would
-stutter: the table of its mesh's places takes 5 ms for 30,000 corners, once a mesh, its undercoat 1 to 2 ms, and its own maps
-are read from their files. Coats out of view take turns, the nearest first: in a scene's first picture for 60 ms, so that
-Play starts as fast as before, and then one a picture. Only when a coat's buffers are made hangs on the clock, never what
-a picture shows. ⚠ One that stands in view in the picture in which
-it comes is made ready there and then, and that picture takes so much longer.
+stutter: the table of its mesh's places takes 5 ms for 30,000 corners, once a mesh, and its undercoat 1 to 2 ms. Coats out
+of view take turns, the nearest first: in a scene's first picture for 60 ms, so that Play starts as fast as before, and then
+one a picture. Only when a coat's buffers are made hangs on the clock, never what a picture shows. ⚠ A coat with painted maps
+or brush strokes gets only its mesh's table ahead: its files are read when it comes in view, for reading them would hold up
+a picture for a coat that nobody sees. ⚠ One that stands in view in the picture in which it comes is made ready there and
+then, and that picture takes so much longer.
 
 ⚠ One map over 40 m, a sun's defaults, is coarse for the shadow that the hair of a jaw throws on the neck under it: a hair
 asks several centimetres further out there. For a furry figure that is seen from close by, set three maps

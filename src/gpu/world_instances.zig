@@ -426,7 +426,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
         if (coat) |active| {
             if (visibility != .culled) {
                 try pushFur(self, arena, world, entity, mesh, model, previous_model, active, null, 0, flags, .{ .primitive = primitive, .box = padded, .casts = renderer.cast_shadows, .visibility = visibility });
-            } else if (recorder == null) try self.fur_cache.wait(self.allocator, entity, mesh.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
+            } else if (recorder == null) try self.fur_cache.wait(self.allocator, world, entity, active, mesh.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
         }
         if (visibility == .drawn) {
             entity_triangles += meshTriangles(mesh.*);
@@ -539,7 +539,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                     _ = try self.partsOf(entity, primitive_index, shared_buffer, if (detailed) box else null, placed, fade);
                     self.askTextures(shared_buffer, &material, placed, bounds, false);
                     if (morphs) self.motion.noteUnseen(self, .{ .shape = .morph, .entity = entity, .part = @intCast(primitive_index) });
-                    if (coat != null) try self.fur_cache.wait(self.allocator, entity, shared_buffer.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
+                    if (coat) |active| try self.fur_cache.wait(self.allocator, world, entity, active, shared_buffer.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
                     continue;
                 }
             }
@@ -574,7 +574,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 if (coat) |active| {
                     if (visibility != .culled) {
                         try pushFur(self, arena, world, entity, part, placed, placed_previous, active, skin_vertex_buffer, skinned_offset orelse 0, part_flags, .{ .mesh = primitive.mesh, .box = withFur(bounds, placed, coat), .casts = renderer.cast_shadows and parts.casts(part_index), .visibility = visibility });
-                    } else if (recorder == null) try self.fur_cache.wait(self.allocator, entity, part.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
+                    } else if (recorder == null) try self.fur_cache.wait(self.allocator, world, entity, active, part.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
                 }
                 if (visibility == .drawn) {
                     entity_triangles += meshTriangles(part.*);
@@ -1242,6 +1242,10 @@ fn dressWaiting(self: *WorldRenderer, arena: std.mem.Allocator, world: *const Wo
 /// Have what a coat needs before it is drawn over one mesh: its maps, its undercoat, and the edges of its map, which it returns. Null: it has none.
 fn dressFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, entity: Entity, mesh: *const forward.MeshBuffer, model: Mat, coat: *const components.Fur, skin: ?wgpu.WGPUBuffer, joint: u32, primitive: ?Primitive, cpu: ?@import("../scene/mesh/mesh.zig").Mesh) !?wgpu.WGPUBuffer {
     const normals = mesh.outline_normal_buffer orelse return null;
+    if (self.fur_cache.turn == entity and self.fur_cache.isPainted(world, entity, coat)) {
+        _ = try self.fur_cache.placesOf(self, arena, .{ .hull = normals, .primitive = primitive, .mesh = cpu });
+        return try self.fur_cache.neighbours(self, arena, normals, primitive, cpu);
+    }
     const maps = try self.fur_cache.pictures(self, world, entity, coat) orelse return null;
     var scale = basis(model);
     if (skin != null) for (self.joint_uploads.items) |*upload| if (upload.offset == joint and upload.joints.len > 0) {
