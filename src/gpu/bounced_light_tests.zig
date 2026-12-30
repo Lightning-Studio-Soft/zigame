@@ -2,9 +2,12 @@
 //! where the path tracer and the renderer must agree they do, to the last shade
 //! an eye could tell, so that where they don't it is the light that bounced.
 const std = @import("std");
+const wgpu = @import("wgpu");
+const adapter_class = @import("adapter_class.zig");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const bounced_light = @import("bounced_light.zig");
+const light_picture = @import("light_picture.zig");
 const path_tracer = @import("path_tracer.zig");
 const reference_picture = @import("reference_picture.zig");
 const components = @import("../components/mod.zig");
@@ -2416,6 +2419,19 @@ test "bounced_light: the side of a niche far away has its own light, and not tha
     try testing.expect(good);
 }
 
+/// `check` as Windows draws in software: no ray finds the light of what is far away there, and the probes have the last word on it
+/// (`light_picture.findsFar`). On that driver itself this is what the test without it does.
+fn withoutFarRays(check: *const fn () anyerror!void) !void {
+    // Which card it is is known once there is one.
+    _ = try headless.sharedDevice();
+    const before = adapter_class.current();
+    if (before.isWindowsSoftware()) return error.SkipZigTest;
+    defer adapter_class.note(before);
+    adapter_class.note(.{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_D3D12 });
+    try testing.expect(!light_picture.findsFar(adapter_class.current()));
+    try check();
+}
+
 /// A house front 40 metres wide and 9 high, `metres` before who looks, in the sun and under a blue sky. With `inside` who looks stands at the
 /// closed end of a tunnel half as long.
 fn farFront(world: *World, quality: components.EnvironmentBouncedLight, metres: f32, inside: bool) !void {
@@ -2438,6 +2454,8 @@ test "bounced_light: far_front: past the last probes a house front is as light f
     const across = 480;
     const down = 270;
     var good = true;
+    // Where no rays go out for it (`light_picture.findsFar`) the way out of the dark tunnel has a say in it.
+    const most: f64 = if (light_picture.findsFar(adapter_class.current())) 6 else 25;
     // At 50 metres the last probes at `low` fade out on it, and at 60 there are none. A software adapter would draw `medium` for minutes.
     const ways: []const struct { components.EnvironmentBouncedLight, f32 } = if ((try headless.sharedDevice()).software) &.{ .{ .low, 50 }, .{ .low, 60 } } else &.{ .{ .low, 47 }, .{ .low, 50 }, .{ .low, 60 }, .{ .medium, 100 }, .{ .medium, 120 } };
     for (ways) |way| {
@@ -2462,7 +2480,7 @@ test "bounced_light: far_front: past the last probes a house front is as light f
             const has = greenOf(pictures[1], across, at[0] - 1, at[1] - 1, 3, 3);
             const said = "{t}: {d:.0} m off the front has {d:.0} at {d:.1} m to the side and {d:.1} m up, and {d:.0} from outdoors\n";
             lab.say(said, .{ quality, metres, has, x, y, right });
-            if (@abs(has - right) <= 6) continue;
+            if (@abs(has - right) <= most) continue;
             std.debug.print(said, .{ quality, metres, has, x, y, right });
             good = false;
         };
@@ -2471,6 +2489,14 @@ test "bounced_light: far_front: past the last probes a house front is as light f
 }
 
 test "bounced_light: far_front: nothing is lit in a closed tunnel longer than the rays reach" {
+    try closedTunnel();
+}
+
+test "bounced_light: far_front: nothing is lit in a closed tunnel either where no rays go out for what is far away" {
+    try withoutFarRays(closedTunnel);
+}
+
+fn closedTunnel() !void {
     var renderer = try newRenderer();
     defer renderer.deinit();
     const across = 480;
@@ -2563,6 +2589,14 @@ test "bounced_light: far_front: past the last probes the end wall of a closed ha
 }
 
 test "bounced_light: far_front: whoever turns round or walks in a dark closed hall sees no sky beside thin things" {
+    try turnsRound();
+}
+
+test "bounced_light: far_front: where no rays go out for what is far away a dark closed hall has no sky beside thin things either" {
+    try withoutFarRays(turnsRound);
+}
+
+fn turnsRound() !void {
     // Longer than the last probes at `low` reach, and with a bright sky around it.
     const long = 100;
     const live = try Live.init();

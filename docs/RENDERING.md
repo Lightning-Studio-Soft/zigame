@@ -5119,8 +5119,11 @@ its wall: a lit garage had dark smears along its edges, and the lawn behind its 
 There they have no say for what stands under something. The scene itself does.
 
 **On Windows without a graphics card's driver this is missing**: its software driver gets none of these rays ("Traps",
-`light_picture.findsFar`), so what is far away has the light the probes tell of, right in the open and wrong in a shed. The log says so
-once. Everywhere else:
+`light_picture.findsFar`), so what is far away has the light the probes tell of, right in the open and wrong in a shed.
+Past the last probes the light on the way to the camera has the last word there (`PROBE_FAR_RAYS`): the end of a dark closed hall is dark,
+and a street seen from deep inside a tunnel is up to 22 of 255 darker than from outdoors. At `medium` the end wall of a lit closed hall just
+past the last probes is about twice as light as it should be (89 of 255 from 105 metres, and 40 from near). ⚠ Left to rays that never went
+out, all that light was the sky's, and nearly all of a closed tunnel shone. The log says so once. Everywhere else:
 
 1. **`light_far_test`**: one of four texels sends a ray out from its place, 25 metres at most, and one up from the way
    to the camera. The first says whether something shelters the place, the second whether it is seen from outdoors. In a

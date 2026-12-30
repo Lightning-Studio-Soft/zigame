@@ -540,7 +540,7 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
         // out of a tunnel the way to a street lies in the dark. That is for rays (`takes` in light_picture.wgsl), as far as those go, but for a
         // texel's second surface (the one that isn't `shiny`), which seldom has any.
         let within = probe_within(select(level, env.probe_size.w - 1.0, on_way), position);
-        let leaves = (1.0 - within) * select(0.0, saturate((PROBE_RAYS_END - length(back)) / 10.0), shiny);
+        let leaves = (1.0 - within) * select(0.0, saturate((PROBE_RAYS_END - length(back)) / 10.0), shiny && PROBE_FAR_RAYS);
         let there = select(select(within, 1.0, beyond) * total.share, total.share - leaves, on_way);
         // What the last level holds it was asked for already.
         if (there <= select(0.0, 0.004, on_way) || (PROBE_PICTURE && beyond && within >= 1.0)) {
