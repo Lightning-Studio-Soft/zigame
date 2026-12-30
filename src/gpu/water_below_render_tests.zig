@@ -246,6 +246,57 @@ test "water, below: a shadow on the surface has an edge without teeth, seen from
     try std.testing.expect(most < 1.25);
 }
 
+/// Planks for 150 m over deep, clear water, and others across them: one who looks along them has shade and light on all of the way.
+fn longPlanks(stage: *stage_fixture.Stage) !void {
+    try stage.thing("cube", .{ 0, -8.5, 0 }, .{ 400, 1, 400 }, fixture.rock);
+    var x: f32 = -21;
+    while (x < 22) : (x += 6) try stage.thing("cube", .{ x, 1, -72 }, .{ 2.4, 0.12, 156 }, fixture.wood);
+    var z: f32 = 0;
+    while (z > -150) : (z -= 12) try stage.thing("cube", .{ -9, 1, z }, .{ 30, 0.12, 2 }, fixture.wood);
+}
+
+test "water, below: walking and turning, the shade lies where it is, whichever of the sun's kept maps it is asked for in" {
+    for ([_]rendering_settings.Resolution.Quality{ .standard, .low }) |quality| {
+        // Three maps that are kept and go round, one behind the other along the way, and a single one that is drawn anew.
+        var pictures: [2][3][]u8 = undefined;
+        var drawn: usize = 0;
+        defer for (0..drawn) |index| allocator.free(pictures[index / 3][index % 3]);
+        for (0..2) |which| {
+            var stage = try fixture.day();
+            defer stage.deinit();
+            try longPlanks(&stage);
+            for (stage.world.entitiesWith(components.LightComponent)) |entity| {
+                const sun = stage.world.getComponentMut(entity, components.LightComponent).?;
+                sun.shadow_cascades = if (which == 0) 3 else 1;
+                sun.shadow_distance = 80;
+            }
+            var sea = still;
+            sea.size = .{ 400, 400, 0, 0 };
+            sea.color = .{ 0.02, 0.2, 0.28, 1 };
+            sea.clarity = 30;
+            _ = try fixture.water(&stage, 0, sea);
+            stage.renderer.keep_shadow_maps = which == 0;
+            stage.settings.resolution = .{ .quality = quality };
+            for (0..24) |step| {
+                const along: f32 = @floatFromInt(step);
+                stage.view = fixture.lookingFrom(.{ 4, -2, 6 - 0.25 * along }, .{ -14 + 1.5 * along, -4, -54 });
+                try stage.frame();
+                if (step % 8 != 7) continue;
+                pictures[which][step / 8] = try stage.shown();
+                drawn += 1;
+            }
+            // The maps have moved on: what the eye began with is no longer in their first corner.
+            if (which == 0) for (stage.renderer.shadow_maps.windows[0..3]) |window| try std.testing.expect(window.x0 != 0 or window.y0 != 0);
+        }
+        for (pictures[0], pictures[1], 1..) |three, one, place| {
+            const apart = stage_fixture.apart(three, one);
+            errdefer std.debug.print("\n[below] at {t}, place {d}: three kept maps {d:.2} of 255 from a single one\n", .{ quality, place, apart });
+            if (support.printMode()) std.debug.print("\n[below] at {t}, place {d}: three kept maps {d:.2} of 255 from a single one\n", .{ quality, place, apart });
+            try std.testing.expect(apart < 0.5);
+        }
+    }
+}
+
 test "water, below: a camera that looks straight down is under water too, and one under its floor is not" {
     var stage = try fixture.day();
     defer stage.deinit();
