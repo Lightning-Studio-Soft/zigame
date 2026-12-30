@@ -370,7 +370,7 @@ check "the runtime job leaves Windows' files to the job that attaches them, and 
     grep -qxF "      ANOTHER_JOB_ATTACHES: \${{ matrix.target == 'windows-x86_64' || matrix.target == 'macos-aarch64' && needs.release.outputs.from_tag == 'true' }}" "$jobs/runtime.head"
 is "how many steps of the runtime job ask that" 3 "$(grep -lE "^        if: .*env\.ANOTHER_JOB_ATTACHES != 'true'" "$jobs"/runtime.step* | wc -l | tr -d ' ')"
 none "the runtime job attaches nothing else but Linux's" "$(grep -lE 'gh release upload' "$jobs"/runtime.step* | xargs -r grep -LE "^        if: .*(env\.ANOTHER_JOB_ATTACHES != 'true'|matrix\.target == 'linux-x86_64')" | sed 's|.*/||')"
-is "when the signing keychain is rehearsed" "needs.release.outputs.publish != 'true'" "$(field rehearsal if)"
+is "when the signing keychain is rehearsed" "needs.release.outputs.publish != 'true' && vars.MAC_CHECKS == 'on'" "$(field rehearsal if)"
 check "signing Windows' files is rehearsed in every trial" grep -qF "&& needs.release.outputs.publish != 'true'" <<< "$(field rehearsal-windows if)"
 check "with the installer of that trial" needs rehearsal-windows runtime msi
 
@@ -599,13 +599,14 @@ for name in zigame-macos-aarch64 zigame-macos-aarch64.dmg zigame-macos-aarch64.a
 SH
     chmod +x "$at/checkout/tools/mac/sign_release.sh"
 }
+three='[{"target":"windows-x86_64"},{"target":"linux-x86_64"},{"target":"macos-aarch64"}]' # what a release builds
 # The pin job, on its own machine too: it has the entries that the others left.
 pin() { # [NAME=value...]
     rm -rf "$at/checkout/pin"
     mkdir -p "$at/checkout/pin"
     cp "$at/temp/pin/"*.json "$at/checkout/pin/" 2> /dev/null
     entry windows-x86_64 zigame-windows-x86_64.exe "$release/zigame-windows-x86_64.exe"
-    run "Assemble runtimes.json and attach it" PUBLISH=true "$@"
+    run "Assemble runtimes.json and attach it" PUBLISH=true PLATFORMS="$three" "$@"
 }
 pinned() { jq -r "$1" "$release/runtimes.json" 2> /dev/null; }
 sign="Sign and notarize the runtime, zigame.app and the .dmg"
@@ -656,6 +657,9 @@ rm "$release/runtimes.json"
 pin PUBLISH=false TAG=trial
 good "a trial puts together what was built" [ "$(jq -r '.targets | keys | join(" ")' "$at/checkout/runtimes.json")" = "macos-aarch64 windows-x86_64" ]
 good "and attaches nothing" [ "$status" = 0 -a ! -e "$release/runtimes.json" ]
+rm "$at/temp/pin/macos-aarch64.json"
+pin PUBLISH=false TAG=trial PLATFORMS='[{"target":"windows-x86_64"},{"target":"linux-x86_64"}]'
+good "one that built nothing for the Mac says nothing of it" [ "$status" = 0 -a "$(grep -c "no macos-aarch64 runtime" "$log")" = 0 ]
 
 # The browser module and the engine archive come under one number.
 came="See that every entry came, each for its own platform"
@@ -678,7 +682,7 @@ good "each for its own platform, and the browser module's two" [ "$status" = 0 ]
 run "$came" PINS=11,22,33,,44
 good "one that did not come stops it" [ "$status" = 1 ]
 good "and it says so" says "::error::4 jobs of this run gave a pin entry, and 3 came"
-run "Assemble runtimes.json and attach it" PUBLISH=false TAG=trial
+run "Assemble runtimes.json and attach it" PUBLISH=false TAG=trial PLATFORMS="$three"
 good "runtimes.json is made of them all" [ "$(jq -r '[(.targets | keys[]), .web != null, .web_archive != null] | join(" ")' "$at/checkout/runtimes.json")" = "linux-x86_64 macos-aarch64 true true" ]
 cat "$at/checkout/pin/pin-macos-aarch64/macos-aarch64.json" >> "$at/checkout/pin/pin-web/web.json"
 run "$came" PINS=11,22,33,,

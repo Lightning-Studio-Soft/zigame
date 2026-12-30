@@ -82,5 +82,15 @@ for job in ubuntu-latest windows-latest macos-latest; do
     ends "$job" red "changes never ran"
 done
 
+# GitHub often has no Mac free, so every job on one waits for the repository's variable MAC_CHECKS.
+: > "$scratch/out"
+macs="$(awk '
+    /^  [a-z_-]+:$/ { name = $1; asks = 0 }
+    /^    if: / { asks = /&& vars\.MAC_CHECKS == .on./ }
+    /^    runs-on: macos/ { print name (asks ? " asks" : " does not ask") }
+' "$workflow")"
+check "ci.yml has jobs on a Mac" "$([ -n "$macs" ]; echo $?)"
+check "each job on a Mac asks MAC_CHECKS first ($(paste -sd' ' - <<< "$macs"))" "$(! grep -q "does not ask" <<< "$macs"; echo $?)"
+
 echo "tools/ci/closing_jobs_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

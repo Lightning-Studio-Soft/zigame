@@ -1339,7 +1339,8 @@ defender=skip`). The MSI holds the same `zigame.exe` and is not looked at itself
 and runs the steps as they are written over a fake `gh`. The scripts have tests of their own, with
 every tool of Apple's and Microsoft's a stand-in (`tools/ci/release_*_test.sh`, `tools/mac/*_test.sh`),
 and a trial makes the keychain on one of GitHub's Macs, from a certificate made on the spot
-(`tools/mac/ci_keychain_rehearsal.sh`).
+(`tools/mac/ci_keychain_rehearsal.sh`), while the repository's variable `MAC_CHECKS` is `on`
+(docs/TESTING.md → "CI").
 
 A trial also signs its Windows files, with the real `signtool` and a certificate made on the spot
 (`tools/windows/sign_rehearsal.ps1`, the job `rehearsal-windows`). It sees that the check above refuses a

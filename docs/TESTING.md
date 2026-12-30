@@ -2976,8 +2976,8 @@ a name that is still there and behaves differently.
 lets `zigame upgrade --try` play each of these games on both, and fails when a picture, a screen, a
 test or a recording differs. It also checks that a command on an old project is handed to its own
 version, that a killed zigame takes the older one with it, and that a game's tests pass once it is
-upgraded. The release's nightly trial runs it on Windows, Linux and macOS, as only a build made with
-`-Drelease=true` hands a project over.
+upgraded. The release's nightly trial runs it on Windows and Linux, and on macOS with `MAC_CHECKS`, as
+only a build made with `-Drelease=true` hands a project over.
 
 **One game per release holds the whole surface:** `<version>/every_component/` has every component
 and every field of `src/surface/<version>.txt`, each away from its default on some entity, and
@@ -3356,7 +3356,7 @@ few minutes, and the night runs everything (`tools/ci/modes.sh`, `bash tools/ci/
 | A run | does |
 | --- | --- |
 | of a pull request, and of `main` after its merge | `tests near the change`: the tests nearest the changed files, on a software GPU. `linux checks`: the format, and each only for a change that needs it, zigame's build with its play tests, the compile for Windows and macOS, the tools' tests, `web-check` and the docs checks |
-| every night, and by hand | everything: both tiers of tests on Linux and Windows, the core tier on a Mac, zigame with its play tests on all three, the benches and 5,000 variants of every fuzz target; at night the coverage-guided fuzzer too, and the whole GPU tier on Windows |
+| every night, and by hand | everything: both tiers of tests on Linux and Windows, zigame with its play tests on both, the core tier and those on a Mac too when `MAC_CHECKS` is `on`, the benches and 5,000 variants of every fuzz target; at night the coverage-guided fuzzer too, and the whole GPU tier on Windows |
 
 **A change that may break a test far from it** (the renderer, a component, the editor's frame, the
 build) gets everything before its merge by hand: `gh workflow run ci.yml --ref <branch>`. **What fails
@@ -3469,7 +3469,15 @@ repro; a run by hand takes a fixed one (`FUZZ_SEED`, the harness's default `0x21
 fails only for what the branch brought. A pull request that changes a parser runs that parser's
 targets over their corpus with the tests nearest it.
 
-**The Mac.** `macos-latest` is an arm64 Mac, and the core tier runs there in shards at night, so the
+**The Mac.** GitHub often has no Mac free for hours, and what waits for one ends as failed without having
+begun. So every check on a Mac is off until the repository's variable `MAC_CHECKS` is `on`:
+`gh variable set MAC_CHECKS --body on`, and `gh variable delete MAC_CHECKS` turns them off again. That
+goes for the jobs below and for what a trial of the release does on a Mac; a release itself is always
+built, signed and tried on one. While they are off, nothing tries the release's build on a Mac before its
+tag: turn them on the night before a release that had no candidate, or run the core tier on a Mac of your
+own. `linux checks` still compiles and links that tier for one.
+
+`macos-latest` is an arm64 Mac, and the core tier runs there in shards at night, so the
 code under `builtin.os.tag == .macos` runs and the tests that run only on a
 Mac do: the ad-hoc `codesign` of a launcher copied out of `zigame.app` (with a stand-in
 codesign), the updater refusing an unsigned app at the real `codesign --verify`, the folders in
