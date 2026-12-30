@@ -27,16 +27,43 @@ fn topView() View {
 
 const Drawn = struct {
     batch: overlay_batch.Batch = .init(testing.allocator),
+    kept: nav_draw.Kept = .init(testing.allocator),
 
     fn deinit(self: *Drawn) void {
         self.batch.deinit();
+        self.kept.deinit();
     }
 
     /// Draw the layer afresh. Answers the shapes drawn.
     fn draw(self: *Drawn, stage: *const Stage) !u32 {
         self.batch.reset();
         var pen: pen_mod.Pen = .init(&self.batch, topView());
-        return nav_draw.draw(&pen, &stage.fixture.world);
+        return nav_draw.draw(&pen, &stage.fixture.world, &self.kept);
+    }
+
+    /// Draw it as `pen` would, and once more with nothing kept: every vertex is
+    /// the same. Answers whether the ground was drawn anew for it.
+    fn drawsAnew(self: *Drawn, stage: *const Stage, view: View, budget: usize) !bool {
+        var fresh: Drawn = .{};
+        defer fresh.deinit();
+        const before = self.kept.drawn;
+        var pens: [2]pen_mod.Pen = undefined;
+        var shapes: [2]u32 = undefined;
+        for ([2]*Drawn{ self, &fresh }, &pens, &shapes) |own, *pen, *number| {
+            own.batch.reset();
+            pen.* = .init(&own.batch, view);
+            pen.budget = budget;
+            // Another layer has drawn before it.
+            try pen.hairline(math.vec3(0, 1, 0), math.vec3(1, 1, 0), nav_draw.way_color);
+            number.* = try nav_draw.draw(pen, &stage.fixture.world, &own.kept);
+        }
+        try testing.expect(fresh.batch.triangles.items.len > 0);
+        try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(fresh.batch.triangles.items), std.mem.sliceAsBytes(self.batch.triangles.items));
+        try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(fresh.batch.lines.items), std.mem.sliceAsBytes(self.batch.lines.items));
+        try testing.expectEqual(shapes[1], shapes[0]);
+        try testing.expectEqual(pens[1].budget, pens[0].budget);
+        try testing.expectEqual(pens[1].truncated, pens[0].truncated);
+        return self.kept.drawn != before;
     }
 
     /// The height of the ground drawn over a place, or null when none is.
@@ -179,6 +206,61 @@ test "navmesh draw: on rolling ground all of it is drawn just over the ground" {
     try testing.expect(highest < 0.16);
     // Few enough pieces for hundreds of metres of it.
     try testing.expect(drawn.batch.triangles.items.len / 3 < 10_000);
+}
+
+test "navmesh draw: ground that is the same and seen from the same place is not drawn anew" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    const world = &stage.fixture.world;
+    const hills = try stage.fixture.spawnAt("hills", math.vec3(0, -4, 0));
+    try world.setComponent(hills, components.Terrain, .{ .size = 30, .resolution = 32, .height = 6, .frequency = 0.07, .seed = 5 });
+    var own: system.Navigation = .init(testing.allocator, testing.allocator);
+    defer own.deinit();
+    var drawn: Drawn = .{};
+    defer drawn.deinit();
+    const all = pen_mod.max_vertices;
+    const proj = math.perspectiveFovRh(math.toRadians(60), 800.0 / 600.0, 0.1, 500);
+    const here = View.init(math.lookToRh(math.vec3(0, 9, 14), math.vec3(0, -0.5, -1), math.vec3(0, 1, 0)), proj, 800, 600).withStroke(2);
+    const there = View.init(math.lookToRh(math.vec3(0.1, 9, 14), math.vec3(0, -0.5, -1), math.vec3(0, 1, 0)), proj, 800, 600).withStroke(2);
+
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, here, all));
+    for (0..3) |_| {
+        try show(&stage, &own, hills);
+        try testing.expect(!try drawn.drawsAnew(&stage, here, all));
+    }
+    // Other layers drew more before it, and there is still room.
+    try testing.expect(!try drawn.drawsAnew(&stage, here, all - 600));
+
+    // From elsewhere, in other strokes, in a level a floating origin has moved.
+    try testing.expect(try drawn.drawsAnew(&stage, there, all));
+    try testing.expect(try drawn.drawsAnew(&stage, there.withStroke(3), all));
+    world.getComponentMut(hills, Shown).?.lay.origin = .{ 64, 0, 0 };
+    try testing.expect(try drawn.drawsAnew(&stage, there.withStroke(3), all));
+    try testing.expect(!try drawn.drawsAnew(&stage, there.withStroke(3), all));
+
+    // Another level: something stands on it, some of it is mud, and neither is there any more.
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, here, all));
+    const tower = try stage.box(.{ 2, -8, 2 }, .{ 5, 6, 5 });
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, here, all));
+    try stage.patch(.{ -5, -5 }, .{ 3, 3 }, 4);
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, here, all));
+    world.destroyEntity(tower);
+    try show(&stage, &own, hills);
+    try testing.expect(try drawn.drawsAnew(&stage, here, all));
+    try testing.expect(!try drawn.drawsAnew(&stage, here, all));
+
+    // No room for all of it: what is drawn is a matter of how much there is.
+    const few = all / 4 + 3000;
+    try testing.expect(try drawn.drawsAnew(&stage, here, few));
+    try testing.expect(drawn.kept.truncated);
+    try testing.expect(!try drawn.drawsAnew(&stage, here, few));
+    try testing.expect(try drawn.drawsAnew(&stage, here, few + 900));
+    try testing.expect(try drawn.drawsAnew(&stage, here, all));
+    try testing.expect(!drawn.kept.truncated);
 }
 
 test "navmesh draw: while they walk, each agent is a ring with its way before it" {

@@ -251,7 +251,9 @@ pub const Questions = struct {
     /// level nearest to the eye.
     pub fn coverRound(self: *Questions, view: *const View, eye: [3]f32) Allocator.Error!void {
         const settings = &view.mesh.settings;
-        const box = self.navigation.sources.extent(self.navigation.grounds.at(view.ground).mask) orelse return;
+        const navigation = self.navigation;
+        const ground = navigation.grounds.at(view.ground);
+        const box = navigation.sources.extent(ground.mask) orelse return;
         const metres = settings.tileSize() * round_side;
         const seen_from = self.reader.lay.on(eye);
         var first: [2]i32 = undefined;
@@ -265,6 +267,11 @@ pub const Questions = struct {
             first[lane] = settings.tileOf(from);
             last[lane] = @min(settings.tileOf(@min(from + metres, high)), first[lane] + round_side - 1);
             middle[lane] = settings.tileOf(near);
+        }
+        const square = first ++ last;
+        if (self.left > 0 and !navigation.placing.behind and ground.hasRound(square)) {
+            for (ground.round.slots.items) |slot| ground.mesh.touchSlot(slot, navigation.now);
+            return;
         }
         const Near = struct {
             place: [2]i32,
@@ -297,6 +304,7 @@ pub const Questions = struct {
             _ = try self.ensure(view.ground, places[0..some]);
             at += some;
         }
+        if (at == list.len) try ground.noteRound(navigation.grounds.allocator, square);
     }
 
     fn held(metres: f32) f32 {

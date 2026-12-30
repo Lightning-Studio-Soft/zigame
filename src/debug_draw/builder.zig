@@ -220,6 +220,8 @@ pub const Builder = struct {
     warned: bool = false,
     /// What the network layer works with, for one frame.
     scratch: std.heap.ArenaAllocator,
+    /// The walkable ground as the last frame had it.
+    ground: nav_draw.Kept,
 
     const TileBoxes = struct {
         signature: u64,
@@ -227,11 +229,12 @@ pub const Builder = struct {
     };
 
     pub fn init(allocator: std.mem.Allocator) Builder {
-        return .{ .allocator = allocator, .scratch = .init(allocator) };
+        return .{ .allocator = allocator, .scratch = .init(allocator), .ground = .init(allocator) };
     }
 
     pub fn deinit(self: *Builder) void {
         self.scratch.deinit();
+        self.ground.deinit();
         var entries = self.tiles.valueIterator();
         while (entries.next()) |entry| entry.boxes.deinit(self.allocator);
         self.tiles.deinit(self.allocator);
@@ -270,7 +273,7 @@ pub const Builder = struct {
         if (toggles.bodies) try frame.bodies();
         if (toggles.told) try frame.told();
         if (toggles.shots) try frame.shots();
-        if (toggles.nav_mesh) stats.shapes += try nav_draw.draw(&frame.pen, input.world);
+        if (toggles.nav_mesh) stats.shapes += try nav_draw.draw(&frame.pen, input.world, &self.ground);
         stats.vertices = batch.vertexCount() - before;
         if (frame.pen.truncated) stats.truncated = true;
         if (stats.truncated and !self.warned) {
