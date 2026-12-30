@@ -402,7 +402,8 @@ fn met_screen(before: vec3<f32>, place: vec3<f32>) -> Met {
         return none;
     }
     normal = normal / reach;
-    if (dot(normal, view.eye.xyz - seen) < 0.0) {
+    let flat = all(vec3<f32>(view.view_proj[0].w, view.view_proj[1].w, view.view_proj[2].w) == vec3<f32>(0.0));
+    if (dot(normal, select(view.eye.xyz - seen, -view.forward.xyz, flat)) < 0.0) {
         normal = -normal;
     }
     return Met(true, place - normal * min(dot(place - seen, normal), 0.0), normal);

@@ -284,7 +284,7 @@ fn shade_layers(in: VertexOut) -> Shaded {
 
     // From here as `shade_maps`.
     let geometric_normal = normalize(in.world_normal);
-    let view_dir = normalize(scene.camera_pos - in.world_position);
+    let view_dir = scene_to_eye(in.world_position);
     var albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
     let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;

@@ -131,11 +131,18 @@ struct CrowdParams {
     // shows the climb (0: never), z the mid-distance mesh's distance, w how
     // far a mid-distance unit casts its mesh's shadow (past it, its quad).
     act_more: vec4<f32>,
+    // The camera again, with .w 1; the way to one without perspective, with .w 0.
+    eye: vec4<f32>,
     // What the units attack, two vec4 each: (centre x, centre z, half x,
     // half z; half z below 0 for a disc of radius half x) and the turn into
     // its own frame (local x = a dx + b dz, local z = c dx + d dz).
     attackables: array<vec4<f32>, 64>,
 };
+
+// The way from `at` to the eye, as `scene_to_eye` has it for the passes that have no `scene`.
+fn crowd_to_eye(at: vec3<f32>) -> vec3<f32> {
+    return normalize(crowd.eye.xyz - at * crowd.eye.w);
+}
 
 // lowbias32 (Chris Wellons): a well-mixed 32-bit hash, integer ops only.
 fn crowd_hash(value: u32) -> u32 {

@@ -255,7 +255,7 @@ fn ambient_on(albedo: vec3<f32>, metallic: f32, roughness: f32, normal: vec3<f32
 }
 
 fn light_on(mark: Mark, at: vec2<f32>) -> Lit {
-    let view_dir = normalize(scene.camera_pos - mark.world);
+    let view_dir = scene_to_eye(mark.world);
     let f0 = mix(vec3<f32>(0.04), mark.albedo, mark.metallic);
     if (PROBE_LIT) {
         // `ambient_image_based` doesn't ask where it is (`mark_at`), nor which way.

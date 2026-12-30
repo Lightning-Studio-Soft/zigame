@@ -21,7 +21,7 @@ fn fs_decal_surface_deep(in: VertexOut, @builtin(front_facing) is_front: bool) -
     if (SURFACE_DEPTH) {
         // Where the eye's ray lands: as far under the mesh as the heights say.
         let landed = seen.landing.over - seen.mesh_normal * seen.landing.depth * (1.0 - seen.landing.height);
-        behind = dot(landed - surf.world_position, eye_direction(surf.world_position) * -1.0);
+        behind = dot(landed - surf.world_position, scene_to_eye(surf.world_position) * -1.0);
     }
     return decal_surface(surf, seen.normal, seen.roughness, behind);
 }

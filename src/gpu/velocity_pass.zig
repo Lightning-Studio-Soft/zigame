@@ -319,8 +319,8 @@ pub const VelocityPass = struct {
             .now = math.matToColMajor(frame.view_proj),
             .before = math.matToColMajor(frame.previous_view_proj),
             .clocks = .{ frame.time, frame.previous_time, @floatFromInt(frame.width), @floatFromInt(frame.height) },
-            .eye = frame.eye,
-            .eye_before = frame.previous_eye,
+            .eye = math.eyeOf(frame.view_proj, frame.eye),
+            .eye_before = math.eyeOf(frame.previous_view_proj, frame.previous_eye),
         };
         wgpu.wgpuQueueWriteBuffer(self.queue, self.uniform_buffer, 0, std.mem.asBytes(&uniforms), @sizeOf(Uniforms));
         // Made per frame: the depth buffer is another object's, and wgpu can

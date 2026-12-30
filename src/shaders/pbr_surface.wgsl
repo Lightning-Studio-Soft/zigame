@@ -96,15 +96,6 @@ fn laid(scale: f32, side: Side, id: u32) -> Laid {
     return out;
 }
 
-/// The unit vector from `at` to the eye: a camera without perspective looks
-/// the same way everywhere.
-fn eye_direction(at: vec3<f32>) -> vec3<f32> {
-    if (scene.orthographic == 1u) {
-        return -normalize(vec3<f32>(scene.view_proj[0].z, scene.view_proj[1].z, scene.view_proj[2].z));
-    }
-    return normalize(scene.camera_pos - at);
-}
-
 // ─── Where a texel of the maps lies ─────────────────────────────────────────
 
 /// Where the maps are read, and how that changes across the pixel quad. In
@@ -416,7 +407,7 @@ fn landing_at(at: vec3<f32>, mesh_normal: vec3<f32>, side: Side, dx: vec2<f32>, 
     if (SURFACE_DEPTH) {
         landing.depth = depth;
         if (depth > 0.0) {
-            let to_eye = eye_direction(at);
+            let to_eye = scene_to_eye(at);
             let facing = dot(mesh_normal, to_eye);
             let slide = (mesh_normal * facing - to_eye) / max(facing, LEAST_RISE);
             let landed = land(uv, uv_along(lay, slide) * depth, landing.heights);
@@ -697,7 +688,7 @@ fn shade_surface(in: VertexOut) -> Shaded {
     if (in.unlit > 0.5) {
         return Shaded(seen.albedo + seen.emissive, seen.alpha, true, fog);
     }
-    let view_dir = normalize(scene.camera_pos - in.world_position);
+    let view_dir = scene_to_eye(in.world_position);
     let f0 = mix(vec3<f32>(0.04), seen.albedo, seen.metallic);
     var color: vec3<f32>;
     if (!env_active()) {

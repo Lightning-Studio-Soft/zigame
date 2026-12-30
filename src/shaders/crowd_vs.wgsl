@@ -193,7 +193,7 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32, @builtin(instance_index) inst
     let placed = crowd_fetch(list[instance]);
     let axes = local_axes(placed);
     let center = placed.position + vec3<f32>(0.0, crowd.atlas.w, 0.0);
-    let to_camera = normalize(scene.camera_pos - center);
+    let to_camera = scene_to_eye(center);
     // The view in the unit's frame; from below, the side cells.
     let yaw = atan2(dot(to_camera, axes[0]), dot(to_camera, axes[1]));
     let pitch = asin(clamp(to_camera.y, 0.0, 1.0));

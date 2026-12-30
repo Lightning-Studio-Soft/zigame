@@ -34,7 +34,7 @@ struct ViewSprite {
 // over each triangle, so a detail level shows in the picture too.
 fn view_shape(world_position: vec3<f32>) -> f32 {
     let normal = normalize(cross(dpdx(world_position), dpdy(world_position)));
-    return abs(dot(normal, normalize(scene.camera_pos - world_position)));
+    return abs(dot(normal, scene_to_eye(world_position)));
 }
 
 // The pixels an alpha test or a fade leaves out.

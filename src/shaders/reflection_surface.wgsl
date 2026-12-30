@@ -39,7 +39,7 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
 /// The reflection on a surface that is so at this pixel. `opacity` is how much
 /// of its colour reaches the picture: a translucent one's alpha.
 fn reflection_of(in: VertexOut, albedo: vec3<f32>, opacity: f32, metallic: f32, roughness: f32, normal: vec3<f32>, occlusion: f32) -> ReflectionSurface {
-    let view_dir = normalize(scene.camera_pos - in.world_position);
+    let view_dir = scene_to_eye(in.world_position);
     let asks = in.world_position + probe_nearer(in.world_position, dpdx(in.world_position), dpdy(in.world_position));
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let n_dot_v = max(dot(normal, view_dir), 0.0);

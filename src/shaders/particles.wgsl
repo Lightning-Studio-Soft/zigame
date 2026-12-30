@@ -63,7 +63,7 @@ fn billboard(vertex_index: u32, position: vec3<f32>, size: f32, color: vec4<f32>
     // to up (the one pole a single reference vector cannot avoid).
     let to_camera_full = scene.camera_pos - position;
     let dist = max(length(to_camera_full), 0.0001);
-    let to_camera = to_camera_full / dist;
+    let to_camera = select(to_camera_full / dist, scene_to_eye(position), scene.orthographic == 1u);
     var reference = vec3<f32>(0.0, 1.0, 0.0);
     if (abs(dot(to_camera, reference)) > 0.999) {
         reference = vec3<f32>(1.0, 0.0, 0.0);

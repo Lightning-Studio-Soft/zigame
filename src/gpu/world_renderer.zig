@@ -2685,6 +2685,7 @@ test {
     _ = @import("hillside_render_tests.zig");
     // The atmosphere sky, and a planet's scatter and ruins (Phase 27 part 2).
     _ = @import("atmosphere_render_tests.zig");
+    _ = @import("eye_render_tests.zig");
     _ = @import("sky_height_render_tests.zig");
     // Phase 22's gate: toon + outline + face shading against a reference, the
     // plain scene against its pre-Phase-22 hash, a 4K replay capture.
