@@ -876,13 +876,16 @@ test "light_even: somebody who walks past a slot between two crates makes no jum
     // Right in front of it they take a third of its light, in a fraction of a second. Once
     // they stand it only settles, wherever a probe is. At `low` most squares changed too much, not one of them.
     const turns = [_]u16{ 0, 83, 166, 249, 332 };
+    // Which ray decides about a crate's rim is luck of the first ones too. From these the light jumped most, walking and
+    // standing: from the first on a GeForce, from the others on a Radeon.
+    const worst = [_]u16{ 83, 415, 581 };
     var even = true;
     for ([_]Quality{ .medium, .low, .high }) |quality| for (std.enums.values(Passing.Case)) |case| {
         if (quality == .high and case != .beside and case != .sways and !lab.wants("even")) continue;
         const right = try Passing.trueLight(quality, case);
         defer allocator.free(right);
         // Where they stop beside it at `low`, how much still settles is luck of where the first rays went.
-        const several = turns[0..if (quality == .low and (case == .beside or case == .sways)) turns.len else 1];
+        const several: []const u16 = if (quality == .medium and case == .between) &worst else turns[0..if (quality == .low and (case == .beside or case == .sways)) turns.len else 1];
         var most: f32 = 0;
         for (several) |turned| {
             const passed = try passBy(quality, case, right, turned);

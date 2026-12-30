@@ -212,6 +212,9 @@ const PROBE_OLDEST: f32 = 240.0;
 // The same of what it knows of distances, and what is left of that when things
 // around it are others.
 const PROBE_LONGEST: f32 = 127.0;
+// But where nothing is another shape so many rounds count: only every third has a ray that looks along one texel, so of 127 a
+// single ray was a fortieth. Beside the rim of a crate that was two centimetres, and the wall under it jumped.
+const PROBE_LASTING: f32 = 511.0;
 const PROBE_FEW: f32 = 1.0;
 // From so many rounds on the ones of a probe that keeps all it knows count alike: the light got around
 // long ago, and what is left is chance, least in a plain mean.
@@ -1101,7 +1104,7 @@ fn probe_age_now(age: f32, share: vec4<f32>, sigmas: vec4<f32>, drift: vec4<f32>
 // How many rounds of distances count at most: all of them for one that keeps what it knows. A window that
 // comes to rest would go on trembling at the foot of a door that stands ajar.
 fn probe_longest(pair: ProbePair) -> f32 {
-    return select(PROBE_LONGEST, 1.0e6, (pair.flags & PROBE_KEEPS) != 0u);
+    return select(PROBE_LASTING, 1.0e6, (pair.flags & PROBE_KEEPS) != 0u);
 }
 
 // How much of what a probe knows after its round number `age` is that round's.
