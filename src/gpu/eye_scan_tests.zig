@@ -59,16 +59,21 @@ fn isPlace(word: []const u8) bool {
 fn turnsToCamera(line: []const u8) bool {
     if (std.mem.indexOf(u8, line, "eye.w") != null or std.mem.indexOf(u8, line, "orthographic") != null) return false;
     var from: usize = 0;
-    while (std.mem.indexOfPos(u8, line, from, " - ")) |minus| {
-        from = minus + 3;
-        var first = minus;
+    while (std.mem.indexOfScalarPos(u8, line, from, '-')) |minus| {
+        from = minus + 1;
+        // `a - b` and `a-b`; not `-b`, and no arrow.
+        const spaced = minus > 0 and line[minus - 1] == ' ';
+        if (minus == 0 or from == line.len or line[from] == '>' or spaced != (line[from] == ' ')) continue;
+        const end = if (spaced) minus - 1 else minus;
+        const start = if (spaced) from + 1 else from;
+        var first = end;
         while (first > 0 and isWord(line[first - 1])) first -= 1;
-        var last = from;
+        var last = start;
         while (last < line.len and isWord(line[last])) last += 1;
         const rest = line[last..];
-        if (isPlace(line[first..minus]) and !std.mem.endsWith(u8, line[0..first], "length(")) return true;
-        if (!isPlace(line[from..last])) continue;
-        if (std.mem.startsWith(u8, rest, ", ") and std.mem.indexOf(u8, line[0..minus], "dot(") != null) continue;
+        if (isPlace(line[first..end]) and !std.mem.endsWith(u8, line[0..first], "length(")) return true;
+        if (!isPlace(line[start..last])) continue;
+        if (std.mem.startsWith(u8, rest, ",") and std.mem.indexOf(u8, line[0..minus], "dot(") != null) continue;
         if (std.mem.endsWith(u8, line[0..first], "length(") and std.mem.startsWith(u8, rest, ")")) continue;
         return true;
     }
@@ -82,6 +87,8 @@ test "what turns to the camera's place is told from what says how far off it is"
         "let view_dir = normalize(scene.camera_pos - in.world_position);",
         "if (dot(normal, view.eye.xyz - seen) < 0.0) {",
         "let way = world_pos - scene.camera_pos;",
+        "let eye = normalize(scene.camera_pos-s.world);",
+        "let way = world_pos-scene.camera_pos;",
     }) |line| try std.testing.expect(turnsToCamera(line));
     for ([_][]const u8{
         "let depth = dot(world_pos - scene.camera_pos, shadow_data.camera_forward.xyz);",
@@ -91,6 +98,9 @@ test "what turns to the camera's place is told from what says how far off it is"
         "let from_eye = select(place - scene.camera_pos, shadow_data.camera_forward.xyz, scene.orthographic == 1u);",
         "let own = placed.position - before.position;",
         "let up = scene.camera_pos.y - env.fog_params2.x;",
+        "let depth = dot(place-scene.camera_pos,forward);",
+        "let back = select(-view.forward.xyz, -eye, near);",
+        "fn to_the_side(eye: vec3<f32>) -> vec3<f32> {",
     }) |line| try std.testing.expect(!turnsToCamera(line));
 }
 
