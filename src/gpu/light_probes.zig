@@ -1164,9 +1164,12 @@ pub const LightProbes = struct {
         const size = self.shape.size;
         for (uniforms.probe_levels[0..self.shape.levels], uniforms.probe_bands[0..self.shape.levels], self.levels[0..self.shape.levels], 0..) |*lanes, *band, *level, index| {
             lanes.* = .{ @floatFromInt(level.low[0]), @floatFromInt(level.low[1]), @floatFromInt(level.low[2]), self.spacingOf(index) };
-            band.* = .{ 0, 0, 0, 1 - level.spread };
+            // The finest one never has more than what is there wherever the middle lies: it had to give the rest up again before it moved,
+            // and then its edge ran over a wall ten times as fast as somebody walks.
+            const spread = if (index == 0) 0 else level.spread;
+            band.* = .{ 0, 0, 0, 1 - spread };
             for (band[0..3], self.middleOf(index), level.low, self.wantedLow(index)) |*at, middle, low, wanted| {
-                at.* = middle + (@as(f32, @floatFromInt(low)) - wanted) * self.spacingOf(index) * level.spread;
+                at.* = middle + (@as(f32, @floatFromInt(low)) - wanted) * self.spacingOf(index) * spread;
             }
         }
         uniforms.probe_origin[0..3].* = self.origin;

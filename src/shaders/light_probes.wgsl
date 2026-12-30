@@ -61,8 +61,12 @@ const PROBE_BESIDE: f32 = 0.2;
 // How far behind what hides it from a probe a surface is, in steps, where the light
 // that probe has begins to count as that of the wall's other side, and where it does.
 const PROBE_HIDDEN: vec2<f32> = vec2<f32>(0.1, 0.2);
-// Over how many steps from its edge a level gives way to the next.
-const PROBE_FADE: f32 = 1.0;
+// The finest level gives way to the next over this part of its width, from its edge on, and its share grows by the square of how far in
+// a place is; every other does over a single step, evenly. Finer probes see a place better and count several times as much
+// (`PROBE_LEVEL_HEARD`): evenly over one step, half of all that changes there had changed on a hand's breadth, and a dark patch came in
+// a third of a second for who walks. ⚠ Not so up and down: a level is half as high as it is wide, and at `low` a room's ceiling would have
+// next to nothing of the finest. Nor for the wider ones: past them it is rays that light a place, and few of those find much of many lamps.
+const PROBE_FADE: f32 = 0.125;
 // A surface that none of the eight surely sees asks again from nearer to who looks at it, so
 // many steps on the way there, and the last of them only where the others find nothing sure.
 // That way is free, or it wouldn't be seen, so no wall lies between them. What the first
@@ -263,19 +267,34 @@ fn probe_way_at(inside: vec2<f32>) -> vec3<f32> {
     return normalize(probe_unfold((inside - 0.5) * (2.0 / (PROBE_LIGHT_TEXELS - 1.0)) - 1.0));
 }
 
-// The same as `probe_within`, not held to 0 and 1. ⚠ A branch on whether a place is all inside or all outside asks this one: of a number held
-// to 0 and 1, FXC, which compiles this on Direct3D 12, may take it that it is never quite either, and drop the branch without a word.
+// The same as `probe_within` for the wider levels, not held to 0 and 1. ⚠ A branch on whether a place is all inside or all outside asks this
+// one: of a number held to 0 and 1, FXC, which compiles this on Direct3D 12, may take it that it is never quite either, and drop the branch
+// without a word.
 fn probe_left(level: f32, position: vec3<f32>) -> f32 {
     let band = env.probe_bands[u32(level)];
     let away = abs(position - band.xyz) / (env.probe_levels[0].w * exp2(level));
     let left = env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w - away;
-    return min(min(left.x, left.y), left.z) / PROBE_FADE;
+    return min(min(left.x, left.y), left.z);
 }
 
 // How far inside the part of a level that surfaces ask a point is: 1 well
 // inside, 0 at its edge and past it.
 fn probe_within(level: f32, position: vec3<f32>) -> f32 {
-    return saturate(probe_left(level, position));
+    if (PROBE_TOLD && level == 0.0) {
+        // What a probe's ray meets isn't seen from where the camera is: it is lit by the finest ones wherever they stand. By the part that
+        // surfaces ask, probes in a dark corridor learned what those of the next level have from the lit rooms beside it.
+        let from_middle = abs((position - env.probe_origin.xyz) / env.probe_levels[0].w - PROBE_SHIFT - env.probe_levels[0].xyz - (env.probe_size.xyz - 1.0) * 0.5);
+        let inside = env.probe_size.xyz * 0.5 - PROBE_EDGE - from_middle;
+        return saturate(min(min(inside.x, inside.y), inside.z));
+    }
+    let band = env.probe_bands[u32(level)];
+    let away = abs(position - band.xyz) / (env.probe_levels[0].w * exp2(level));
+    let left = env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w - away;
+    if (level > 0.0) {
+        return saturate(min(min(left.x, left.y), left.z));
+    }
+    let into = saturate(min(min(left.x, left.z) / (PROBE_FADE * env.probe_size.x), left.y));
+    return into * into;
 }
 
 // How far a place is past the last level, 0 to 1. The place alone tells it, before anybody asks: where it is past at all the

@@ -4979,6 +4979,18 @@ the camera's side of it. It takes the eight probes around the point, each by how
   them far off in the sun brings the day into a shed, but at least a fifth of what the surest has
   (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
   claim, or the day comes under a low stage. So it is in the picture; a ray takes all grids in one sum.
+- **The finest grid takes over at the pace somebody walks.** Its share grows across the last eighth of its width (`PROBE_FADE`), by the
+  square of how far in the place is. Finer probes see more of a place and count several times as much, so evenly across one step half of
+  all that changes had changed within a hand's breadth: the wall beside a sofa went dark in a third of a second. Up and down it is one
+  step, for a grid is half as high as it is wide, and at `low` a ceiling would have next to nothing of the finest.
+  - ⚠ A grid moves a whole step at once, and what surfaces ask of the finest is no larger while it is ahead (`LightProbes.describe`): it
+    would have to give those rows up again before it moves, and its edge ran over the walls ten times as fast as who walked by.
+  - ⚠ A probe's own rays have all of it (`PROBE_TOLD`). By the part that surfaces ask, probes in a dark corridor learned from the next
+    grid, which has the light of the lit rooms beside it: for who ran through, its floor was up to 23 of 255 too light.
+  - ⚠ The wider grids give way across one step, evenly. Past them rays light a place, and few of those find much of many lamps: a wall
+    under ninety of them had dark patches.
+  - The tests (`gpu/light_shelf_tests.zig`, `gpu/light_follow_tests.zig`) hold what changes within a tenth of a second, not from one
+    picture to the next only: many small steps in a row are seen as one.
 - **The surface's own normal** says where it asks and what it sees; the normal map's only picks the light.
 - **The place a probe has to see lies a little off the surface, half towards who looks at it.** That way is
   free. The way the surface faces may not be: at the rim of a pipe a hand's breadth before a wall it leads
