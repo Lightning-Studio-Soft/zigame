@@ -414,7 +414,8 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
         passes.setLights(.{ .sun = sun_owner, .entities = owners.items });
         self.light_entities = owners.items;
     }
-    for (entities, 0..) |entity, index| {
+    const numbers = try self.lamp_numbers.of(self.allocator, entities);
+    for (entities, numbers, 0..) |entity, number, index| {
         var shining = (world.getComponent(entity, components.LightComponent) orelse continue).*;
         shining.intensity *= nightLevel(self, world, entity);
         const light = &shining;
@@ -459,7 +460,7 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             },
             .point => {
                 const point = try arena.create(PointLight);
-                point.* = .{ .position = transform.position, .color = color, .intensity = light.intensity, .range = light.range, .cast_shadows = light.cast_shadows };
+                point.* = .{ .position = transform.position, .color = color, .intensity = light.intensity, .range = light.range, .cast_shadows = light.cast_shadows, .number = number };
                 try self.builder.addLight(point.light());
                 owners.appendAssumeCapacity(entity);
             },
@@ -474,6 +475,7 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                     .inner_cone = @cos(math.toRadians(light.inner_cone)),
                     .outer_cone = @cos(math.toRadians(light.outer_cone)),
                     .cast_shadows = light.cast_shadows,
+                    .number = number,
                     .shadow_softness = light.shadow_softness,
                 };
                 try self.builder.addLight(spot.light());

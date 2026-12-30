@@ -29,7 +29,8 @@ struct ProbeDue {
 @group(0) @binding(26) var probe_texture: texture_storage_2d<rgba16float, write>;
 
 const PROBE_LIGHT_SIDE: u32 = u32(PROBE_LIGHT_TEXELS);
-const PROBE_HELD: u32 = 2u * PROBE_LIGHT_SIDE * PROBE_LIGHT_SIDE + 1u;
+const PROBE_HELD_LIGHT: u32 = 2u * PROBE_LIGHT_SIDE * PROBE_LIGHT_SIDE + 1u;
+const PROBE_HELD: u32 = PROBE_HELD_LIGHT + LAMP_NUMBERS / 4u;
 // What light that creeps changes by at least in a picture, as a part of itself: at 60 pictures a second light
 // that is a tenth off goes over by 1 or 2 of 255 in a second.
 const PROBE_CREEPS: f32 = 2.0e-4;
@@ -37,18 +38,17 @@ const PROBE_CREEPS: f32 = 2.0e-4;
 // leaf jumped by 20 of 255, where a few rounds in a row had met the light behind it or had not.
 const PROBE_MAY_BE: f32 = 1.0 / 48.0;
 
-// One texel of a probe's goes on from what the word at `held` has to what is known at `known`.
-fn probe_show(held: u32, known: vec2<i32>, shown: vec2<i32>, state: f32, share: f32, creeps: f32) {
-    let learned = textureLoad(probe_known, known, 0);
-    var light = learned * vec4<f32>(vec3<f32>(-1.0 - state), 1.0);
+// One texel of a probe's goes on from what the word at `held` has to what is `learned`. What is `dealt` says which way it is rounded.
+fn probe_show(held: u32, dealt: u32, learned: vec4<f32>, shown: vec2<i32>, state: f32, share: f32, creeps: f32, is_light: bool) {
+    var light = learned * vec4<f32>(vec3<f32>(select(1.0, -1.0 - state, is_light)), 1.0);
     if (state > 0.0 || state <= -32.0) {
         // One that grows goes over to as much of it as it is sure of.
-        let aim = learned * vec4<f32>(vec3<f32>(select(1.0, -2.0 - state / 16.0, state < 0.0)), 1.0);
+        let aim = learned * vec4<f32>(vec3<f32>(select(1.0, -2.0 - state / 16.0, is_light && state < 0.0)), 1.0);
         let before = vec4<f32>(unpack2x16float(probe_has[held].x), unpack2x16float(probe_has[held].y));
         let far = abs(aim.rgb - before.rgb);
         let part = PROBE_CREEPS * max(max(before.r, before.g), before.b) / max(max(max(far.r, far.g), far.b), 1.0e-9);
         // Steps as small as these would be rounded away.
-        light = probe_rounded(mix(before, aim, select(share, min(share, max(part, creeps)), creeps > 0.0)), probe_hash(held + probe_hash(probe_due.turn)));
+        light = probe_rounded(mix(before, aim, select(share, min(share, max(part, creeps)), creeps > 0.0)), probe_hash(dealt + probe_hash(probe_due.turn)));
     }
     probe_has[held] = vec2<u32>(pack2x16float(light.xy), pack2x16float(light.zw));
     textureStore(probe_texture, shown, light);
@@ -76,8 +76,15 @@ fn show_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let creeps = select(0.0, select(least, max(least, PROBE_MAY_BE), fract(state) > 0.0), (due >> 31u) != 0u && state > 0.0 && fract(state) < 0.5);
     let first = vec2<i32>(probe_light_corner(slot, level)) + vec2<i32>(texel.xy) + vec2<i32>(0, i32(below) * i32(probe_shine_below()));
     let held = probe * PROBE_HELD;
-    probe_show(held + (below * PROBE_LIGHT_SIDE + texel.y) * PROBE_LIGHT_SIDE + texel.x, first - vec2<i32>(0, i32(probe_light_top())), first, state, share, creeps);
+    let dealt = probe * PROBE_HELD_LIGHT;
+    let place = (below * PROBE_LIGHT_SIDE + texel.y) * PROBE_LIGHT_SIDE + texel.x;
+    probe_show(held + place, dealt + place, textureLoad(probe_known, first - vec2<i32>(0, i32(probe_light_top())), 0), first, state, share, creeps, true);
     if (texel.x + texel.y + below == 0u) {
-        probe_show(held + PROBE_HELD - 1u, mean, vec2<i32>(probe_mean_texel(slot, level)), state, share, creeps);
+        probe_show(held + PROBE_HELD_LIGHT - 1u, dealt + PROBE_HELD_LIGHT - 1u, vec4<f32>(textureLoad(probe_known, mean, 0).rgb, 1.0), vec2<i32>(probe_mean_texel(slot, level)), state, share, creeps, true);
+    }
+    if (texel.x < LAMP_NUMBERS / 4u && texel.y == 0u && below == 1u) {
+        // And beside it how much of each lamp's light gets round to there, four of them in a texel.
+        let beside = vec2<i32>(i32((texel.x + 1u) * size.x * size.y), 0);
+        probe_show(held + PROBE_HELD_LIGHT + texel.x, ~(held + texel.x), textureLoad(probe_known, mean + beside, 0), vec2<i32>(probe_mean_texel(slot, level)) + beside, state, share, creeps, false);
     }
 }

@@ -1824,9 +1824,19 @@ test "light_far: Windows' software driver sends out none of these rays, and a ga
     for (std.enums.values(light_picture.Step)) |step| {
         const place = @backingInt(step);
         // Nobody waits for one that is not made.
-        try testing.expect(light.hasPipeline(false, true, place));
+        try testing.expect(light.hasPipeline(false, false, true, place));
         const is_far = std.mem.startsWith(u8, @tagName(step), "far");
-        if (step != .airs) try testing.expectEqual(!is_far and step != .asks and step != .few, light.pipelines.get(step) != null);
+        if (step != .airs) try testing.expectEqual(!is_far and step != .asks and step != .few and step != .toons, light.pipelines.get(step) != null);
+    }
+    try testing.expect(try wall(now, 40) > 20);
+    // What a toon surface asks is made as soon as one is there, with this driver as well, and nothing of the rays comes with it.
+    var toon = live_tests.painted(.{ 0.8, 0.4, 0.3 }, 0.95);
+    toon.model = .toon;
+    _ = try now.build(.{ -2, 0, -7 }, .{ -1, 1, -6 }, toon);
+    try now.frames(3);
+    for (std.enums.values(light_picture.Step)) |step| {
+        const is_far = std.mem.startsWith(u8, @tagName(step), "far");
+        if (is_far or step == .toons) try testing.expectEqual(step == .toons, light.pipelines.get(step) != null);
     }
     try testing.expect(try wall(now, 40) > 20);
 }

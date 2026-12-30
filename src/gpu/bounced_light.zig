@@ -24,6 +24,7 @@ const env_uniforms = @import("../environment/uniforms.zig");
 const math = @import("../math/vec.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const world_renderer = @import("world_renderer.zig");
+const world_materials = @import("world_materials.zig");
 const forward = @import("forward_pipeline.zig");
 const light_behind = @import("light_behind.zig");
 const light_depth = @import("light_depth.zig");
@@ -46,6 +47,7 @@ const Box = trace_bvh.Box;
 const Collector = trace_collect.Collector;
 const EnvUniforms = env_uniforms.EnvUniforms;
 const GpuLight = light_mod.GpuLight;
+const LampNumbers = @import("lamp_numbers.zig").LampNumbers;
 const LightProbes = light_probes.LightProbes;
 const Wanted = components.EnvironmentBouncedLight;
 const World = world_mod.World;
@@ -100,6 +102,15 @@ pub const BouncedLight = struct {
     /// After how many pictures a texel of the picture of the light asks the probes again (`light_keep.zig`). With 1
     /// every texel asks in every picture, which is what a test holds the others against.
     kept_pictures: u32 = 4,
+    /// Something toon is in the world that is drawn, or was in a picture of it: there is room for what such surfaces ask the probes. It stays while
+    /// none is in view, or what comes back into view would have its tone everywhere for a picture.
+    toon: bool = false,
+    /// Which world that is (`Field.epochOf`).
+    toon_of: u64 = 0,
+    /// How many pixels wide a texel of what they ask is, in the place of `Room.toon`: with 1 each pixel has its own. Test-only.
+    toon_texel: ?u32 = null,
+    /// In the place of the level's own `Shape.toon_follows`. Test-only.
+    toon_follows: ?bool = null,
 
     /// After `light_behind.Behind.deinit`, which needs the workers.
     pub fn deinit(self: *BouncedLight) void {
@@ -821,8 +832,19 @@ pub const SkyLight = struct {
 
 /// Have this frame's surfaces read light probes, as many as `wanted` says, or as a window
 /// has ready of them (`light_behind.zig`). Before any group of the frame is bound.
-pub fn begin(renderer: *WorldRenderer, wanted: Wanted) !void {
+pub fn begin(renderer: *WorldRenderer, world: *const World, wanted: Wanted) !void {
     const self = &renderer.bounced;
+    const world_is = Field.epochOf(world);
+    if (self.toon_of != world_is) {
+        self.toon_of = world_is;
+        self.toon = holdsToon(world);
+    } else if (renderer.pipeline.drew_toon) {
+        // What came later is found by its first picture.
+        self.toon = true;
+    }
+    if (!renderer.capturing) renderer.pipeline.drew_toon = false;
+    // One that is drawn once and kept has nobody before it.
+    if (!self.toon and (renderer.capturing or self.use.waits())) self.toon = holdsToon(world);
     // A picture that failed before it was drawn may have left its own.
     renderer.pipeline.light_step = null;
     self.used = null;
@@ -852,7 +874,7 @@ pub fn warmUp(renderer: *WorldRenderer, wanted: Wanted) !void {
         const pictures = light_picture.LightPicture.pipeline_count;
 
         pub fn has(work: @This(), place: usize) bool {
-            return if (place < pictures) work.renderer.light_picture.?.hasPipeline(true, work.field.probes.shape.asks.apart, place) else work.field.probes.hasPipeline(place - pictures);
+            return if (place < pictures) work.renderer.light_picture.?.hasPipeline(true, true, work.field.probes.shape.asks.apart, place) else work.field.probes.hasPipeline(place - pictures);
         }
 
         pub fn make(work: @This(), place: usize) void {
@@ -925,7 +947,8 @@ pub fn makeRoom(renderer: *WorldRenderer, sides: ?[2]u32) !void {
     const field = self.used orelse return;
     var wanted = field.captured;
     if (sides) |picture| {
-        const room = roomFor(field, picture).sides();
+        const of = roomFor(renderer, field, picture);
+        const room = if (hasToon(renderer)) of.sidesWithToon() else of.sides();
         for (&wanted, room) |*most, own| most.* = @max(most.*, own);
         if (renderer.capturing) {
             // A reflection probe's are drawn before the camera's: whoever comes next finds room.
@@ -939,8 +962,10 @@ pub fn makeRoom(renderer: *WorldRenderer, sides: ?[2]u32) !void {
     unbind(&renderer.pipeline, before);
 }
 
-fn roomFor(field: *const Field, sides: [2]u32) light_picture.Room {
-    return .of(field.probes.shape.texels()[1], sides[0], sides[1], field.probes.shape.coarse, field.probes.shape.coarsest, light_probes.largest_side);
+fn roomFor(renderer: *const WorldRenderer, field: *const Field, sides: [2]u32) light_picture.Room {
+    var room: light_picture.Room = .of(field.probes.shape.texels()[1], sides[0], sides[1], field.probes.shape.coarse, field.probes.shape.coarsest, light_probes.largest_side);
+    if (renderer.bounced.toon_texel) |pixels| room.toon = pixels;
+    return room;
 }
 
 /// How far around it a surface is closed in by what is near, in metres: somewhat less than the
@@ -954,7 +979,7 @@ fn reachOf(field: *const Field) f32 {
 /// Where the light of a picture with these `sides` is (`EnvUniforms.probe_picture`).
 pub fn pictureTold(renderer: *const WorldRenderer, sides: [2]u32) [4]f32 {
     const field = renderer.bounced.used orelse return @splat(0);
-    return roomFor(field, sides).told();
+    return roomFor(renderer, field, sides).told();
 }
 
 /// Where the light in the air before that picture is, which `view` shows (`EnvUniforms.probe_air`):
@@ -962,7 +987,7 @@ pub fn pictureTold(renderer: *const WorldRenderer, sides: [2]u32) [4]f32 {
 pub fn airTold(renderer: *const WorldRenderer, view: *const shadow_contact.ContactPass.View, sides: [2]u32) [4]f32 {
     const field = renderer.bounced.used orelse return @splat(0);
     const probes = &field.probes;
-    const room = roomFor(field, sides);
+    const room = roomFor(renderer, field, sides);
     if (view.projection[2][3] != 0) return room.airTold(probes.spacingOf(probes.shape.levels - 1) * @as(f32, @floatFromInt(probes.shape.size[0])) * 0.5, null);
     const level = @min(1, probes.shape.levels - 1);
     const eye: [4]f32 = view.eye;
@@ -976,12 +1001,57 @@ pub fn airTold(renderer: *const WorldRenderer, view: *const shadow_contact.Conta
     return room.airTold(0, .{ middle - half, middle + half });
 }
 
+/// Whether a toon surface's shadow side follows the light at this level.
+fn toonFollows(renderer: *const WorldRenderer) bool {
+    const field = renderer.bounced.used orelse return false;
+    return renderer.bounced.toon_follows orelse field.probes.shape.toon_follows;
+}
+
+fn holdsToon(world: *const World) bool {
+    for (world.entitiesWith(components.MaterialComponent)) |entity| if (world_materials.isStyled(world.getComponent(entity, components.MaterialComponent), null)) return true;
+    for (world.entitiesWith(components.FaceShading)) |entity| if (world_materials.isStyled(null, world.getComponent(entity, components.FaceShading))) return true;
+    return false;
+}
+
+/// Whether there is room for what toon surfaces ask, worked out before the scene in a picture that shows any.
+fn hasToon(renderer: *const WorldRenderer) bool {
+    return renderer.bounced.toon and toonFollows(renderer);
+}
+
+/// No probe counts for more light around a toon surface than this share of what the suns bring, or beside a sunlit patch the
+/// whole change of its tone lies close to the brighter one of two.
+const toon_most = 0.12;
+
+/// What the shaders are told for toon surfaces in the light of `lights` (`EnvUniforms.probe_toon`), in a picture with
+/// these `sides` or in one without room for what they ask.
+pub fn toonTold(renderer: *const WorldRenderer, lights: []const GpuLight, sides: ?[2]u32) [4]f32 {
+    const field = renderer.bounced.used orelse return @splat(0);
+    if (!toonFollows(renderer)) return @splat(0);
+    var suns: f32 = 0;
+    var last: f32 = 0;
+    for (lights) |*light| {
+        if (light.dir_w == 0) suns += (0.2126 * light.col_r + 0.7152 * light.col_g + 0.0722 * light.col_b) * light.col_w;
+        // As `lamp_number` in environment.wgsl has it.
+        last = @max(last, if (light.param_z > 0.5) light.param_z - 1 else -light.param_z);
+    }
+    var told = [4]f32{ 0, 0, suns * toon_most / std.math.pi, @floor(@min(last, LampNumbers.count - 1) / 4) + 1 };
+    if (sides) |picture| if (hasToon(renderer)) {
+        const room = roomFor(renderer, field, picture);
+        if (field.probes.hasRoom(room.sidesWithToon())) told[0..2].* = room.toonTold();
+    };
+    return told;
+}
+
 /// Have the picture of the light drawn right before the scene, whose `draws` are its surfaces.
 /// `all` are what it shows, with what blends and glass.
 pub fn preparePicture(renderer: *WorldRenderer, view: *const shadow_contact.ContactPass.View, view_proj: math.Mat, draws: []const forward.DrawCommand, all: []const forward.DrawCommand, sides: [2]u32) !void {
     const field = renderer.bounced.used orelse return;
     if (renderer.light_picture == null) renderer.light_picture = .init(&renderer.pipeline, field.collector.scene.layout);
     const picture = &renderer.light_picture.?;
+    const room = roomFor(renderer, field, sides);
+    for (all) |*draw| if (draw.toon and !draw.shadow_only) {
+        renderer.pipeline.drew_toon = true;
+    };
     // A reflection probe's faces take no time.
     const photo = !renderer.capturing and renderer.bounced.photo != null;
     const passed = if (renderer.capturing or photo) 0 else passedSince(field.pictured, renderer.frame_time);
@@ -997,8 +1067,9 @@ pub fn preparePicture(renderer: *WorldRenderer, view: *const shadow_contact.Cont
         .air = for (all) |*draw| {
             if (!draw.shadow_only and !light_depth.holds(draw)) break true;
         } else false,
+        .toon = renderer.pipeline.drew_toon and room.toon > 0 and hasToon(renderer) and field.probes.hasRoom(room.sidesWithToon()),
         .reach = reachOf(field),
-        .room = roomFor(field, sides),
+        .room = room,
         .asks = field.probes.shape.asks,
         .rays = try field.collector.scene.bindGroup(),
         .sky = skyOf(renderer),
@@ -1192,6 +1263,7 @@ test {
     _ = @import("light_follow_tests.zig");
     _ = @import("light_night_tests.zig");
     _ = @import("light_shelf_tests.zig");
+    _ = @import("light_toon_tests.zig");
     _ = @import("light_table_tests.zig");
     _ = @import("light_gate_tests.zig");
     _ = @import("light_even_tests.zig");

@@ -1068,6 +1068,7 @@ pub const CrowdDraw = struct {
         const cards = look_now.impostor_distance > 0;
         const card_shadows = cards or look_now.lod != null;
         const toon = look_now.material.style > 0;
+        if (toon) pipeline.drew_toon = true;
         const holes = look_now.material.alpha_cutoff > 0;
         const main = self.ensurePipelines(pipeline, hdr, toon, holes, look_now.vat != null, look_now.lod != null, cards, card_shadows);
         if (look_now.model_look) {

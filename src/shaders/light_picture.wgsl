@@ -2241,3 +2241,107 @@ fn cs_probe_show_few(@builtin(global_invocation_id) id: vec3<u32>) {
         _ = probe_show(vec2<i32>(vec2<u32>(told, told >> 14u) & vec2<u32>(0x3fffu)), vec2<i32>(textureDimensions(probe_raw_texel)), true, vec2<i32>(0));
     }
 }
+
+// ─── What toon surfaces ask ────────────────────────────────────────────────
+
+// How much of each lamp's light gets round to what every so many pixels show, as a toon surface there asks it (`toon_ask`): the shares of the first
+// four numbers, beside them those of the next four and of the last, and beside these in x 1 over how far away it is (`probe_open_line`;
+// less than -1 for the sky or nothing) and then `ToonTold.around`. As many rows farther down the same of a second surface: the nearest one among
+// a texel's pixels that is off the first one's plane, a slat, a wire or a leaf. `toon_beside` in pbr.wgsl takes it from there. Only for a picture
+// with something toon in it.
+@group(1) @binding(42) var probe_made_toon: texture_storage_2d<rgba16float, write>;
+
+fn toon_tell(texel: vec2<i32>, across: i32, pick: ProbePick, there: bool) {
+    var told = ToonTold(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec3<f32>(0.0));
+    if (there) {
+        let place = probe_open_place(vec2<f32>(pick.pixel), pick.line);
+        told = toon_ask(contact.eye.xyz + place, pick.around, select(-place, -contact.forward.xyz, contact.eye.w > 0.5));
+    }
+    textureStore(probe_made_toon, texel, told.lamps_0);
+    textureStore(probe_made_toon, texel + vec2<i32>(across, 0), told.lamps_4);
+    textureStore(probe_made_toon, texel + vec2<i32>(2 * across, 0), told.lamps_8);
+    textureStore(probe_made_toon, texel + vec2<i32>(3 * across, 0), vec4<f32>(select(-65500.0, pick.line, there), told.around));
+}
+
+/// Whether the surface all of a texel's pixels show ends right beside them.
+fn toon_ends(pick: ProbePick, wide: i32, by_line: f32, room: f32) -> bool {
+    let less = wide / 2 + 1;
+    let more = wide - wide / 2;
+    var ways = array<vec2<i32>, 4>(vec2<i32>(-less, 0), vec2<i32>(more, 0), vec2<i32>(0, -less), vec2<i32>(0, more));
+    for (var way = 0; way < 4; way++) {
+        let at = pick.pixel + ways[way];
+        if (all(at >= vec2<i32>(0)) && all(at < vec2<i32>(contact.screen.xy)) && (contact_depth_at(at) >= 1.0 || probe_pick_off(pick, ways[way]) * by_line >= room)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_probe_toon(@builtin(global_invocation_id) id: vec3<u32>) {
+    let sides = vec2<i32>(textureDimensions(probe_made_toon)) / vec2<i32>(4, 2);
+    let texel = vec2<i32>(id.xy);
+    if (any(texel >= sides)) {
+        return;
+    }
+    let wide = i32(env.probe_toon.y);
+    let first = texel * wide;
+    let screen = vec2<i32>(contact.screen.xy);
+    let pixel = min(first + wide / 2, screen - 1);
+    let depth = contact_depth_at(pixel);
+    let pick = probe_pick_of(pixel);
+    let metres = contact_metres(depth);
+    let by_line = select(metres * metres, 1.0, contact.eye.w > 0.5);
+    let room = TOON_BESIDE + 0.001 * metres + 0.5 * by_line * (abs(pick.slope.x) + abs(pick.slope.y));
+    var nearest = 1.0e9;
+    var other = pixel;
+    var third = pixel;
+    for (var turn = 0; turn < wide * wide; turn++) {
+        let at = first + vec2<i32>(turn % wide, turn / wide);
+        let deep = contact_depth_at(at);
+        if (any(at >= screen) || deep >= 1.0 || contact_metres(deep) >= nearest || (depth < 1.0 && probe_pick_off(pick, at - pixel) * by_line < room)) {
+            continue;
+        }
+        nearest = contact_metres(deep);
+        other = at;
+        third = at;
+    }
+    // Every other texel has another one: what is nearer than the first and off both planes, else the far end of one of the two, and only then what is
+    // behind them: that the texels beside this one show. A slat seen nearly from the side has its edge, half a metre of its side and the wall behind it
+    // within four pixels, and each pixel has texels of both kinds around it.
+    var there = nearest < 1.0e9;
+    if (((texel.x + texel.y) & 1) == 1 && (there || (depth < 1.0 && toon_ends(pick, wide, by_line, room)))) {
+        let second = probe_pick_of(other);
+        let near = select(metres, nearest, there);
+        let by_other = select(near * near, 1.0, contact.eye.w > 0.5);
+        let room_other = TOON_BESIDE + 0.001 * near + 0.5 * by_other * (abs(second.slope.x) + abs(second.slope.y));
+        // Of one surface alone it is worth it only from so far along it.
+        var most = select(TOON_BESIDE, 0.0, there);
+        for (var turn = 0; turn < wide * wide; turn++) {
+            let at = first + vec2<i32>(turn % wide, turn / wide);
+            let deep = contact_depth_at(at);
+            if (any(at >= screen) || deep >= 1.0) {
+                continue;
+            }
+            let here = contact_metres(deep);
+            var along = 1.0e9;
+            if (depth < 1.0 && probe_pick_off(pick, at - pixel) * by_line < room) {
+                along = abs(here - metres);
+            }
+            if (probe_pick_off(second, at - second.pixel) * by_other < room_other) {
+                along = min(along, abs(here - near));
+            }
+            var says = along / (1.0 + along);
+            if (along >= 1.0e9) {
+                says = select(0.05, 1.0 + 1.0 / (1.0 + here - near), depth >= 1.0 || here < metres);
+            }
+            if (says > most) {
+                most = says;
+                third = at;
+                there = true;
+            }
+        }
+    }
+    toon_tell(texel, sides.x, pick, depth < 1.0);
+    toon_tell(texel + vec2<i32>(0, sides.y), sides.x, probe_pick_of(third), there);
+}

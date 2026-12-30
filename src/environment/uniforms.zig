@@ -1,4 +1,4 @@
-//! The `Environment` component as the shader reads it: one 1024-byte uniform
+//! The `Environment` component as the shader reads it: one 1040-byte uniform
 //! block (`EnvUniforms`, `shaders/scene_uniforms.wgsl`'s `EnvUniforms`, group 0
 //! binding 8), plus the CPU mirror of the fog formula the shaders apply.
 //!
@@ -109,10 +109,14 @@ pub const EnvUniforms = extern struct {
     /// `.xyz` the place the map from above lies around (`downfall.Looked`) before a camera without
     /// perspective; one with perspective has it around itself.
     rain_around: [4]f32 = @splat(0),
+    /// What toon surfaces ask the probes (`light_picture.zig`), below what `probe_air` tells of: `.x` the row it begins at, 0 is
+    /// none, `.y` how many pixels a texel of it is wide and high, `.z` the brightest that a probe may say it is
+    /// around, `.w` how many times four numbers the scene's lamps have (`gpu/lamp_numbers.zig`), 0 where toon surfaces ask nothing.
+    probe_toon: [4]f32 = @splat(0),
 };
 
 comptime {
-    std.debug.assert(@sizeOf(EnvUniforms) == 1024);
+    std.debug.assert(@sizeOf(EnvUniforms) == 1040);
     std.debug.assert(@offsetOf(EnvUniforms, "sky_zenith") == 64);
     std.debug.assert(@offsetOf(EnvUniforms, "lighting") == 128);
     std.debug.assert(@offsetOf(EnvUniforms, "fog_color") == 144);

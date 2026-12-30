@@ -179,7 +179,7 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
     defer light.deinit();
     // Windows' software driver draws without some of them, and they have to compile there as well.
     light.finds_far = true;
-    for ([_]bool{ false, true }) |apart| light.ensurePipelines(&renderer.pipeline, true, apart);
+    for ([_]bool{ false, true }) |apart| light.ensurePipelines(&renderer.pipeline, true, true, apart);
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close();

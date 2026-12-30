@@ -370,7 +370,7 @@ const Standing = struct { point: [3]f32, offset: [3]f32, inside: bool, says: f32
 /// Where every probe of the finest level stands that knows anything. Freed by the caller.
 fn standings(stage: *const Stage, probes: *const LightProbes) ![]Standing {
     const size = probes.shape.size;
-    const kept = try support.readBuffer(allocator, [44]f32, try headless.sharedDevice(), probes.places, size[0] * size[1] * size[2]);
+    const kept = try support.readBuffer(allocator, [light_probes.place_bytes / 4]f32, try headless.sharedDevice(), probes.places, size[0] * size[1] * size[2]);
     defer allocator.free(kept);
     const low = stage.uniforms.probe_levels[0];
     var known: std.ArrayList(Standing) = .empty;
@@ -2120,6 +2120,10 @@ const Place = extern struct {
     old_varies: [4]f32,
     shown: [3]f32,
     covered: f32,
+
+    comptime {
+        std.debug.assert(@sizeOf(Place) == light_probes.place_bytes);
+    }
 };
 
 /// Every probe of the finest level, as it is kept. Freed by the caller.
