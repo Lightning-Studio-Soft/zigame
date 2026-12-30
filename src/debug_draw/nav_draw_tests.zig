@@ -506,3 +506,60 @@ test "navmesh draw: while they walk, each agent is a ring with its way before it
     try testing.expectEqual(.stuck, stage.walker(lost).state);
     try testing.expect(drawn.lineNear(stage.at(lost)[0] + 0.4, 9, nav_draw.stuck_color));
 }
+
+test "navmesh draw: in a wide level the ground round the camera is drawn, though more than fits was built before it" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    const floor = try stage.box(.{ -30, -1, -30 }, .{ 30, 0, 30 });
+    var own: system.Navigation = .init(testing.allocator, testing.allocator);
+    defer own.deinit();
+    try show(&stage, &own, floor);
+    const mesh = &own.grounds.at(0).mesh;
+    const side = mesh.settings.tileSize();
+    // A strip of 2,400 tiles, each a copy of the one in the middle of the floor. The camera is over its east end.
+    const west = 100;
+    const east = 160;
+    for (west..east) |x| for (0..40) |z| {
+        var copy = try mesh.slots.items[0].tile.clone(testing.allocator);
+        copy.x = @intCast(x);
+        copy.z = @intCast(z);
+        try mesh.place(copy, own.now);
+    };
+    try mesh.settle();
+    var drawn: Drawn = .{};
+    defer drawn.deinit();
+    const eye = [2]f32{ (east - 0.5) * side, 20.5 * side };
+    var pen: pen_mod.Pen = .init(&drawn.batch, viewFrom(math.vec3(eye[0], 12, eye[1])));
+    _ = try nav_draw.draw(&pen, &stage.fixture.world, &drawn.kept, all_looks);
+    try testing.expect(!pen.truncated);
+    for (0..40) |z| {
+        const across = (@as(f32, @floatFromInt(z)) + 0.5) * side;
+        try testing.expect(drawn.over(eye[0], across) != null);
+        try testing.expect(drawn.over(eye[0] - 40 * side, across) != null);
+        try testing.expectEqual(null, drawn.over((west + 0.5) * side, across));
+    }
+}
+
+test "navmesh draw: the picture is the same whichever ground was built first" {
+    var stage = try Stage.init(1);
+    defer stage.deinit();
+    const floor = try stage.box(.{ -30, -1, -30 }, .{ 30, 0, 30 });
+    var navigations: [2]system.Navigation = @splat(.init(testing.allocator, testing.allocator));
+    defer for (&navigations) |*navigation| navigation.deinit();
+    var pictures: [2]Drawn = .{ .{}, .{} };
+    defer for (&pictures) |*picture| picture.deinit();
+    // Somebody asked about one corner before.
+    var ask: questions.Questions = try .ofOnlooker(&navigations[1], &stage.fixture.world, &reader, &stage.pool);
+    _ = try ask.cover(&(try ask.viewFor(&.{})), .{ 15, 15 }, .{ 29, 29 });
+    for (&navigations, &pictures) |*navigation, *picture| {
+        try show(&stage, navigation, floor);
+        // From over the middle, where every tile has others as far away as it is.
+        _ = try picture.draw(&stage);
+    }
+    const one = &navigations[0].grounds.at(0).mesh;
+    const other = &navigations[1].grounds.at(0).mesh;
+    try testing.expectEqual(one.count(), other.count());
+    try testing.expect(one.slots.items[0].tile.x != other.slots.items[0].tile.x);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(pictures[0].batch.triangles.items), std.mem.sliceAsBytes(pictures[1].batch.triangles.items));
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(pictures[0].batch.lines.items), std.mem.sliceAsBytes(pictures[1].batch.lines.items));
+}

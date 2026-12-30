@@ -52,16 +52,22 @@ const near_enough: f32 = 45;
 const grows_from: f32 = 60;
 /// Vertices kept for the layers drawn after this one.
 const kept_back = pen_mod.max_vertices / 4;
+/// Tiles drawn at most, the nearest to the eye. A mesh can have more: it keeps
+/// those of earlier looks for a while.
 const most_tiles = 2048;
 /// Corners of one way that are drawn.
 const most_corners = 64;
 
 const Near = struct {
     away: f32,
+    /// The tile's place in the grid. Its slot is a matter of what was built first.
+    place: [2]i32,
     slot: u32,
 
     fn before(_: void, left: Near, right: Near) bool {
-        return if (left.away != right.away) left.away < right.away else left.slot < right.slot;
+        if (left.away != right.away) return left.away < right.away;
+        if (left.place[1] != right.place[1]) return left.place[1] < right.place[1];
+        return left.place[0] < right.place[0];
     }
 };
 
@@ -79,6 +85,8 @@ const Look = struct {
 pub const Kept = struct {
     allocator: std.mem.Allocator,
     cuts: nav_cuts.Cuts,
+    /// The tiles with ground, the nearest first. Kept for its memory alone.
+    near: std.ArrayList(Near) = .empty,
     look: ?Look = null,
     lines: std.ArrayList(overlay_batch.Vertex) = .empty,
     triangles: std.ArrayList(overlay_batch.Vertex) = .empty,
@@ -95,6 +103,7 @@ pub const Kept = struct {
 
     pub fn deinit(self: *Kept) void {
         self.cuts.deinit();
+        self.near.deinit(self.allocator);
         self.lines.deinit(self.allocator);
         self.triangles.deinit(self.allocator);
     }
@@ -195,7 +204,7 @@ const Drawing = struct {
         pen.truncated = false;
         defer pen.truncated = pen.truncated or truncated;
         try kept.cuts.begin(self.mesh, looks);
-        try self.ground(&kept.cuts);
+        try self.ground(kept);
         kept.drawn += 1;
         // There is more to come.
         if (kept.cuts.behind) return;
@@ -208,23 +217,21 @@ const Drawing = struct {
         kept.look = look;
     }
 
-    fn ground(self: *Drawing, cuts: *nav_cuts.Cuts) !void {
+    fn ground(self: *Drawing, kept: *Kept) !void {
+        const cuts = &kept.cuts;
         const side = self.mesh.settings.tileSize();
-        var buffer: [most_tiles]Near = undefined;
-        var count: usize = 0;
+        kept.near.clearRetainingCapacity();
         for (self.mesh.slots.items, 0..) |*slot, number| {
             if (!slot.used or slot.tile.polygons.len == 0) continue;
-            if (count == buffer.len) break;
             const middle = [3]f32{
                 (@as(f32, @floatFromInt(slot.tile.x)) + 0.5) * side,
                 slot.tile.polygons[0].heights[0],
                 (@as(f32, @floatFromInt(slot.tile.z)) + 0.5) * side,
             };
-            buffer[count] = .{ .away = self.away(middle), .slot = @intCast(number) };
-            count += 1;
+            try kept.near.append(kept.allocator, .{ .away = self.away(middle), .place = .{ slot.tile.x, slot.tile.z }, .slot = @intCast(number) });
         }
-        const list = buffer[0..count];
-        std.mem.sort(Near, list, {}, Near.before);
+        std.mem.sort(Near, kept.near.items, {}, Near.before);
+        const list = kept.near.items[0..@min(kept.near.items.len, most_tiles)];
         for (list) |*one| cuts.want(one.slot, one.away);
         const Tile = struct { cut: *const nav_cuts.Cut, polygons: u32, near: bool };
         var tiles: [most_tiles]Tile = undefined;
