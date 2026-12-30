@@ -156,8 +156,9 @@ test "water look: a box behind the rim of a pool is in one piece" {
     }
     errdefer std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
     if (support.printMode()) std.debug.print("\n[water] the box is {d} rows high, and its side goes {d} pixels aside from one to the next\n", .{ rows, furthest });
-    // Where it isn't bent, less of the box shows over the rim.
-    try std.testing.expect(rows > 6 and furthest <= 2);
+    // The small shader, which Windows' software driver is given, bends nothing: less of the box shows over the rim.
+    const least: u32 = if (stage.renderer.pipeline.misreads_rays) 6 else 10;
+    try std.testing.expect(rows > least and furthest <= 2);
 }
 
 test "water look: the shadow beside a rock touches it, with nothing bitten out" {
