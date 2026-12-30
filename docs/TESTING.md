@@ -3553,7 +3553,9 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   `tools/ci/gpu-windows-own.txt` as `-Dtest-filter` words: the device and its surfaces on
   Direct3D 12, the window code (`platform.`), the game window (`runtime.`), packaging
   (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_own_test.sh`
-  checks every word names a module or a test file, and the run itself fails on one that names no test). The nightly run runs all of the tier there in
+  checks every word names a module or a test file the run has the time for, and the run itself fails on one that names no test).
+  `gpu.d3d12_fxc_pipelines_tests` is not in the list: it takes over an hour, more than that run has, and
+  the nightly run has it. The nightly run runs all of the tier there in
   ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
   `-f windows_full=true`. A file is never split, so a job takes at least as long as its heaviest one
   (`tools/test_runner/slow-tests-warp.tsv` has them in order).
