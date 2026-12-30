@@ -3549,6 +3549,8 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   (`-Dtest-part`, "Shards" above): the first runs `zig build test:all`, which compiles the
   browser game too, and the others `zig build test:engine`, the engine's test binary alone. They
   deal the shards by lavapipe's own weights (`-Dtest-weights`, "Shards" above).
+- **`gpu ubuntu shaders`** then has a headless Chrome read every shader those six drew with, since
+  browsers refuse some that wgpu-native takes (docs/WEB.md → "Shaders").
 - **Windows:** WARP draws about eight times slower than lavapipe, so a run by hand runs one job of
   the tier's tests whose code is Windows' own, listed in
   `tools/ci/gpu-windows-own.txt` as `-Dtest-filter` words: the device and its surfaces on

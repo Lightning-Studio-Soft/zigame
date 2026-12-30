@@ -147,7 +147,15 @@ export async function launchChrome({ chrome, width = 800, height = 600, scale = 
   const close = async () => {
     child.kill();
     await new Promise((resolve) => (child.exitCode !== null ? resolve() : child.on("exit", resolve)));
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    // Chrome's helpers write into the profile for a moment longer. `rmSync` tries again only for the
+    // outermost folder, and one that stays in the temporary folder fails no check.
+    for (let tries = 20; tries; tries--) {
+      try {
+        return fs.rmSync(profile, { recursive: true, force: true });
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
   };
   try {
     const endpoint = await new Promise((resolve, reject) => {

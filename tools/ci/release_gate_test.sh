@@ -55,7 +55,7 @@ gpu() { # <conclusion of part 3> [conclusion of the Windows set]: a run's jobs
     printf 'gpu windows own\t%s\n' "${2:-success}"
 }
 near() { # the jobs of main's run after a merge: the tests nearest the change, and the skipped tier
-    printf 'changes\tsuccess\ntests near the change\tsuccess\ngpu ubuntu ${{ matrix.part }}\tskipped\ngpu windows ${{ matrix.part }}\tskipped\n'
+    printf 'changes\tsuccess\ntests near the change\tsuccess\ngpu ubuntu ${{ matrix.part }}\tskipped\ngpu windows ${{ matrix.part }}\tskipped\ngpu ubuntu shaders\tskipped\n'
 }
 clear_all() { rm -f "$scratch"/runs-* "$scratch"/jobs-* "$scratch/next" "$scratch/down"; }
 gate() { # <commit>
@@ -100,6 +100,9 @@ check "a part that failed" 1 "the GPU tier failed on $mid: $url/2"
 gpu success failure > "$scratch/jobs-2"
 gate "$mid"
 check "the Windows set that failed" 1 "the GPU tier failed on $mid"
+{ gpu success; printf 'gpu ubuntu shaders\tfailure\n'; } > "$scratch/jobs-2"
+gate "$mid"
+check "a shader that Chrome refuses" 1 "the GPU tier failed on $mid"
 gpu cancelled > "$scratch/jobs-2"
 gate "$mid"
 check "a part GitHub had no machine for did not pass" 1 "no release from $mid"

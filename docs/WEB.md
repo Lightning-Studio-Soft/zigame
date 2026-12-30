@@ -253,6 +253,22 @@ fails on any WGSL error. It draws the top-down template, and a courtyard with it
 (`tests/light/courtyard`, for the shaders that trace rays). What neither of them draws, it does not
 compile.
 
+**Every shader the GPU tests draw with is read by Chrome.** With `ZIGAME_SHADER_TEXTS=<folder>` a run
+of the GPU tests writes the text of each shader it makes into that folder, once for each form, and
+`tools/web/shader_check.mjs` hands them all to a headless Chrome, which reads a hundred in a few
+seconds with its software adapter and draws nothing. A fault is told with its place in `src/shaders`:
+
+```bash
+mkdir /tmp/shaders && ZIGAME_SHADER_TEXTS=/tmp/shaders tools/zig build test:engine -Dtest-filter=fur_render -Dtest-times=/tmp/times
+node tools/web/shader_check.mjs /tmp/shaders
+```
+
+`-Dtest-times` has the tests run even where the build kept their result. A pull request does this with
+the tests nearest its change, and the nightly run with the whole GPU tier (the job `gpu ubuntu
+shaders`, which a release waits for too), there with `--every`: a file of `src/shaders` that no GPU test
+draws with fails. A text that wgpu refuses too is a test's own and isn't written. The check finds what a
+browser refuses to read, not what it draws differently.
+
 **A game's own shader** can be refused as well, on a page that draws the engine's without a word. The
 browser answers an error scope in a later task of the page (`wgpuInstanceProcessEvents` has nothing to
 do here), so the engine keeps the place for its answer with the material and draws the surface without

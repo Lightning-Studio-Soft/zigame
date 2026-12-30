@@ -7,10 +7,10 @@
 # A pull request runs the tests nearest its change, and main the same after the merge
 # (docs/TESTING.md -> "CI"), so a commit is on main before its whole GPU tier has run: that is the
 # nightly run's, or one by hand. This finds a run of ci.yml on the commit whose GPU jobs (`gpu ubuntu
-# 1/6` to `6/6`, `gpu windows ...`) are all there and passed. It waits for one that is still going,
-# up to ZIGAME_CI_GATE_MINUTES (default 150). A commit with none, whose files no test of the engine
-# reads (changes.sh --light), is answered for by the commit before it. Anything else is refused, with
-# the command that runs them.
+# 1/6` to `6/6`, `gpu ubuntu shaders`, `gpu windows ...`) are all there and passed. It waits for one
+# that is still going, up to ZIGAME_CI_GATE_MINUTES (default 150). A commit with none, whose files no
+# test of the engine reads (changes.sh --light), is answered for by the commit before it. Anything
+# else is refused, with the command that runs them.
 #
 # It reads GITHUB_REPOSITORY and git's history; ZIGAME_CI_GH runs another gh, and
 # ZIGAME_CI_GATE_PAUSE is the seconds between two looks (tools/ci/release_gate_test.sh).
@@ -38,7 +38,7 @@ state() {
         jobs="$("$gh" api --paginate "repos/$repo/actions/runs/$id/jobs?per_page=100" -q '.jobs[] | "\(.name)\t\(.conclusion // "going")"')" || return 1
         said="$(awk -F'\t' '
             $1 ~ /^gpu ubuntu [0-9]+\/[0-9]+$/ { split($1, words, " "); split(words[3], part, "/"); of = part[2]; seen[part[1]] = 1 }
-            $1 ~ /^gpu (ubuntu|windows) [a-z0-9\/]+$/ { jobs++; if ($2 == "going") going = 1; else if ($2 != "success") bad = 1 }
+            $1 ~ /^gpu (ubuntu|windows) [a-z0-9\/]+$/ && $2 != "skipped" { jobs++; if ($2 == "going") going = 1; else if ($2 != "success") bad = 1 }
             END {
                 if (jobs == 0) { print "none"; exit }
                 if (bad) { print "failed"; exit }
