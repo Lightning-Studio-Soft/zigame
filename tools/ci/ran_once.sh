@@ -18,9 +18,18 @@ lines() {
     find "$1" -name '*.tsv' -exec cat {} + | tr -d '\r' | awk -v start="$2" 'index($0, start) == 1 { print substr($0, length(start) + 1) }' | LC_ALL=C sort -u
 }
 
+# sent <core or whole> <dir>: fails when the folder is missing or has no times in it.
+sent() {
+    [ -n "$(find "$2" -name '*.tsv' -print -quit 2> /dev/null)" ] && return
+    echo "::error::no times of the $1 program came from its jobs ($2)"
+    exit 1
+}
+
 case "${1:-} $#" in
 "passed 2") lines "$2" '# passed ' ;;
 "count 3")
+    sent core "$2"
+    sent whole "$3"
     core="$(cd "$2" && pwd)" whole="$(cd "$3" && pwd)" scratch="$(mktemp -d)"
     trap 'rm -rf "$scratch"' EXIT
     cd "$scratch"

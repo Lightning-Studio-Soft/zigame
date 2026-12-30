@@ -66,7 +66,12 @@ echo '# of 7' >> "$whole/two/all-2-of-2.tsv"
 ends "two programs' times in one folder" 1 "name 2 numbers of tests" count "$core" "$whole"
 rm -r "$whole"
 mkdir "$whole"
-ends "no times at all" 1 "name 0 numbers of tests" count "$core" "$whole"
+ends "no times of the whole program" 1 "::error::no times of the whole program" count "$core" "$whole"
+ends "a whole program that no job sent" 1 "::error::no times of the whole program" count "$core" "$scratch/nowhere"
+fill
+ends "a core program that no job sent" 1 "::error::no times of the core program" count "$scratch/nowhere" "$whole"
+mkdir "$scratch/empty"
+ends "a core program without times" 1 "::error::no times of the core program" count "$scratch/empty" "$whole"
 ends "no such command" 2 "usage" elsewhere "$core"
 
 echo "ran_once: $passed passed, $failed failed"
