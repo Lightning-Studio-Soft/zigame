@@ -744,11 +744,11 @@ A project somebody sent you can hold programs of its own. zigame lists them and 
 
 ### What zigame costs (it is free)
 
-Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.
+Nothing. zigame is free, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You may read and change its code too, but not use it in other engines (its own licence). You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.
 
 ### Selling your game, its licence, and who owns it
 
-Yes, you may sell it. The game is yours, and you owe zigame nothing: no royalties, no fee, no logo to show; once it is built, it runs without zigame, too. zigame's MIT licence asks one thing, that its licence files stay in the build, and zigame puts them there. What others made keeps its own terms: a kit, a font, a song, and whatever your agent's maker or Tripo say about what their services make. [Read more](PACKAGING.md#licences-and-notices)
+Yes, you may sell it. The game is yours, and you owe zigame nothing: no royalties, no fee, no logo to show; once it is built, it runs without zigame, too. zigame's licence asks one thing of a game, that the licence files stay in the build, and zigame puts them there. What others made keeps its own terms: a kit, a font, a song, and whatever your agent's maker or Tripo say about what their services make. [Read more](PACKAGING.md#licences-and-notices)
 
 ### No programming: you say it in words
 

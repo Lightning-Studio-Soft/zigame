@@ -1,21 +1,64 @@
-MIT License
+zigame License 1.0
 
 Copyright (c) 2026 Lightning Studio LLC
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+"zigame" is the engine, its editor and its tools, with their source code, whole
+or in part. zigame is free for making games with zigame. It is not free for
+other engines.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. What you may do
+
+At no cost and for any purpose, also to earn money, you may:
+
+- run, copy, read and change zigame;
+- make games and other programs with zigame, and sell them or give them away
+  under terms of your own. They and their servers may contain the parts of
+  zigame they need to run, changed or not. Whoever plays them needs no licence;
+- give others copies of zigame, changed or not, without charge and under this
+  licence. If you changed it, say so.
+
+If Lightning Studio LLC holds patents on zigame, this permission covers them.
+
+2. What needs our written permission
+
+- using zigame's code in another game engine, or in a tool, library, plug-in or
+  service for making games that is not zigame;
+- using zigame's code in a game or program that is built with another engine;
+- selling zigame itself, or offering it under another name as an engine of your
+  own.
+
+This holds for every part of the code, also when it is translated into another
+language or adapted by a machine, and also when nothing is charged. This licence
+is about the code. It claims no ideas that the law leaves free.
+
+3. What is yours
+
+Your games are yours: their code, scripts, levels, art and sound. So are the
+files zigame writes into your project, such as templates and examples: you may
+use them as your own.
+
+4. Notices
+
+Whoever gets a copy of zigame, or a game that contains it, must also get this
+text and THIRD_PARTY_NOTICES.md. A packaged game already carries both.
+
+5. Other people's work
+
+The parts of zigame made by others keep their own licences. They are listed in
+THIRD_PARTY_NOTICES.md.
+
+6. Earlier versions
+
+What was published under the MIT License before this licence took its place stays
+under the MIT License.
+
+7. If you break these terms
+
+Your permission ends. It comes back if you stop and put it right within 30 days
+after we first tell you in writing.
+
+8. No warranty
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED. AS FAR AS THE LAW ALLOWS, LIGHTNING STUDIO LLC IS NOT LIABLE FOR ANY
+CLAIM OR DAMAGE THAT COMES FROM THE SOFTWARE OR ITS USE.

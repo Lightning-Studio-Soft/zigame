@@ -100,4 +100,5 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
   project of your own, a token.
 - AI-written code is fine. You answer for it, so read it and run it first.
 
-By contributing, you agree that your work is released under the [MIT licence](LICENSE).
+Your work stays yours. By contributing, you agree that Lightning Studio LLC may use, change and publish
+it as part of zigame, under the [zigame License](LICENSE) or another licence.
