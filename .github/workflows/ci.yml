@@ -207,7 +207,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.near == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: vulkan
@@ -228,16 +228,17 @@ jobs:
         uses: ./.github/actions/zig-setup
 
       # `-j4` runs the four processes at once: unasked, zig build runs one step fewer than the cores.
-      # retry.sh stops a run that goes silent after 20 minutes, and prints every process still alive.
+      # retry.sh stops the run 25 minutes after its start, and prints every process still alive: two or
+      # so to compile, four and two in which tests start, and the last of each may take seven.
       - name: The ${{ needs.changes.outputs.near_tests }} tests nearest the change
-        timeout-minutes: 22
+        timeout-minutes: 27
         env:
           FILTERS: ${{ needs.changes.outputs.near_filters }}
           OWN: ${{ needs.changes.outputs.near_own }}
         run: |
           printf '%s\n' "$OWN" > "$RUNNER_TEMP/own.txt"
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1200 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-own="$RUNNER_TEMP/own.txt" -Dtest-own-seconds=240 -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-own="$RUNNER_TEMP/own.txt" -Dtest-own-seconds=240 -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
