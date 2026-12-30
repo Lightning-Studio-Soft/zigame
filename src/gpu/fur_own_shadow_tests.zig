@@ -1091,7 +1091,7 @@ test "Fur that comes in view waits for no pipeline of its shadows where the scen
     }
 }
 
-test "A coat is ready before it comes in view: all in a scene's first picture, later ones one a picture, the nearest first" {
+test "A coat is ready before it comes in view: some in a scene's first picture, then one a picture, the nearest first" {
     var scene: Scene = undefined;
     try scene.init();
     defer scene.deinit();
@@ -1111,22 +1111,28 @@ test "A coat is ready before it comes in view: all in a scene's first picture, l
         try scene.casts(coat.*, true);
         try scene.world.setComponent(coat.*, components.Fur, .{ .length = hair });
     }
-    allocator.free(try scene.draw());
-    for (0..coats.len) |done| {
+    for (1..coats.len + 1) |done| {
+        allocator.free(try scene.draw());
         try testing.expectEqual(1 + done, cache.undercoats.count());
         for (coats, 0..) |coat, index| try testing.expectEqual(index >= coats.len - done, cache.coats.contains(coat));
-        allocator.free(try scene.draw());
     }
-    try testing.expectEqual(5, cache.undercoats.count());
     try testing.expectEqual(5, cache.places.count());
+    // And one that gets another mesh there.
+    scene.thing = "sphere";
+    try scene.casts(coats[3], true);
+    allocator.free(try scene.draw());
+    try testing.expectEqual(6, cache.undercoats.count());
     // What is there stays while other files land, and is what the picture with the coat takes.
-    const made = cache.places.get(cache.undercoats.keys()[0].hull).?.of.ptr;
+    const hull = cache.undercoats.keys()[0].hull;
+    const made = cache.places.get(hull).?.of.ptr;
+    const edges = cache.edges.get(hull).?.handle;
     const heights = cache.undercoats.values()[0].heights.handle;
     scene.painter.assets.generation +%= 1;
     scene.aside = 0;
     allocator.free(try scene.draw());
     try testing.expectEqual(1, cache.drawn.items.len);
-    try testing.expectEqual(made, cache.places.get(cache.undercoats.keys()[0].hull).?.of.ptr);
+    try testing.expectEqual(edges, cache.edges.get(hull).?.handle);
+    try testing.expectEqual(made, cache.places.get(hull).?.of.ptr);
     try testing.expectEqual(heights, cache.undercoats.values()[0].heights.handle);
     // Another scene has nothing of them.
     for (coats) |coat| scene.world.destroyEntity(coat);

@@ -90,8 +90,6 @@ const Entry = struct {
     source: Fur,
     born: u64,
     maps: ?Maps,
-    /// Whether what it needs of its meshes is there too.
-    ready: bool = false,
     generation: u64 = 0,
     revision: u64 = 0,
 
@@ -106,7 +104,7 @@ const Entry = struct {
     }
 };
 
-/// Owned by the world renderer. A coat has nothing here until it is drawn or, if nobody sees it yet, has its turn (`getsReady`).
+/// Owned by the world renderer. A coat has nothing here until it is drawn or, if nobody sees it yet, has its turn (`wait`).
 pub const Cache = struct {
     coats: std.AutoHashMapUnmanaged(Entity, Entry) = .empty,
     edges: std.AutoHashMapUnmanaged(usize, Buffer) = .empty,
@@ -119,15 +117,25 @@ pub const Cache = struct {
     first: bool = true,
     /// Whether it has a coat, in view or not, on a mesh that is there or on one that still comes.
     any: bool = false,
-    /// Of the coats that nobody sees and that are not ready: the one whose turn it is, and the nearest of the rest.
-    next: ?Entity = null,
-    nearest: ?struct { id: Entity, far: f32 } = null,
+    /// The coats that nobody sees and that are not ready, and the one whose turn it is.
+    waiting: std.ArrayListUnmanaged(Waiting) = .empty,
+    turn: ?Entity = null,
     generation: u32 = 0,
     texture_bytes: u64 = 0,
     /// Of the edges and of the undercoats' heights.
     edge_bytes: u64 = 0,
 
     const Key = struct { entity: Entity, hull: usize };
+
+    pub const Waiting = struct {
+        id: Entity,
+        /// From the camera.
+        far: f32,
+
+        pub fn isNearer(_: void, one: Waiting, other: Waiting) bool {
+            return one.far < other.far;
+        }
+    };
 
     fn release(self: *Cache, id: Entity, entry: *Entry) void {
         // Its undercoats are of maps that are gone.
@@ -152,6 +160,7 @@ pub const Cache = struct {
         self.places.deinit(allocator);
         self.undercoats.deinit(allocator);
         self.drawn.deinit(allocator);
+        self.waiting.deinit(allocator);
         self.* = .{};
     }
 
@@ -168,13 +177,14 @@ pub const Cache = struct {
         self.edge_bytes = 0;
     }
 
-    /// Whether a coat that nobody sees, `far` from the camera, is made ready in this picture, so that the one in which it comes in view doesn't wait
-    /// for it. In a world's first picture all are, then one a picture, the nearest first.
-    pub fn getsReady(self: *Cache, id: Entity, far: f32) bool {
-        if (self.coats.getPtr(id)) |coat| if (coat.ready) return false;
-        if (self.first or self.next == id) return true;
-        if (self.nearest == null or far < self.nearest.?.far) self.nearest = .{ .id = id, .far = far };
-        return false;
+    /// A coat over a mesh that nobody sees, `far` from the camera, waits for a turn if it isn't ready (`dressWaiting` in `world_instances.zig`), so that
+    /// the picture in which it comes in view doesn't wait for it.
+    pub fn wait(self: *Cache, allocator: Allocator, id: Entity, hull: ?wgpu.WGPUBuffer, far: f32) !void {
+        const buffer = hull orelse return;
+        if (self.undercoats.contains(.{ .entity = id, .hull = @intFromPtr(buffer) })) return;
+        // Its maps can't be read, and will not be the next time.
+        if (self.coats.getPtr(id)) |coat| if (coat.maps == null) return;
+        try self.waiting.append(allocator, .{ .id = id, .far = far });
     }
 
     /// Keep a coat even out of view. Drop it when its owner goes away.
@@ -185,13 +195,10 @@ pub const Cache = struct {
         self.any = for (world.entitiesWith(Fur)) |id| {
             if (world.getComponent(id, Fur).?.active()) break true;
         } else false;
-        self.next = if (self.nearest) |one| one.id else null;
-        self.nearest = null;
+        self.waiting.clearRetainingCapacity();
         if (self.generation != generation) {
             self.clearMeshes(allocator);
             self.generation = generation;
-            var coats = self.coats.valueIterator();
-            while (coats.next()) |coat| coat.ready = false;
         }
         var entries = self.coats.iterator();
         while (entries.next()) |slot| {
@@ -221,8 +228,6 @@ pub const Cache = struct {
 
     pub fn pictures(self: *Cache, owner: *WorldRenderer, world: *const World, id: Entity, coat: *const Fur) !?*Maps {
         const slot = try self.coats.getOrPut(owner.allocator, id);
-        // Also where it has no maps: it will not have them the next time.
-        defer slot.value_ptr.ready = true;
         const patch = if (world.fur_edits.by_entity.count() == 0) null else world.fur_edits.get(id, edits.source(world.getComponent(id, @import("../components/mesh_renderer.zig").MeshRenderer).?.getMesh(), coat));
         const generation = if (patch) |saved| saved.generation else 0;
         const replace = slot.found_existing and slot.value_ptr.generation != 0 and slot.value_ptr.generation != generation;

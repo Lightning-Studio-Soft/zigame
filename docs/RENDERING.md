@@ -7719,15 +7719,17 @@ length, and throws less shadow on short hair beside it than it would.
 The maps are there as long as the scene has a coat, seen or not, and are let go four seconds after its last one is gone
 (`ensureCoatMaps`): to make them takes 10 to 40 ms where the processor and the card share their memory. A picture draws
 only the cascades that a coat in view reaches (`coat_reach`). Their depth has 16 bits (`MapDepth.short`), so a cascade takes
-2.5 MB at `low`, 10 at `medium` and 40 at `high`: 160 MB with four cascades at `high`. One step of that depth is 2 mm
+2.5 MB at `low`, 10 at `medium` and 40 at `high`. So a scene with a coat holds 10, 40 or 160 MB for them under a sun with four
+cascades, whether the coat is in view or not, and one without a coat holds nothing. One step of that depth is 2 mm
 and a sixteenth of a texel at most, and the hair asks from two steps off at least (`FUR_DEPTH`). A pipeline draws into maps of one
 kind, so what throws shadows has a second one for these maps, made while a scene with a coat loads (`warmCoatShadows`). ⚠ With 32 bits and
 `sun_things` half as wide, light shone in between a thin post and its shadow on the fur. `zigame perf` names the passes `sun_things` and `sun_undercoats`.
 
-**A coat is made ready before it is seen** (`getsReady` in `gpu/fur_maps.zig`), or the picture in which it comes in view would
+**A coat is made ready before it is seen** (`dressWaiting` in `gpu/world_instances.zig`), or the picture in which it comes in view would
 stutter: the table of its mesh's places takes 5 ms for 30,000 corners, once a mesh, its undercoat 1 to 2 ms, and its own maps
-are read from their files. In a scene's first picture all coats are made ready. Those that come later, by a script or with
-another part of a level, take turns, one a picture, the nearest first. ⚠ One that stands in view in the picture in which
+are read from their files. Coats out of view take turns, the nearest first: in a scene's first picture for 60 ms, so that
+Play starts as fast as before, and then one a picture. Only when a coat's buffers are made hangs on the clock, never what
+a picture shows. ⚠ One that stands in view in the picture in which
 it comes is made ready there and then, and that picture takes so much longer.
 
 ⚠ One map over 40 m, a sun's defaults, is coarse for the shadow that the hair of a jaw throws on the neck under it: a hair
