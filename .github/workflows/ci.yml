@@ -506,6 +506,7 @@ jobs:
   gpu-linux:
     name: gpu ubuntu ${{ matrix.part }}
     # It waits for the core tier, whose times say what this leaves out at night; without them it runs all.
+    # `gpu_only` has no core tier to wait for, so the run before a release starts here at once.
     needs: [changes, core-linux]
     if: ${{ !cancelled() && needs.changes.outputs.gpu == 'true' }}
     runs-on: ubuntu-latest
@@ -592,6 +593,7 @@ jobs:
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     # It waits for the core tier, whose times say what this leaves out at night; without them it runs all.
+    # `gpu_only` has no core tier to wait for, so the run before a release starts here at once.
     needs: [changes, core-windows]
     if: ${{ !cancelled() && needs.changes.outputs.gpu == 'true' }}
     runs-on: windows-latest
@@ -838,16 +840,8 @@ jobs:
           echo "changes: $CHANGES, and every job this one waits for: $RESULTS"
           [ "$CHANGES" = success ] && ! tr ' ' '\n' <<< "$RESULTS" | grep -vxE 'success|skipped'
 
-      # A release workflow that names an action which is not allowed here starts no job, so it can't say so
-      # itself, and nothing else on a pull request shows it. It is asked last: the trial has begun by then.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !cancelled() }}
-      - name: GitHub did not refuse the release workflow
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_OF: ${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.head.sha || github.sha }}
-        run: bash tools/ci/release_refused.sh "$RUN_OF"
 
       # What ran at night, counted: every test of the whole program ran in it or passed in the core one.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -863,6 +857,15 @@ jobs:
       - name: Every test ran in one program or in both
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
         run: bash tools/ci/ran_once.sh count "$RUNNER_TEMP/core" "$RUNNER_TEMP/whole"
+
+      # A release workflow that names an action which is not allowed here starts no job, so it can't say so
+      # itself, and nothing else on a pull request shows it. It is asked last: the trial has begun by then.
+      - name: GitHub did not refuse the release workflow
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_OF: ${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.head.sha || github.sha }}
+        run: bash tools/ci/release_refused.sh "$RUN_OF"
 
   windows-latest:
     name: windows-latest
