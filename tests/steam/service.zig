@@ -44,7 +44,9 @@ export fn SteamAPI_SteamUser_v023() *anyopaque {
 }
 
 comptime {
-    @export(&utils, .{ .name = if (@import("fixture").next) "SteamAPI_SteamUtils_v011" else "SteamAPI_SteamUtils_v010" });
+    if (!@import("fixture").no_utils) {
+        @export(&utils, .{ .name = if (@import("fixture").next) "SteamAPI_SteamUtils_v011" else "SteamAPI_SteamUtils_v010" });
+    }
     @export(&friends, .{ .name = if (@import("fixture").old) "SteamAPI_SteamFriends_v017" else "SteamAPI_SteamFriends_v018" });
 }
 

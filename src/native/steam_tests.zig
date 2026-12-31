@@ -102,12 +102,17 @@ test "Steam loader: trust covers the library bytes and a replacement asks again"
 
 test "Steam loader: an old interface is refused before initialization" {
     if (comptime !service.enabled) return error.SkipZigTest;
+    try expectIncompatible(@embedFile("old_fixture"));
+    try expectIncompatible(@embedFile("no_utils_fixture"));
+}
+
+fn expectIncompatible(library: []const u8) !void {
     var project = try game.create();
     defer project.deinit();
     const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false });
     defer session.deinit();
     try session.project.setManifestKey(allocator, "steam", valid);
-    try session.project.writeFile(relative, @embedFile("old_fixture"));
+    try session.project.writeFile(relative, library);
     const path = try session.project.resolve(allocator, relative);
     defer allocator.free(path);
     var observer = try Library.open(path);
