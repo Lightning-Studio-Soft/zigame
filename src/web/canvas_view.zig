@@ -83,6 +83,7 @@ pub const CanvasView = struct {
         });
         if (device == null) return error.NoDevice;
         errdefer wgpu.wgpuDeviceRelease(device);
+        zigame.gpu.adapter_class.noteOf(adapter);
         const queue = wgpu.wgpuDeviceGetQueue(device) orelse return error.NoDevice;
 
         // A format the canvas OFFERS: RGBA8Unorm straight in, else one the

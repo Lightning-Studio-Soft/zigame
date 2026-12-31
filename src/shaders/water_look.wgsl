@@ -319,7 +319,7 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
                 // question tells. First on the side that what hides the floor is on.
                 for (var i = select(0u, 1u, turn == 0u); i < 2u && like && sunny; i = i + 1u) {
                     let beside_it = select(left, right, (i == 0u) == (way.x < 0.0));
-                    let lit = water_sun_past_things(select(beside_it, end + vec3<f32>(0.0, 0.03 * (at.y - end.y), 0.0), turn == 0u));
+                    let lit = water_sun_past_things(select(beside_it, end + vec3<f32>(0.0, 0.03 * (at.y - end.y), 0.0), turn == 0u), false);
                     like = turn == 0u || abs(lit - sun) < 0.35;
                     sun = select(sun, lit, turn == 0u);
                 }
@@ -401,7 +401,7 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
             let floor_at = at + bent * (depth / steepness);
             let came_in = floor_at - into * (depth / max(-into.y, 0.2));
             let bright = water_caustics(floor_at.xz, depth, into, footprint) * water_rings_light(came_in, (1.0 - 1.0 / WATER_INDEX) * min(depth, 1.5));
-            seen = seen * max(1.0 + fades * water_sun_at(under.xyz) * (bright - 1.0), 0.3);
+            seen = seen * max(1.0 + fades * water_sun_at(under.xyz, false) * (bright - 1.0), 0.3);
         }
     }
 
