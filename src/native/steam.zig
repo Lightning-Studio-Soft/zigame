@@ -122,11 +122,7 @@ pub const Client = struct {
         const id = api.SteamAPI_ISteamUser_GetSteamID(user);
         if (id == 0) return error.NoUser;
         const name = api.SteamAPI_ISteamFriends_GetPersonaName(friends) orelse return error.NoUser;
-        var len: usize = 0;
-        while (len < self.info.name.len and name[len] != 0) : (len += 1) {}
-        if (len == self.info.name.len or !std.unicode.utf8ValidateSlice(name[0..len])) return error.NoUser;
-        @memcpy(self.info.name[0..len], name[0..len]);
-        self.info.name_len = len;
+        self.info.name_len = copyText(&self.info.name, name);
         self.info.id_len = (try std.fmt.bufPrint(&self.info.id, "{d}", .{id})).len;
         self.api = api;
         self.lib = lib;
@@ -148,6 +144,26 @@ pub const Client = struct {
         self.* = .{};
     }
 };
+
+// Read at most one buffer, stopping at the first NUL. Skip broken letters
+// and any partial last letter without losing the player's identity.
+fn copyText(buffer: []u8, source: [*]const u8) usize {
+    var end: usize = 0;
+    while (end < buffer.len and source[end] != 0) : (end += 1) {}
+    var pos: usize = 0;
+    var written: usize = 0;
+    while (pos < end) {
+        const len = std.unicode.utf8ByteSequenceLength(source[pos]) catch 0;
+        if (len == 0 or pos + len > end or !std.unicode.utf8ValidateSlice(source[pos..][0..len])) {
+            pos += 1;
+            continue;
+        }
+        @memcpy(buffer[written..][0..len], source[pos..][0..len]);
+        pos += len;
+        written += len;
+    }
+    return written;
+}
 
 // InitFlat has no App ID argument. Keep Steam's launch context when present.
 // For a direct launch supply the project's ID only during initialization,

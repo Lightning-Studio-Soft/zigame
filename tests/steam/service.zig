@@ -4,6 +4,11 @@ var starts: u32 = 0;
 var frames: u32 = 0;
 var stops: u32 = 0;
 var token: u8 = 0;
+var name: [*:0]const u8 = "Player One";
+
+export fn testName(value: [*:0]const u8) void {
+    name = value;
+}
 
 export fn testResult(value: c_int) void {
     result = value;
@@ -52,5 +57,5 @@ export fn SteamAPI_ISteamUser_GetSteamID(_: *anyopaque) u64 {
 }
 
 export fn SteamAPI_ISteamFriends_GetPersonaName(_: *anyopaque) [*:0]const u8 {
-    return "Player One";
+    return name;
 }

@@ -133,6 +133,32 @@ test "Steam loader: a runtime offering only Utils 011 starts" {
     try expect(client.info.reason == null);
 }
 
+test "Steam loader: an invalid or clipped player name preserves the account and whole letters" {
+    if (comptime !service.enabled) return error.SkipZigTest;
+    var project = try game.create();
+    defer project.deinit();
+    const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false });
+    defer session.deinit();
+    try session.project.setManifestKey(allocator, "steam", valid);
+    try session.project.writeFile(relative, @embedFile("steam_fixture"));
+    const path = try session.project.resolve(allocator, relative);
+    defer allocator.free(path);
+    var observer = try Library.open(path);
+    defer observer.close();
+    const setName = observer.lookup(*const fn ([*:0]const u8) callconv(.c) void, "testName").?;
+    session.interactive_play = true;
+    const prefix: [127]u8 = @splat('a');
+    const long = prefix ++ "é".*;
+    for ([_][:0]const u8{ "A\xffB", &long }, [_][]const u8{ "AB", &prefix }) |input, expected| {
+        setName(input);
+        var client = service.Client{};
+        defer client.stop(session);
+        client.start(session);
+        try expect(client.info.reason == null);
+        try strings(expected, client.info.name[0..client.info.name_len]);
+    }
+}
+
 test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch and shutdown" {
     if (comptime !service.enabled) return error.SkipZigTest;
     var project = try game.create();
