@@ -144,7 +144,14 @@ fn vs_crowd_vat(in: CrowdVertexIn) -> VertexOut {
 // and posed by the model's numbers.
 @vertex
 fn vs_crowd_vat_lod(in: CrowdVertexIn) -> VertexOut {
-    return crowd_vat_vertex(in, crowd.act.y, crowd.act.z);
+    var out = crowd_vat_vertex(in, crowd.act.y, crowd.act.z);
+    // Past `act_more.w` it throws a card's shadow (crowd_cull.wgsl), whose low part
+    // lies in front of its feet: they are lit just above that, as a card's are.
+    let feet = crowd_fetch(list[in.instance]).position;
+    if (distance(feet + vec3<f32>(0.0, crowd.inverse.z, 0.0), crowd.camera.xyz) > crowd.act_more.w) {
+        out.world_position.y = max(out.world_position.y, feet.y + crowd.box.y * CARD_LIT_FROM);
+    }
+    return out;
 }
 
 // ─── Impostors ──────────────────────────────────────────────────────────────
@@ -317,7 +324,8 @@ const IMPOSTOR_SKY: f32 = 0.25;
 // the ellipsoid that fills the unit's box. The card itself stands in the
 // unit's middle, where a neighbour's shadow falls that never reaches the
 // unit's front: in a crowd seen from above a quarter of the cards were dark.
-// Never outside the box, where a wall may be between it and the unit.
+// Never outside the box, where a wall may be between it and the unit, and never
+// lower than its own shadow stands: that is in front of its foot (`above_ground`).
 fn card_place(in: ImpostorOut) -> vec3<f32> {
     let away = -scene_to_eye(in.world_position);
     let off = in.world_position - in.middle;
@@ -327,7 +335,8 @@ fn card_place(in: ImpostorOut) -> vec3<f32> {
     let b = dot(o, d);
     // Past its edge the nearest point to it on the way there.
     let within = max(b * b - a * (dot(o, o) - 1.0), 0.0);
-    let near = clamp(o - d * ((b + sqrt(within)) / a), vec3<f32>(-1.0), vec3<f32>(1.0)) * crowd.box.xyz;
+    let lowest = vec3<f32>(-1.0, CARD_LIT_FROM - 1.0, -1.0);
+    let near = clamp(o - d * ((b + sqrt(within)) / a), lowest, vec3<f32>(1.0)) * crowd.box.xyz;
     return in.middle + in.axis_x * near.x + vec3<f32>(0.0, near.y, 0.0) + in.axis_z * near.z;
 }
 

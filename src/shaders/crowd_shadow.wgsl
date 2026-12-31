@@ -81,19 +81,21 @@ fn vs_crowd_shadow_vat_lod(in: ShadowIn) -> @builtin(position) vec4<f32> {
 
 // ─── A card's shadow ────────────────────────────────────────────────────────
 //
-// Past the impostor distance a unit casts a quad: turned to the light, as wide
-// and tall as the unit's box seen from the light, and pushed away from the
+// Past the impostor distance a unit casts a quad: turned to the light, no wider
+// or taller than the unit's box seen from the light, and pushed away from the
 // light just past every point of the unit's own card — so a card never
 // shadows itself, and no further, so the shadow still starts at the unit's
 // feet (pushed a whole half size, a quad under a high sun stood below the
-// ground next to its unit and shaded only a sliver beyond it). Four corners
-// where a mesh caster was its whole vertex count.
+// ground next to its unit and shaded only a sliver beyond it). Six vertices
+// where a mesh caster is its whole vertex count.
 //
 // The quad is cut to the unit's outline, read from the atlas the cards are
-// drawn from (`fs_card_shadow_cut`): whole, a person's was several times the
-// person's own shadow, a dark field that began where the cards do. Past
-// `cut_shadow_cap` units it stays whole and has no fragment stage, so early
-// depth testing is kept (cut, a dense swarm's was all overdraw).
+// drawn from (`fs_card_shadow_cut`). Past `cut_shadow_cap` units it is a
+// rectangle as large as that outline and lying as it does
+// (`crowd_outline.wgsl`), and has no fragment stage, so early depth testing is
+// kept (cut, a dense swarm's was all overdraw). Never the whole box: a person's
+// is several times the person's own shadow, a dark field that begins where the
+// cards do.
 //
 // The pass's matrix says which light it is. An orthographic one (a sun
 // cascade) has clip w = 1 everywhere: the light comes from where its depth
@@ -113,7 +115,7 @@ struct CardQuad {
     lamp: vec4<f32>,
     // How far in front of the quad the unit begins, towards the light.
     reach: f32,
-    // Under this height nothing of a cut quad stays.
+    // Under this height nothing of the quad stays.
     low: f32,
     // The half axes in cells of the atlas, and which cell: the one nearest the
     // way the light comes.
@@ -156,10 +158,14 @@ fn card_quad(instance: u32) -> CardQuad {
     // (from below, a side cell), as big as the unit's box seen that way. How
     // far its corners reach along the light is how far the quad steps back.
     let to_camera = crowd_to_eye(unit_center);
-    let yaw = atan2(dot(to_camera, axis_x), dot(to_camera, axis_z));
-    let pitch = asin(clamp(to_camera.y, 0.0, 1.0));
-    let card_forward = vec3<f32>(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch));
-    let card_local_right = vec3<f32>(cos(yaw), 0.0, -sin(yaw));
+    // Its yaw's sine and cosine, without the angle: every vertex in every map does this.
+    let level = vec2<f32>(dot(to_camera, axis_x), dot(to_camera, axis_z));
+    let away = length(level);
+    let yaw = select(vec2<f32>(0.0, 1.0), level / max(away, 1e-6), away > 1e-6);
+    let rise = clamp(to_camera.y, 0.0, 1.0);
+    let run = sqrt(1.0 - rise * rise);
+    let card_forward = vec3<f32>(yaw.x * run, rise, yaw.y * run);
+    let card_local_right = vec3<f32>(yaw.y, 0.0, -yaw.x);
     let card_local_up = cross(card_forward, card_local_right);
     let card_reach = min(vec2<f32>(dot(abs(card_local_right), crowd.box.xyz), dot(abs(card_local_up), crowd.box.xyz)), vec2<f32>(half));
     let card_right = axis_x * card_local_right.x + axis_z * card_local_right.z;
@@ -201,30 +207,13 @@ fn card_quad(instance: u32) -> CardQuad {
     return quad;
 }
 
-fn quad_corner(vertex: u32) -> vec2<f32> {
-    var corners = array<vec2<f32>, 6>(
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
-    );
-    return corners[vertex % 6u];
-}
-
-@vertex
-fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
-    let quad = card_quad(instance);
-    let corner = quad_corner(vertex);
-    return shadow.light_view_proj * vec4<f32>(quad.center + quad.right * corner.x + quad.up * corner.y, 1.0);
-}
-
-// The cut quad lies on the ground where it would stand under it. Pushed back
-// from the light the lower part of a long creature's is under the ground, which
-// it throws no shadow on; the whole box is so large that enough of it stays. So
-// what is too low comes towards the light until it isn't: seen from the light
-// nothing moves. The quad is two, one above the other, folded where that
-// begins. A little above the feet (of half the unit's height), or the ground
-// that rises there, or a coarse map, takes the shadow away.
-const CARD_SHADOW_LIFT: f32 = 0.35;
-
+// A quad lies on the ground where it would stand under it. Pushed back from the
+// light the lower part of a long creature's is under the ground, which it throws
+// no shadow on. So what is too low comes towards the light until it isn't: seen
+// from the light nothing moves. To a little above the feet (`CARD_SHADOW_LIFT`),
+// or the ground that rises there, or a coarse map, takes the shadow away. Under
+// that height a unit is lit as just above it (`CARD_LIT_FROM`): its foot would
+// stand behind its own shadow.
 fn above_ground(quad: CardQuad, at: vec3<f32>) -> vec3<f32> {
     let missing = quad.low - at.y;
     var to_light = quad.to_light;
@@ -235,6 +224,54 @@ fn above_ground(quad: CardQuad, at: vec3<f32>) -> vec3<f32> {
         return at;
     }
     return at + to_light * min(missing / to_light.y, quad.reach);
+}
+
+// The rectangle a unit's outline is as large as in one cell of the atlas: its
+// middle from the cell's, and half of each side, in cells across and down. All
+// zero where the cell is empty.
+struct CardOutline {
+    middle: vec2<f32>,
+    along: vec2<f32>,
+    across: vec2<f32>,
+};
+@group(1) @binding(8) var<storage, read> outlines: array<CardOutline>;
+
+// A strip of six vertices, two at the quad's high end, two at its low one, and two
+// where it goes under that height: there it folds. Without the fold it would run
+// straight from its high end to the moved low one, in front of the unit.
+// `middle`, and `along` and `across` to the middles of two sides, in cells across
+// and down from the cell's middle, as what this gives is.
+fn strip_corner(quad: CardQuad, vertex: u32, middle: vec2<f32>, along: vec2<f32>, across: vec2<f32>) -> vec2<f32> {
+    var down = along;
+    var side = across;
+    if (abs(across.y) > abs(along.y)) {
+        down = across;
+        side = along;
+    }
+    if (down.y < 0.0) {
+        down = -down;
+    }
+    let edge = middle + select(-side, side, (vertex & 1u) == 1u);
+    // `right` is level, so a corner's height is `up`'s alone.
+    let fall = quad.up.y / quad.inside.y;
+    let high = quad.center.y - fall * (edge.y - down.y);
+    let low = quad.center.y - fall * (edge.y + down.y);
+    let fold = select(select(1.0, 0.0, high < quad.low), clamp((high - quad.low) / (high - low), 0.0, 1.0), high - low > 1e-5);
+    let row = vertex / 2u;
+    return edge + down * (select(select(1.0, fold, row == 1u), 0.0, row == 0u) * 2.0 - 1.0);
+}
+
+fn quad_place(quad: CardQuad, inside: vec2<f32>) -> vec3<f32> {
+    let at = inside / quad.inside;
+    return quad.center + quad.right * at.x - quad.up * at.y;
+}
+
+@vertex
+fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
+    let quad = card_quad(instance);
+    let outline = outlines[u32(quad.cell.y * crowd.atlas.x + quad.cell.x)];
+    let inside = strip_corner(quad, vertex, outline.middle, outline.along, outline.across);
+    return shadow.light_view_proj * vec4<f32>(above_ground(quad, quad_place(quad, inside)), 1.0);
 }
 
 struct CardShadow {
@@ -250,17 +287,10 @@ struct CardShadow {
 @vertex
 fn vs_card_shadow_cut(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> CardShadow {
     let quad = card_quad(instance);
-    var fold = select(-1.0, 1.0, quad.center.y < quad.low);
-    if (quad.up.y > 1e-4) {
-        fold = clamp((quad.low - quad.center.y) / quad.up.y, -1.0, 1.0);
-    }
-    var corner = quad_corner(vertex);
-    let along = corner.y * 0.5 + 0.5;
-    corner.y = select(mix(-1.0, fold, along), mix(fold, 1.0, along), vertex >= 6u);
-    let at = above_ground(quad, quad.center + quad.right * corner.x + quad.up * corner.y);
+    let inside = strip_corner(quad, vertex, vec2<f32>(0.0), vec2<f32>(0.0, quad.inside.y), vec2<f32>(quad.inside.x, 0.0));
     var out: CardShadow;
-    out.clip_position = shadow.light_view_proj * vec4<f32>(at, 1.0);
-    out.inside = vec2<f32>(0.5 + corner.x * quad.inside.x, 0.5 - corner.y * quad.inside.y);
+    out.clip_position = shadow.light_view_proj * vec4<f32>(above_ground(quad, quad_place(quad, inside)), 1.0);
+    out.inside = 0.5 + inside;
     out.cell = quad.cell;
     return out;
 }

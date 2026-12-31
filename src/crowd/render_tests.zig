@@ -775,7 +775,7 @@ const InShadow = struct {
     }
 };
 
-test "impostors: a crowd of figures seen from above throws the figures' shadows from its cards and its mid level, and its cards are no darker than its models" {
+test "impostors: a crowd of figures seen from above throws the figures' shadows from its cards and its mid level, past the limit too, and its cards are no darker than its models" {
     // Each threw its whole box: past the distance the cards begin at, the ground
     // under a crowd turned dark, and a quarter of the cards stood in the boxes of
     // their neighbours. A shape that fills its box, as in the test above, shows
@@ -790,9 +790,11 @@ test "impostors: a crowd of figures seen from above throws the figures' shadows 
     const wide: u32 = 480;
     const tall: u32 = 360;
 
-    const Drawn = enum { models, cards, mid_level };
-    var shares: [3]InShadow = undefined;
+    // The last two as a crowd past `cut_shadow_cap` throws them.
+    const Drawn = enum { models, cards, mid_level, cards_of_many, mid_level_of_many };
+    var shares: [5]InShadow = undefined;
     for (std.enums.values(Drawn), &shares) |drawn, *share| {
+        renderer.crowd_draw.cuts_shadows_to = if (drawn == .cards_of_many or drawn == .mid_level_of_many) 0 else crowd_draw.cut_shadow_cap;
         var pictures: [3][]u8 = undefined;
         var made: usize = 0;
         defer for (pictures[0..made]) |picture| allocator.free(picture);
@@ -813,9 +815,9 @@ test "impostors: a crowd of figures seen from above throws the figures' shadows 
             settings.setIdleClip("Walk");
             switch (drawn) {
                 .models => {},
-                .cards => settings.impostor_distance = 1,
+                .cards, .cards_of_many => settings.impostor_distance = 1,
                 // The model itself as its mid level: all that changes are its shadows, past twice this.
-                .mid_level => {
+                .mid_level, .mid_level_of_many => {
                     settings.setLodModel("assets/fox.glb");
                     settings.lod_distance = 1;
                 },
@@ -834,27 +836,70 @@ test "impostors: a crowd of figures seen from above throws the figures' shadows 
     }
     const models = shares[0];
     try std.testing.expect(models.ground > 0.02);
-    for (shares[1..]) |far| {
-        try std.testing.expect(far.ground < models.ground * 1.3);
+    for (shares[1..], [_]f64{ 1.3, 1.3, 1.4, 1.4 }) |far, most| {
+        // A rectangle is as wide at a tail as at a body, so it shows a little more.
+        try std.testing.expect(far.ground < models.ground * most);
         try std.testing.expect(far.ground > models.ground * 0.7);
         try std.testing.expect(far.figures < models.figures + 0.02);
         try std.testing.expect(@abs(far.light - models.light) < models.light * 0.04);
     }
 }
 
-test "impostors: a crowd that grows past the limit throws whole boxes only a good bit past it, and is back in shape under it" {
+test "impostors: a far unit doesn't stand in the shadow it throws, with the light behind who looks" {
+    // The low part of what it throws lies above its feet, towards the light: a card,
+    // or a mid level, lit lower than that had a dark foot.
+    const device = try headless.sharedDevice();
+    var dir = try AssetDir.init("post.glb", @embedFile("../assets/fixtures/RiggedSimple.glb"));
+    defer dir.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(dir.root());
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(-3, 2.5, 4), math.vec3(-3, 0.4, 0));
+    var most: f64 = 0;
+    for ([_][]const u8{ "cube", "post as a model", "post as a card", "post as a mid level" }, 0..) |what, kind| for ([_]f32{ -0.5, -0.9 }) |down| for ([_]u32{ crowd_draw.cut_shadow_cap, 0 }) |cut_to| {
+        renderer.crowd_draw.cuts_shadows_to = cut_to;
+        var pictures: [3][]u8 = undefined;
+        var made: usize = 0;
+        defer for (pictures[0..made]) |picture| allocator.free(picture);
+        for ([_]u32{ 0, 1, 1 }, [_]bool{ false, false, true }) |count, casting| {
+            var scene = try Scene.initSpread(count, 0, "orange");
+            defer scene.deinit();
+            scene.world.getComponentMut(scene.world.entitiesWith(components.MeshRenderer)[0], components.MeshRenderer).?.setMaterial("white");
+            const sun = scene.world.entitiesWith(components.LightComponent)[0];
+            scene.world.getComponentMut(sun, components.LightComponent).?.cast_shadows = casting;
+            scene.world.getComponentMut(sun, Transform).?.rotation = math.quatFromNormAxisAngle(math.vec3(1, 0, 0), down);
+            const settings = scene.world.getComponentMut(scene.swarm, components.Crowd).?;
+            if (kind > 0) settings.setModel("assets/post.glb");
+            if (kind == 0 or kind == 2) settings.impostor_distance = 1;
+            if (kind == 3) {
+                settings.setLodModel("assets/post.glb");
+                settings.lod_distance = 1;
+            }
+            pictures[made] = try headless.renderToPixels(allocator, &renderer, device.instance, &scene.world, camera.camera(), 240, 180, 0, null);
+            made += 1;
+        }
+        const share: InShadow = .of(pictures[0], pictures[1], pictures[2]);
+        std.debug.print("crowd in its own shadow, {s}, sun {d} rad, cut up to {d}: {d:.1} %\n", .{ what, down, cut_to, share.figures * 100 });
+        var name: [64]u8 = undefined;
+        try dumpPng(try std.fmt.bufPrint(&name, "own-foot-{d}-{d}-{d}", .{ kind, @abs(down), cut_to }), pictures[2], 240, 180);
+        if (kind != 1) most = @max(most, share.figures);
+    };
+    try std.testing.expect(most < 0.01);
+}
+
+test "impostors: a crowd that grows past the limit throws plain rectangles only a good bit past it, and is back in shape under it" {
     const cap = crowd_draw.cut_shadow_cap;
     var cuts = true;
     // Up and down around the limit: always the same shadows.
     for ([_]u32{ 1, cap, cap + 1, cap - 1, cap + cap / 8, cap - cap / 8, cap + cap / 4 }) |drawn| {
-        cuts = crowd_draw.cutsShadows(cuts, drawn);
+        cuts = crowd_draw.cutsShadows(cuts, drawn, cap);
         try std.testing.expect(cuts);
     }
     for ([_]u32{ cap + cap / 4 + 1, cap + cap / 8, cap + 1, cap * 20 }) |drawn| {
-        cuts = crowd_draw.cutsShadows(cuts, drawn);
+        cuts = crowd_draw.cutsShadows(cuts, drawn, cap);
         try std.testing.expect(!cuts);
     }
-    try std.testing.expect(crowd_draw.cutsShadows(cuts, cap));
+    try std.testing.expect(crowd_draw.cutsShadows(cuts, cap, cap));
 }
 
 /// What a crowd of twelve units does to the frame under a casting point or

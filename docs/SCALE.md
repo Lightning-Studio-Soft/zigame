@@ -529,28 +529,48 @@ there, grown by how much further from a point light it stands than the unit, and
 cell of the atlas nearest the way the light comes (`vs_card_shadow_cut`). It steps back from
 the light just past every corner of the unit's own card, so a card never shadows itself. What
 of it would then be under the ground, most of a long creature's, lies a little above the feet
-instead, moved along the light, so its shape stays (`above_ground`). A crowd whose mid level is
-past twice its distance throws the same, and has an atlas for it.
+instead, moved along the light, so its shape stays (`above_ground`). What a unit shows below that
+height is lit as if it were just above it (`CARD_SHADOW_LIFT`), or its feet would stand in its own
+shadow. A crowd whose mid level is past twice its distance throws the same, and has an atlas for
+it.
 
-**Past 50,000 drawn units** (`cut_shadow_cap`, followers counted) a crowd's cards throw the
-quad whole (`vs_card_shadow`): depth only, no fragment stage, so early depth testing stays on.
-Cut, a dense swarm's shadow map was all overdraw: about 4.3 ms a million casters, where the
-whole quads are 1.8 ms for two million. Under the limit the cut costs little: on an Apple M5 at
-1920 × 1080, people with cards past 57 m, the sun's maps take 9.7 ms whole and 10.0 ms cut for
-20,000, 9.2 and 9.9 ms for 49,000, and 36.3 and 37.4 ms for 49,000 at four to a square metre;
-most of it is the near figures' own meshes.
+**What it can't do:** the shadow is one of eight views around the unit. When the light comes about
+20 degrees off a long animal's length, the nearest is the view from straight behind, so a fox
+throws a thin streak where its model throws a broad body. A low sun shows it most.
+
+**Past 50,000 drawn units** (`cut_shadow_cap`, followers counted) a crowd's cards throw a
+rectangle as large as that outline (`vs_card_shadow`): depth only, no fragment stage, so early
+depth testing stays on. Cut, a dense swarm's shadow map is all overdraw. The rectangle has the
+outline's own area, its middle, and its long side where the figure's is; `shaders/crowd_outline.wgsl`
+measures the three once for each cell of the atlas, right after the bake. So the ground under a
+swarm gets about as much shadow as its figures throw, and at that number nobody sees its shape.
 A crowd changes over a quarter past the limit and back at the limit, so one whose size goes up
-and down around it keeps its shadows. Whole, a figure's quad is several times the figure's own
-shadow. Until 1.1 every crowd threw it: the ground under a crowd turned dark along a line that
-went with the camera, where the cards begin, and a quarter of the cards stood in the quads of
+and down around it keeps its shadows.
+
+What it costs on an Apple M5 at 1920 × 1080, in the sun's maps:
+
+| Drawn units | Whole box, as in 1.0 | As it is now | Cut at every size |
+|---|---|---|---|
+| 20,000 people, cards past 57 m | 9.7 ms | 10.0 ms | |
+| 49,000 people | 9.2 ms | 9.9 ms | |
+| 49,000 people, four to a square metre | 36.3 ms | 37.4 ms | |
+| 200,000 creatures, cards past 120 m | 1.1 ms | 1.4 ms | 3.2 ms |
+| 1,000,000 creatures | 4.8 ms | 6.2 ms | 16.4 ms |
+
+The last column is from another run, where the whole box took 1.2 and 5.5 ms. The whole frame is no
+dearer: 22.4 ms with the whole box and 20.8 ms now for 200,000 creatures, 76 and 73 ms for a million.
+For the people most of it is the near figures' own meshes. Until 1.1 every crowd threw the whole
+box, several times the figure's own shadow: the ground under a crowd turned dark along a line that
+went with the camera, where the cards begin, and a quarter of the cards stood in the boxes of
 their neighbours.
 
 Measured (`crowd/render_tests.zig`): ninety foxes seen from 45° above shade 2.8 % of the ground
-as models, 3.2 % as cards and 3.0 % with a mid level past twice its distance (whole quads: 9.1 %
-and 8.5 %). Twelve cubes seen from 12 m shade, as meshes and as cards: under a low sun 458 and
-499 pixels, under a high one 136 and 173, under a point light 520 and 499, under a spot 540
-and 528. A card's cull radius is wider than its unit's sphere — √2 for the sun's cascades, 4 for
-a point light's reach — because the quad's corners and a point light's growth reach past it.
+as models, 3.2 % as cards and 3.0 % with a mid level past twice its distance; as a crowd past
+the limit throws them 3.7 % and 3.5 % (whole boxes: 9.1 % and 8.5 %). Twelve cubes seen from
+12 m shade, as meshes and as cards: under a low sun 458 and 499 pixels, under a high one 136 and
+173, under a point light 520 and 499, under a spot 540 and 528. A card's cull radius is wider than
+its unit's sphere — √2 for the sun's cascades, 4 for a point light's reach — because the quad's
+corners and a point light's growth reach past it.
 
 **Vertex animation** (`Crowd.model`, `walk_clip`, `idle_clip`): a skinned glTF's two clips
 baked once (`assets/vat.zig`, through the engine's own `animation/motion.zig` — a baked frame
