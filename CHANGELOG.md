@@ -92,7 +92,7 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 - **Fair hits:** with `net.fair_hits` on, the host judges every shot and blow where that player saw the others (a script's own ray or overlap with `as_seen_by`). `zigame net simulate --shots N` tries it. <!-- 4138061e5 -->
 - **Rollback matches can have physics** and change levels. <!-- 4138061e5 -->
 - **Players through an outside service:** a game written in Zig can host and join over a connection service of its own choice, beside UDP and WebSocket (`net.Provider`; docs/NETWORKING.md has the steps). <!-- 569575c58 -->
-- **A desktop game can know its Steam player:** `zigame.steam.player()` gives a script their name and ID when the game runs with Steam, and says why when it does not; the game plays on either way. You put your App ID in `project.json` and Valve's own library with your game: zigame brings none of Valve's files. Invites and matches over Steam are not part of it (docs/NETWORKING.md has the steps).
+- **A desktop game can know its Steam player:** `zigame.steam.player()` gives a script their name and ID when the game runs in its own window with Steam, and says why when it does not; the game plays on either way. You put your App ID in `project.json` and Valve's own library with your game: zigame brings none of Valve's files. Invites and matches over Steam are not part of it (docs/NETWORKING.md has the steps).
 
 #### Speed, saves and upgrades
 
