@@ -7,6 +7,7 @@ const support = @import("trace_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
+const zm = @import("zmath");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const Transform = @import("../math/transform.zig").Transform;
 const Live = @import("light_follow_tests.zig").Live;
@@ -972,6 +973,97 @@ test "light_night: a wall close to a flame or a sign at rest has the light a tra
             right[1] = try street.traced(1024);
             break :blk right[1].?;
         }, .{ 20, 20 })) bad = true;
+    }
+    try testing.expect(!bad);
+}
+
+/// How light the wall at `x` is around `z` in a picture of the hall by torches, from 1.1 to 2.3 metres up. Null where a pillar stands before it or
+/// the picture ends.
+fn hallWall(camera: world_renderer.EntityCamera, picture: []const u8, across: usize, down: usize, x: f32, z: f32) ?f64 {
+    for (0..41) |step| {
+        const part = @as(f32, @floatFromInt(step)) / 40;
+        const aside = @abs(x * part);
+        const along = camera.pos[2] + (z - camera.pos[2]) * part;
+        for ([_]f32{ -8, -4, 0, 4 }) |pillar| if (@abs(aside - 2.2) < 0.27 and @abs(along - pillar) < 0.27) return null;
+    }
+    const wide: f32 = @floatFromInt(across);
+    const high: f32 = @floatFromInt(down);
+    const seen = zm.mul(camera.viewMatrix(), camera.projectionMatrix(wide / high));
+    var light: f64 = 0;
+    for (0..31) |up| for ([_]f32{ -0.06, 0, 0.06 }) |beside| {
+        const at = zm.mul(math.vec4(x, 1.1 + 0.04 * @as(f32, @floatFromInt(up)), z + beside, 1), seen);
+        const column = (at[0] / at[3] * 0.5 + 0.5) * wide;
+        const row = (0.5 - at[1] / at[3] * 0.5) * high;
+        if (at[3] <= 0 or column < 0 or column >= wide or row < 0 or row >= high) return null;
+        for (picture[(@as(usize, @intFromFloat(row)) * across + @as(usize, @intFromFloat(column))) * 4 ..][0..3]) |lane| light += @floatFromInt(lane);
+    };
+    return light / (31 * 3 * 3);
+}
+
+test "light_night: stands: the walls beside the torches of a hall are as light as traced for who stops there, without a dark strip" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Tests that walk see only what changes. Where the finest probes and the next share a wall two metres from a torch, one had an upright strip 15
+    // of 255 darker than it should be, and it stayed for who stood before it.
+    const across, const down = .{ 480, 272 };
+    // Lighter it may be by more: the narrow shadow of a pillar is lost on all probes, and at the second stop one lies beside a torch.
+    const stops = [_]struct { at: f32, lighter: f64 }{ .{ .at = 4.5, .lighter = 20 }, .{ .at = 3, .lighter = 50 }, .{ .at = 2, .lighter = 27 }, .{ .at = 1, .lighter = 23 }, .{ .at = 0, .lighter = 29 }, .{ .at = -1.5, .lighter = 24 } };
+    var traced: [stops.len][]u8 = undefined;
+    var known: usize = 0;
+    defer for (traced[0..known]) |right| allocator.free(right);
+    {
+        const hall: Night = try .hall(.low);
+        defer hall.live.deinit();
+        const device = try headless.sharedDevice();
+        for (stops) |stop| {
+            hall.live.renderer.path_traced = .{ .samples = 2048 };
+            traced[known] = try headless.renderToPixels(allocator, &hall.live.renderer, device.instance, &hall.live.world, Night.from(stop.at).camera(), across / 2, down / 2, 0, null);
+            known += 1;
+        }
+    }
+    var bad = false;
+    for ([_]Quality{ .low, .medium, .high }) |quality| {
+        const hall: Night = try .hall(quality);
+        defer hall.live.deinit();
+        const live = hall.live;
+        const device = try headless.sharedDevice();
+        live.target.deinit();
+        live.target = try .create(device.device, across, down);
+        var at: f32 = 7.5;
+        live.from = Night.from(at);
+        try live.frames(400);
+        for (stops, traced) |stop, right| {
+            // At a run up to there, then a second on the spot.
+            while (at > stop.at) {
+                at = @max(at - hall.speed / 60, stop.at);
+                live.from = Night.from(at);
+                try live.frames(1);
+            }
+            try live.frames(60);
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            var darker: f64 = 0;
+            var lighter: f64 = 0;
+            var where: f32 = 0;
+            var places: usize = 0;
+            for ([_][2]f32{ .{ -3, -2 }, .{ 3, -6 }, .{ -3, -10 } }) |torch| for ([_]f32{ -1, 1 }) |side| for (12..25) |step| {
+                const off = 0.125 * @as(f32, @floatFromInt(step));
+                const z = torch[1] + side * off;
+                if (z < -11.7) continue;
+                const is = hallWall(live.from, picture, across, down, torch[0], z) orelse continue;
+                const should = hallWall(live.from, right, across / 2, down / 2, torch[0], z) orelse continue;
+                places += 1;
+                lighter = @max(lighter, is - should);
+                if (should - is <= darker) continue;
+                darker = should - is;
+                where = off;
+            };
+            const said = "who stops in a hall by torches, `{t}`, {d:.1} m along: a wall is {d:.1} of 255 darker than traced at most, {d:.2} m from a torch, and {d:.1} lighter ({d} places)\n";
+            const told = .{ quality, 7.5 - stop.at, darker, where, lighter, places };
+            lab.say(said, told);
+            if (darker < 11.5 and lighter < stop.lighter and places >= 20) continue;
+            std.debug.print(said, told);
+            bad = true;
+        }
     }
     try testing.expect(!bad);
 }

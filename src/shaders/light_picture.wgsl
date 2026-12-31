@@ -1648,7 +1648,10 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // Beside a flame less of what the probes say stays, also where the wide grids' rule says how much the rays do: else there would be an edge where that
     // one begins. ⚠ Only once a ray has found something: a texel would be black for a picture.
     if (!thin && light.w > 0.0) {
-        own.light = vec4<f32>(own.light.rgb * (f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0), own.light.w);
+        // ⚠ And never below what the rays found: how much each grid counts here is an estimate there, and a wall two to three metres from a torch had
+        // an upright dark strip, 16 of 255 deep, for who stood before it.
+        let stays = f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0;
+        own.light = vec4<f32>(own.light.rgb * max(stays, min(probe_far_bright(found) / max(probe_far_bright(own.light.rgb), 1.0e-20), 1.0)), own.light.w);
     }
     own.light = probe_far_kept(own.light, told.keeps);
     // What nobody has found anything for yet has what the probes know, as if they knew all of it: below, the share that they don't know goes
