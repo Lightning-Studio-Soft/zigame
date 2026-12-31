@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const expect = std.testing.expect;
 const settings = @import("settings.zig");
 const engine_release = @import("../package/engine_release.zig");
+const whole_file_testing = @import("../util/whole_file_testing.zig");
 
 test "settings round-trip through JSON" {
     const original = settings.Settings{ .split_ratio = 0.55 };
@@ -282,6 +283,21 @@ test "what is said once to a person stays said, whatever another window saves" {
     windows.here.save();
     const last = try windows.next();
     try expect(last.tips.seen.has("tripo") and last.tips.seen.has("record"));
+}
+
+test "settings that another window is writing are not written over it, and go in on a later frame or at the end" {
+    var windows = try TwoWindows.open();
+    defer windows.close();
+    for ([_]f32{ 0.5, 0.6 }) |ratio| {
+        windows.here.current.split_ratio = ratio;
+        var hung: whole_file_testing.Hung = try .begin(std.testing.io, windows.file);
+        windows.here.save();
+        const meanwhile = windows.next();
+        hung.end(std.testing.io);
+        try expect((try meanwhile).split_ratio != ratio);
+        if (ratio == 0.5) windows.here.save() else windows.here.deinit();
+        try std.testing.expectEqual(ratio, (try windows.next()).split_ratio);
+    }
 }
 
 test "the switch of the tips set in this window holds against what another one wrote before" {

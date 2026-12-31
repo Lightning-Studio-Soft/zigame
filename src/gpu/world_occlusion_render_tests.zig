@@ -10,8 +10,11 @@
 const std = @import("std");
 const headless = @import("headless.zig");
 const reference_picture = @import("reference_picture.zig");
+const compare = @import("../image/compare.zig");
+const support = @import("render_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const world_hiding = @import("world_hiding.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const kept_hide = @import("kept_hide.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
@@ -34,6 +37,7 @@ const Rig = struct {
     targets: [2]world_renderer.ColorTarget,
     view: world_renderer.EntityCamera = .lookingAt(.{ 0, 1, 6, 1 }, .{ 0, 1, 0, 1 }),
     time: f32 = 0,
+    settings: rendering_settings.Settings = .{},
 
     fn create(width: u32, height: u32) !*Rig {
         const device = try headless.sharedDevice();
@@ -92,7 +96,7 @@ const Rig = struct {
     fn frame(self: *Rig, what: []const u8) ![]u8 {
         var pictures: [2][]u8 = undefined;
         for (&self.renderers, &self.targets, &pictures) |*renderer, *target, *picture| {
-            try renderer.renderWithSettings(&self.world, self.view.camera(), target, self.time, .{});
+            try renderer.renderWithSettings(&self.world, self.view.camera(), target, self.time, self.settings);
             picture.* = try headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, target);
         }
         defer allocator.free(pictures[1]);
@@ -145,9 +149,72 @@ test "hiding: down the street the picture is the same, and nearly nothing behind
     }
 }
 
+/// A third renderer that hides and whose air leaves out the cells nobody sees too (`air_seen.zig`),
+/// held against a picture with all of them. A few pixels of the street differ by 1 of 255 all the same,
+/// always the same ones: 6 at most on a software driver, 4 on a Radeon. It may be three times that;
+/// with every cell left out, seen or not, it is nearly 500.
+const Sparing = struct {
+    renderer: WorldRenderer,
+    target: world_renderer.ColorTarget,
+    pictures: usize = 0,
+    differing: usize = 0,
+    most: usize = 0,
+    worst: u8 = 0,
+    /// Whether it had anything to leave cells out by.
+    spared: bool = false,
+    /// Whether the card draws the same bytes twice (`HeadlessDevice.repeats`).
+    repeats: bool,
+
+    fn init(rig: *const Rig) !Sparing {
+        var renderer = WorldRenderer.init(allocator, rig.device.device, rig.device.queue);
+        errdefer renderer.deinit();
+        renderer.hiding.mode = .always;
+        return .{ .renderer = renderer, .target = try .create(rig.device.device, rig.targets[0].width, rig.targets[0].height), .repeats = rig.device.repeats };
+    }
+
+    fn deinit(self: *Sparing) void {
+        self.target.deinit();
+        self.renderer.deinit();
+    }
+
+    /// The frame `rig` drew last, which `all` shows. Without fog there are no cells to leave out.
+    fn next(self: *Sparing, rig: *Rig, all: []const u8, has_fog: bool) !void {
+        try self.renderer.renderWithSettings(&rig.world, rig.view.camera(), &self.target, rig.time, rig.settings);
+        if (self.renderer.air) |*state| for (&state.air.views) |*slot| if (slot.*) |*view| {
+            self.spared = self.spared or view.depth != null;
+        };
+        const picture = try headless.readback(allocator, rig.device.instance, rig.device.device, rig.device.queue, &self.target);
+        defer allocator.free(picture);
+        if (!has_fog or !self.repeats) try reference_picture.expectExact(self.repeats, all, picture);
+        if (!has_fog) return;
+        const apart = compare.compareRedraw(all, picture);
+        self.pictures += 1;
+        self.differing += @intFromBool(apart.differing > 0);
+        self.most = @max(self.most, apart.differing);
+        self.worst = @max(self.worst, apart.worst);
+    }
+
+    fn held(self: *const Sparing) !void {
+        errdefer self.print();
+        if (support.printMode()) self.print();
+        try expect(self.spared and (!self.repeats or self.worst <= 1 and self.most <= 18));
+    }
+
+    fn print(self: *const Sparing) void {
+        std.debug.print("\n[hiding] air with the cells left out that nobody sees: {d} of {d} pictures with fog differ, {d} pixels at most, by {d} of 255 at most\n", .{ self.differing, self.pictures, self.most, self.worst });
+    }
+};
+
 test "hiding: thick air and the full sky over the street are the same with what is hidden left out" {
     const rig = try Rig.create(480, 270);
     defer rig.destroy();
+    // Only this quality leaves cells out, and `auto` is a lower one on the software driver.
+    rig.settings.air_quality = .high;
+    // Here the air works out every cell in both: what it leaves out is `Sparing`'s question.
+    rig.renderers[0].air = .{ .air = .init(rig.device.device, rig.device.queue) };
+    rig.renderers[0].air.?.air.spares = false;
+    var sparing = try Sparing.init(rig);
+    defer sparing.deinit();
     try rig.sun();
     for (0..4_000) |index| {
         const item = street_scene.object(@intCast(index));
@@ -176,7 +243,9 @@ test "hiding: thick air and the full sky over the street are the same with what 
             const along: f32 = @floatFromInt(step * 2);
             rig.look(.{ @sin(along) * 2, 1.7, 2 - along }, .{ @sin(along * 0.9) * 6, 1.4, -10 - along });
             rig.time += 1.0 / 60.0;
-            try rig.same("the street in the fog");
+            const picture = try rig.frame("the street in the fog");
+            defer allocator.free(picture);
+            try sparing.next(rig, picture, scene[0]);
             const hidden = rig.hidden();
             try expect(hidden.instances * 10 > hidden.tested * 8);
         }
@@ -184,8 +253,10 @@ test "hiding: thick air and the full sky over the street are the same with what 
         rig.look(.{ 0, 1.7, 2 }, .{ 0, 1.4, -10 });
         const picture = try rig.frame("the street in the fog, from its end");
         defer allocator.free(picture);
+        try sparing.next(rig, picture, scene[0]);
         if (index == 0) clear = try allocator.dupe(u8, picture) else try expect(!std.mem.eql(u8, clear, picture));
     }
+    try sparing.held();
 }
 
 fn placed(position: [3]f32, scale: [3]f32) Transform {

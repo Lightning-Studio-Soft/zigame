@@ -175,6 +175,10 @@ const PROBE_SKY: f32 = 60000.0;
 const PROBE_PI: f32 = 3.14159265359;
 const PROBE_GROUP: u32 = 64u;
 const PROBE_SQUARES: u32 = 64u;
+// Behind the squares of a probe in `probe_guides`, for each lamp by its number and first for the suns together: how much of its light gets to where
+// the probe's rays end, on average, and how much would if nothing threw a shadow (`probe_arrives`). Two numbers of 16 bits, 1 for `PROBE_LAMPS_MOST`.
+const PROBE_GUIDE_LAMPS: u32 = PROBE_SQUARES / 2u;
+const PROBE_GUIDE: u32 = PROBE_GUIDE_LAMPS + LAMP_NUMBERS;
 // `probe_memory` of a pair: two pictures of light, two of light in a narrow
 // cone, then the one of distances.
 const PROBE_MEMORY: u32 = 421u;
@@ -376,8 +380,8 @@ fn forget_probes(@builtin(global_invocation_id) id: vec3<u32>) {
         let below = vec2<i32>(texel % 7, texel / 7 % 7 + texel / 49 * i32(probe_shine_below()));
         textureStore(probe_learns, probe_known_corner(slot, level) + below, vec4<f32>(0.0));
     }
-    for (var word = 0u; word < PROBE_SQUARES / 2u; word++) {
-        probe_guides[id.x * (PROBE_SQUARES / 2u) + word] = 0u;
+    for (var word = 0u; word < PROBE_GUIDE; word++) {
+        probe_guides[id.x * PROBE_GUIDE + word] = 0u;
     }
 }
 
@@ -576,7 +580,7 @@ fn probe_is_concerned(pair: ProbePair, probe: u32, number: vec3<f32>) -> bool {
 
 // How bright a square of directions was.
 fn probe_guide(probe: u32, square: u32) -> f32 {
-    return unpack2x16float(probe_guides[probe * (PROBE_SQUARES / 2u) + square / 2u])[square % 2u];
+    return unpack2x16float(probe_guides[probe * PROBE_GUIDE + square / 2u])[square % 2u];
 }
 
 // How much of all directions one of the flat square around `flat` is, over the
@@ -805,11 +809,21 @@ fn probe_brightness(color: vec3<f32>) -> f32 {
     return dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// One of the lights that `probe_straight` asked, by how much each would bring: twice its index, and 1 more where it gets through.
+var<private> probe_asked: u32;
+// How much that counts for `PROBE_GUIDE_LAMPS`. A place counts hardly by how bright a lamp makes it: a figure's own shadow lies on its brightest
+// ground. And the more, the more seldom it is this lamp that is asked there: beside brighter ones it would be asked where it shines freely and
+// not in the dark, and get round to a room with its door open better than alone.
+var<private> probe_asked_counts: f32;
+// So many times at most, or a few rays would tell all of it.
+const PROBE_LAMP_SELDOM: f32 = 8.0;
+
 // What the suns and one of the lamps bring straight to a surface, over what it
 // sends on. The lamp is chosen by how much it would bring if nothing stood in
 // its way.
 fn probe_straight(surface: TraceSurface, leaving: vec3<f32>, chances: vec2<f32>) -> vec3<f32> {
-    let suns = min(trace_frame.sun_count, trace_frame.light_count);
+    // Any more of them count as lamps.
+    let suns = min(min(trace_frame.sun_count, trace_frame.light_count), 31u);
     // Of many lamps, every so manyth, and what it brings counts for those left out.
     let lamps = trace_frame.light_count - suns;
     let stride = (lamps + PROBE_LAMPS - 1u) / PROBE_LAMPS;
@@ -834,8 +848,23 @@ fn probe_straight(surface: TraceSurface, leaving: vec3<f32>, chances: vec2<f32>)
             pick = (pick - chance) / (1.0 - chance);
         }
     }
-    // The suns and then that lamp send out their ray in the same line (`probe_far_path`).
+    // The suns and then that lamp send out their ray in the same line (`probe_far_path`). Of the suns only which of them get through is kept
+    // meanwhile, a bit each: that is where the graphics card has the least room.
+    var through = 0u;
+    for (var turn = 0u; turn <= suns; turn++) {
+        let is_lamp = turn == suns;
+        if (is_lamp && chosen == TRACE_NOTHING) {
+            break;
+        }
+        let light = trace_light(select(turn, chosen, is_lamp), surface.position);
+        if ((is_lamp || dot(surface.normal, light.toward) > 0.0) && trace_lit(light, leaving, vec2<f32>(0.0))) {
+            through |= 1u << turn;
+        }
+    }
     var total = vec3<f32>(0.0);
+    probe_asked = 0u;
+    var counts = 0.0;
+    var own = 0.0;
     for (var turn = 0u; turn <= suns; turn++) {
         let is_lamp = turn == suns;
         if (is_lamp && chosen == TRACE_NOTHING) {
@@ -843,10 +872,27 @@ fn probe_straight(surface: TraceSurface, leaving: vec3<f32>, chances: vec2<f32>)
         }
         let light = trace_light(select(turn, chosen, is_lamp), surface.position);
         let lean = dot(surface.normal, light.toward);
-        if ((is_lamp || lean > 0.0) && trace_lit(light, leaving, vec2<f32>(0.0))) {
-            total += select(light.color * (lean / PROBE_PI), brings * (weights * f32(stride) / PROBE_PI), is_lamp);
+        if (is_lamp || lean > 0.0) {
+            var gets = light.color * (max(lean, 0.0) / PROBE_PI);
+            let alone = probe_brightness(gets);
+            if (is_lamp) {
+                gets = brings * (weights * f32(stride) / PROBE_PI);
+            }
+            let lit = (through >> turn) & 1u;
+            total += gets * f32(lit);
+            let bright = probe_brightness(gets);
+            counts += bright;
+            let chance = bright / max(counts, 1.0e-20);
+            if (pick < chance) {
+                pick = pick / chance;
+                probe_asked = 2u * select(turn, chosen, is_lamp) + lit;
+                own = alone;
+            } else {
+                pick = (pick - chance) / (1.0 - chance);
+            }
         }
     }
+    probe_asked_counts = sqrt(sqrt(sqrt(own))) * min(counts / max(own, 1.0e-20), PROBE_LAMP_SELDOM);
     return total;
 }
 
@@ -939,8 +985,31 @@ fn probe_ray(light: vec3<f32>, weight: f32, away: f32, face: vec3<f32>, along: u
     );
 }
 
-@compute @workgroup_size(64)
-fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+// From so many metres on what a ray meets counts wholly for `PROBE_GUIDE_LAMPS`.
+const PROBE_ARRIVES_FROM: f32 = 4.0;
+
+// The most that a ray counts there, and the most that all of them do on average.
+const PROBE_LAMP_MOST: f32 = 16.0;
+const PROBE_LAMPS_MOST: f32 = 2.0;
+// Where hardly any of the light around a probe is a lamp's, by chance its rays have hardly met that. For so large a part of all the light it has
+// the share that all of them have together.
+const PROBE_LAMP_AS_ALL: f32 = 0.01;
+
+// What the rays of a group tell for `PROBE_GUIDE_LAMPS`, a word each. It is kept behind the rays.
+var<workgroup> probe_tells: array<u32, PROBE_GROUP>;
+
+// How much it counts, whether the light that it asked gets through, and which number that has.
+fn probe_ray_tells(counts: f32) -> u32 {
+    let light = trace_frame.lights_at + (probe_asked >> 1u) * TRACE_LIGHT_WORDS;
+    let casts = bitcast<f32>(trace_world[light + 3u].z);
+    return u32(saturate(counts / PROBE_LAMP_MOST) * 65535.0 + 0.5) | ((probe_asked & 1u) << 16u) | (lamp_number(casts) << 17u);
+}
+
+fn probe_ray_told(at: u32) -> u32 {
+    return probe_rays[arrayLength(&probe_rays) / 5u * 4u + at / 4u][at % 4u];
+}
+
+fn probe_trace(group: vec3<u32>, local: u32) {
     let each = probe_frame.groups_each;
     let pair = probe_work[group.x / (2u * each)];
     let number = probe_number(pair, group.x / each % 2u);
@@ -973,6 +1042,8 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     var face = -way.along;
     var thing = 0u;
     var glows = false;
+    // Written down as soon as it is known: kept until the end it is one register more.
+    probe_tells[local] = 0u;
     // For both sides of a thing in one place: a compiler writes the whole of it out at each.
     var surface: TraceSurface;
     if (hit.instance != TRACE_NOTHING) {
@@ -1001,8 +1072,12 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
             let asked = probe_glow_ask(from_here, vec3<f32>(0.0), 0.0, first, stride);
             glow /= 1.0 + way.weight * 4.0 * PROBE_PI * f32(same) / f32(rays) * probe_glow_met(asked, hit, way.along);
         }
+        let straight = probe_straight(surface, trace_leave(surface), picks);
+        // A figure's own shadow lies close by it, so a place counts for less the closer it is. Not the sky, which would count as a lamp's light
+        // behind a house.
+        probe_tells[local] = probe_ray_tells(probe_asked_counts * smoothstep(0.0, PROBE_ARRIVES_FROM, hit.at));
         // As little as can be is kept while the probes are asked: this shader fills its registers, and a few more would let a quarter fewer run at once.
-        light = glow + color * probe_straight(surface, trace_leave(surface), picks);
+        light = glow + color * straight;
         let glowing = probe_brightness(glow);
         probe_teller_pick = fract(chances.z + f32(local) * 0.6180339887 + f32(group.x % each) * 0.7548776662);
         light += color * probe_around(surface, from_here - surface.position);
@@ -1022,6 +1097,17 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
         glows = glowing > 0.25 * probe_brightness(light);
     }
     probe_rays[group.x * PROBE_GROUP + local] = probe_ray(light, way.weight, away, face, along, select(0u, 1u, moves) | select(0u, 2u, glows) | select(0u, 4u, moves && (thing & TRACE_GOES) != 0u));
+}
+
+@compute @workgroup_size(64)
+fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    probe_trace(group, local);
+    workgroupBarrier();
+    // One ray writes for four: whoever writes one number of a vector may write back the others as they were.
+    if (local % 4u == 0u) {
+        let first = arrayLength(&probe_rays) / 5u * 4u;
+        probe_rays[first + (group.x * PROBE_GROUP + local) / 4u] = vec4<u32>(probe_tells[local], probe_tells[local + 1u], probe_tells[local + 2u], probe_tells[local + 3u]);
+    }
 }
 
 // What a probe knew of the light that comes along `along`, from the 49 texels that begin at `first`.
@@ -1897,7 +1983,41 @@ fn blend_reach(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     textureStore(probe_texture, vec2<i32>(corner) + vec2<i32>(texel.xy), probe_rounded(vec4<f32>(learned[0], learned[1]), dice));
 }
 
-// Where the light came from, for the next round's rays.
+// How much of each lamp's light gets round to a probe (`PROBE_GUIDE_LAMPS`), after a round of its rays, which begin at `first`.
+fn probe_learn_lamps(probe: u32, second: u32, first: u32, rays: u32, pair: ProbePair) {
+    var lamps: array<vec2<f32>, LAMP_NUMBERS>;
+    var whole = 0.0;
+    for (var ray = 0u; ray < rays; ray++) {
+        // The weight of those that ask is negative (`probe_told`).
+        let weight = max(unpack2x16float(probe_rays[first + ray].y).y, 0.0);
+        let word = probe_ray_told(first + ray);
+        lamps[word >> 17u] += weight * f32(word & 0xffffu) * vec2<f32>(f32((word >> 16u) & 1u), 1.0);
+        whole += weight;
+    }
+    let part = PROBE_LAMP_MOST / PROBE_LAMPS_MOST / max(whole * 65535.0, 1.0e-6);
+    let share = probe_takes(probe_places[probe].age, probe_places[probe].began, pair);
+    var all = vec2<f32>(0.0);
+    for (var lamp = 0u; lamp < LAMP_NUMBERS; lamp++) {
+        let at = probe * PROBE_GUIDE + PROBE_GUIDE_LAMPS + lamp;
+        let known = mix(unpack2x16unorm(probe_guides[at]), lamps[lamp] * part, share);
+        probe_guides[at] = pack2x16unorm(known);
+        lamps[lamp] = known;
+        all += known;
+    }
+    let beside = probe_known_mean(probe_slot(probe_number(pair, second)), pair.level);
+    // Where no lamp is known yet none gets there: when one goes on behind a wall, nothing may light up on this side for a moment.
+    let little = all * PROBE_LAMP_AS_ALL + vec2<f32>(0.0, 1.0e-5);
+    for (var texel = 0u; texel < LAMP_NUMBERS / 4u; texel++) {
+        let one = lamps[4u * texel] + little;
+        let two = lamps[4u * texel + 1u] + little;
+        let three = lamps[4u * texel + 2u] + little;
+        let four = lamps[4u * texel + 3u] + little;
+        let shares = vec4<f32>(one.x, two.x, three.x, four.x) / vec4<f32>(one.y, two.y, three.y, four.y);
+        textureStore(probe_learns, beside + vec2<i32>(i32((texel + 1u) * u32(env.probe_size.x * env.probe_size.y)), 0), shares);
+    }
+}
+
+// Where the light came from, for the next round's rays, and how much of each lamp's gets round.
 @compute @workgroup_size(32)
 fn blend_guides(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) word: u32) {
     let pair = probe_work[group.x];
@@ -1906,6 +2026,9 @@ fn blend_guides(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
         let probe = probe_index(probe_slot(probe_number(pair, second)), pair.level);
         if (probe_places[probe].age < 0.0) {
             continue;
+        }
+        if (word == 0u) {
+            probe_learn_lamps(probe, second, (group.x * 2u + second) * rays, rays, pair);
         }
         var sums = vec2<f32>(0.0);
         var counts = vec2<f32>(0.0);
@@ -1922,7 +2045,7 @@ fn blend_guides(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
             sums += which * bright * bright;
             counts += which;
         }
-        let at = probe * (PROBE_SQUARES / 2u) + word;
+        let at = probe * PROBE_GUIDE + word;
         let known = unpack2x16float(probe_guides[at]);
         // What counts is how bright a square is and how much that varies inside it. As long as the probe
         // knows its light it knows where that came from: were a small lamp forgotten after a few rays that

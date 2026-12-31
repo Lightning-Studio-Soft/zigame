@@ -12,6 +12,7 @@ const context_mod = @import("context.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const ops_mod = @import("../ops/ops.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const whole_file_testing = @import("../util/whole_file_testing.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -140,8 +141,19 @@ test "Settings lists the trusted projects, and Remove makes the trust card ask a
         }
         try expectEqual(@as(usize, 0), ours);
 
+        // Another zigame hangs with the list: the folder is still trusted, and the page says so.
+        const page = &fixture.preview.settings_sheet.privacy_page;
+        {
+            var hung: whole_file_testing.Hung = try .begin(io, fixture.store_file);
+            defer hung.end(io);
+            try fixture.click(settings_sheet.trusted_remove_tags[0]);
+        }
+        try expect(page.refused);
+        try expectEqual(@as(usize, 2), page.trusted.?.items().len);
+
         // Newest first: row 0 is the second folder trusted.
         try fixture.click(settings_sheet.trusted_remove_tags[0]);
+        try expect(!page.refused);
         var list = trusted_projects.loadFile(allocator, io, fixture.store_file);
         defer list.deinit();
         try expectEqual(@as(usize, 1), list.items().len);

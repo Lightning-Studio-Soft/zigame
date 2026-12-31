@@ -167,6 +167,8 @@ pub const DrawCommand = struct {
     fur: bool = false,
     /// Depth samples for an instanced coat.
     fur_shadow_layers: u8 = 0,
+    /// Its undercoat alone, for the pass that draws that (`fur_pipeline.Pipelines.encodeUndercoat`).
+    undercoat_group: wgpu.WGPUBindGroup = null,
     /// Draw back faces too (`Material.double_sided`).
     double_sided: bool = false,
     /// An instance of this draw has a toon or face-shaded material, so it
@@ -253,6 +255,25 @@ pub const lamp_list: u32 = MAX_SUN_CASCADES;
 pub const under_list: u32 = lamp_list + 1;
 pub const indirect_shadow_lists: u32 = under_list + 1;
 
+/// How finely a map of shadows keeps the depth. The maps that a hair asks have two bytes a texel (`ForwardPipeline.CoatMaps`), or a sun
+/// with four at `high` took 320 MB for them. A pipeline draws into maps of one kind alone.
+pub const MapDepth = enum {
+    whole,
+    short,
+
+    pub const count = @typeInfo(MapDepth).@"enum".field_names.len;
+
+    pub fn format(self: MapDepth) wgpu.WGPUTextureFormat {
+        return switch (self) {
+            .whole => wgpu.WGPUTextureFormat_Depth32Float,
+            .short => wgpu.WGPUTextureFormat_Depth16Unorm,
+        };
+    }
+};
+
+/// The pipelines of the casters that have rows of instances: `[skinned][cutout]`.
+const ShadowPipelines = [2][2]wgpu.WGPURenderPipeline;
+
 /// What a pass needs to draw a GPU-driven draw (`DrawCommand.indirect`).
 pub const IndirectDraw = struct {
     /// The main pass's pipelines, `[hdr]` — built for this frame's target by
@@ -267,8 +288,9 @@ pub const IndirectDraw = struct {
     /// vertex-pulled card (`drawIndirect`, no vertex buffer).
     indexed: bool = true,
     /// The depth-only pipeline (group 0 the shadow pass's light, group 1
-    /// `shadow_groups[list]`), or null: the draw casts no shadow.
-    shadow: ?wgpu.WGPURenderPipeline = null,
+    /// `shadow_groups[list]`) for each kind of map, or null: the draw casts no shadow.
+    /// Its owner has those for the maps of a hair once there are such maps.
+    shadow: ?*const [MapDepth.count]?wgpu.WGPURenderPipeline = null,
     shadow_groups: [indirect_shadow_lists]wgpu.WGPUBindGroup = @splat(null),
     shadow_offsets: [indirect_shadow_lists]u64 = @splat(0),
     /// The depth of what the camera sees and the way it faces (group 0 its matrix, group 1
@@ -752,16 +774,14 @@ pub const ForwardPipeline = struct {
     /// And its camera mirrors the screen (`PostProcess.ssr`): on a slow card the
     /// mirror of a custom material is made for such a picture alone.
     picture_mirrors: bool = false,
-    shadow_pipeline: wgpu.WGPURenderPipeline,
-    /// The alpha-tested shadow variant: a fragment stage that samples the base
-    /// colour and discards below the instance's cutoff. Only cutout draws use
-    /// it, so an ordinary shadow never runs a fragment shader.
-    cutout_shadow_pipeline: wgpu.WGPURenderPipeline,
-    /// The skinned variant of the shadow pipeline, so a shadow follows the
-    /// animated pose rather than the file's rest pose.
-    skin_shadow_pipeline: wgpu.WGPURenderPipeline,
-    /// The skinned alpha-tested shadow variant (material group is 2 here).
-    skin_cutout_shadow_pipeline: wgpu.WGPURenderPipeline,
+    /// What throws a shadow. The skinned ones follow the animated pose rather than the
+    /// file's rest pose. The cutout ones have a fragment stage that samples the base
+    /// colour and discards below the instance's cutoff (the material is group 2 of a
+    /// skinned one): only cutout draws use them, so an ordinary shadow never runs a
+    /// fragment shader.
+    shadow_pipelines: ShadowPipelines,
+    /// The same for the maps a hair asks, made with the first of them.
+    short_shadow_pipelines: ?ShadowPipelines = null,
     /// The sky pass (docs/RENDERING.md → "Environment"): one full-screen
     /// triangle drawn first in the main pass, depth compare Always and no
     /// depth write. LDR and HDR, like the mesh pipelines; only a scene with
@@ -812,6 +832,8 @@ pub const ForwardPipeline = struct {
     /// for a scene with no `Environment`, which is the shaders' signal to keep
     /// the path they had before one existed.
     env_uniform_buffer: wgpu.WGPUBuffer,
+    /// Something toon is in this picture: the next one has what such surfaces ask the light probes worked out before (`bounced_light.toonTold`).
+    drew_toon: bool = false,
     /// Repeat around (a panorama wraps), clamp top and bottom, trilinear.
     env_sampler: wgpu.WGPUSampler,
     /// A 1×1 black map bound to bindings 9–11 until a scene has an
@@ -909,6 +931,20 @@ pub const ForwardPipeline = struct {
     // make a view of their layer per frame, like the cube faces).
     csm_texture: wgpu.WGPUTexture,
     csm_view: wgpu.WGPUTextureView,
+    /// The sun's map with only the things in it, and one with only the undercoats (`fur/undercoat.zig`): what a hair asks (`ensureCoatMaps`).
+    /// There are none while the scene has no coat.
+    things_texture: wgpu.WGPUTexture = null,
+    things_view: wgpu.WGPUTextureView = null,
+    coats_texture: wgpu.WGPUTexture = null,
+    coats_view: wgpu.WGPUTextureView = null,
+    coat_maps: CoatMaps = .none,
+    /// How many of the sun's cascades the coats in view reach: the others are not drawn.
+    coat_reach: u32 = 0,
+    /// Counts the pairs made, and the frames in which a smaller one would have done.
+    coat_maps_made: u32 = 0,
+    coat_maps_rest: u32 = 0,
+    /// What of the draws the pass at hand takes: all, the things alone, or the undercoats alone.
+    part: enum { all, things, undercoats } = .all,
 
     // Point light shadow cubemap array
     point_shadow_texture: wgpu.WGPUTexture,
@@ -977,7 +1013,7 @@ pub const ForwardPipeline = struct {
 
         // --- Shadow textures ---
         // CSM: 2D texture array with CSM_CASCADE_COUNT layers
-        const csm_texture = createDepthTextureArray(device, CSM_CASCADE_SIZE, CSM_CASCADE_SIZE, CSM_CASCADE_COUNT, "csm_depth");
+        const csm_texture = createDepthTextureArray(device, CSM_CASCADE_SIZE, CSM_CASCADE_SIZE, CSM_CASCADE_COUNT, .whole, "csm_depth");
         // The sampled views must carry the dimension the bind group layout declares
         // (2DArray / CubeArray); a default view of a layered texture does not.
         const csm_view = createLayeredView(csm_texture, wgpu.WGPUTextureViewDimension_2DArray, CSM_CASCADE_COUNT, "csm_view");
@@ -986,7 +1022,7 @@ pub const ForwardPipeline = struct {
         const point_shadow_texture = createDepthCubeArray(device, POINT_SHADOW_SIZE, MAX_SHADOW_CASTING_LIGHTS, "point_shadow_depth");
         const point_shadow_view = createLayeredView(point_shadow_texture, wgpu.WGPUTextureViewDimension_CubeArray, MAX_SHADOW_CASTING_LIGHTS * 6, "point_shadow_view");
         // The spot array's placeholder (see `spot_shadow_texture`).
-        const spot_shadow_texture = createDepthTextureArray(device, 1, 1, 1, "spot_shadow_placeholder");
+        const spot_shadow_texture = createDepthTextureArray(device, 1, 1, 1, .whole, "spot_shadow_placeholder");
         const spot_shadow_view = createLayeredView(spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, 1, "spot_shadow_view");
 
         // Shadow sampler (comparison)
@@ -1195,23 +1231,14 @@ pub const ForwardPipeline = struct {
         const joint_bind_group = createJointBindGroup(device, joint_bind_group_layout, joint_buffer);
 
         // --- Pipelines ---
-        const shadow_shader_src = @embedFile("../shaders/shadow_pass.wgsl");
-        const shadow_pipeline = createShadowPipeline(device, shadow_bind_group_layout, null, shadow_shader_src, config.shadow_map_size);
-        const cutout_shadow_pipeline = createShadowPipeline(device, shadow_bind_group_layout, material_bind_group_layout, shadow_shader_src, config.shadow_map_size);
-
-        const skin_shadow_shader_src = @embedFile("../shaders/shadow_pass_skin.wgsl");
-        const skin_shadow_pipeline = createSkinShadowPipeline(device, shadow_bind_group_layout, joint_bind_group_layout, null, skin_shadow_shader_src);
-        const skin_cutout_shadow_pipeline = createSkinShadowPipeline(device, shadow_bind_group_layout, joint_bind_group_layout, material_bind_group_layout, skin_shadow_shader_src);
+        const shadow_pipelines = createShadowPipelines(device, shadow_bind_group_layout, joint_bind_group_layout, material_bind_group_layout, .whole);
 
         const sky_pipeline = createSkyPipeline(device, scene_bind_group_layout, null, sky_shader_src, surface_format, "fs_sky");
 
         var self: ForwardPipeline = .{
             .device = device,
             .queue = queue,
-            .shadow_pipeline = shadow_pipeline,
-            .cutout_shadow_pipeline = cutout_shadow_pipeline,
-            .skin_shadow_pipeline = skin_shadow_pipeline,
-            .skin_cutout_shadow_pipeline = skin_cutout_shadow_pipeline,
+            .shadow_pipelines = shadow_pipelines,
             .sky_pipeline = sky_pipeline,
             .style_buffer = style_buffer,
             .style_capacity = initial_style_capacity,
@@ -1369,12 +1396,74 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuTextureViewRelease(self.csm_view);
         wgpu.wgpuTextureDestroy(self.csm_texture);
         wgpu.wgpuTextureRelease(self.csm_texture);
-        self.csm_texture = createDepthTextureArray(self.device, size, size, wanted_layers, "csm_depth");
+        self.csm_texture = createDepthTextureArray(self.device, size, size, wanted_layers, .whole, "csm_depth");
         self.csm_view = createLayeredView(self.csm_texture, wgpu.WGPUTextureViewDimension_2DArray, wanted_layers, "csm_view");
         self.sun_shadow_size = size;
         self.sun_shadow_made +%= 1;
         self.sun_shadow_layers = wanted_layers;
         self.rebuildSceneBindGroup();
+    }
+
+    /// The size of the maps a hair asks: texels along a side of the things' one and of the undercoats', and how many of the sun's cascades
+    /// they have.
+    pub const CoatMaps = struct {
+        things: u32,
+        coats: u32,
+        layers: u32,
+
+        pub const none: CoatMaps = .{ .things = 0, .coats = 0, .layers = 0 };
+        /// For a coat that no sun with a shadow shines on.
+        pub const least: CoatMaps = .{ .things = 1, .coats = 1, .layers = 1 };
+
+        /// For the first `layers` of the maps of `side` texels that a sun has. The undercoat is smooth: half as many a side do. The things'
+        /// map has all: with half, the step off a surface is longer than a post is thick, and the light shone in at its foot.
+        pub fn of(side: u32, layers: u32) CoatMaps {
+            return if (layers == 0) least else .{ .things = side, .coats = side / 2, .layers = layers };
+        }
+
+        pub fn bytes(self: CoatMaps) u64 {
+            return (@as(u64, self.things) * self.things + @as(u64, self.coats) * self.coats) * self.layers * @sizeOf(u16);
+        }
+
+        fn suits(self: CoatMaps, wanted: CoatMaps) bool {
+            return self.layers >= wanted.layers and (wanted.layers == 0 or wanted.things == least.things or (self.things == wanted.things and self.coats == wanted.coats));
+        }
+    };
+
+    /// Frames in which smaller maps for the coats would do, until they are let go.
+    pub const coat_maps_keep = 240;
+
+    /// Have the maps a hair asks, for at least `wanted`. Larger ones stay for a while: a sun may get its cascades back, and what throws its coat
+    /// off may put it on again.
+    pub fn ensureCoatMaps(self: *ForwardPipeline, wanted: CoatMaps) void {
+        self.coat_maps_rest = if (std.meta.eql(self.coat_maps, wanted)) 0 else self.coat_maps_rest +| 1;
+        if (self.coat_maps.suits(wanted) and self.coat_maps_rest <= coat_maps_keep) return;
+        self.releaseCoatMaps();
+        self.coat_maps_rest = 0;
+        self.coat_maps = wanted;
+        if (wanted.layers == 0) return;
+        self.ensureShortShadows();
+        self.things_texture = createDepthTextureArray(self.device, wanted.things, wanted.things, wanted.layers, .short, "things_depth");
+        self.things_view = createLayeredView(self.things_texture, wgpu.WGPUTextureViewDimension_2DArray, wanted.layers, "things_view");
+        self.coats_texture = createDepthTextureArray(self.device, wanted.coats, wanted.coats, wanted.layers, .short, "undercoats_depth");
+        self.coats_view = createLayeredView(self.coats_texture, wgpu.WGPUTextureViewDimension_2DArray, wanted.layers, "undercoats_view");
+        self.coat_maps_made +%= 1;
+    }
+
+    /// Have what throws shadows into those maps.
+    pub fn ensureShortShadows(self: *ForwardPipeline) void {
+        if (self.short_shadow_pipelines == null) self.short_shadow_pipelines = createShadowPipelines(self.device, self.shadow_bind_group_layout, self.joint_bind_group_layout, self.material_bind_group_layout, .short);
+    }
+
+    fn releaseCoatMaps(self: *ForwardPipeline) void {
+        if (self.things_texture == null) return;
+        for ([_]wgpu.WGPUTextureView{ self.things_view, self.coats_view }) |view| wgpu.wgpuTextureViewRelease(view);
+        for ([_]wgpu.WGPUTexture{ self.things_texture, self.coats_texture }) |texture| {
+            wgpu.wgpuTextureDestroy(texture);
+            wgpu.wgpuTextureRelease(texture);
+        }
+        self.things_texture = null;
+        self.coats_texture = null;
     }
 
     /// Whether this frame's soft sun asks the blocks of its map (`gpu/sun_blocks.zig`), and the room for
@@ -1649,7 +1738,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuTextureRelease(self.spot_shadow_texture);
         const pages = layers + @as(u32, @intFromBool(self.sun_under));
         const side: u32 = if (pages == 0) 1 else SPOT_SHADOW_SIZE;
-        self.spot_shadow_texture = createDepthTextureArray(self.device, side, side, @max(pages, 1), "spot_shadow_depth");
+        self.spot_shadow_texture = createDepthTextureArray(self.device, side, side, @max(pages, 1), .whole, "spot_shadow_depth");
         self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, @max(pages, 1), "spot_shadow_view");
         self.spot_shadow_layers = layers;
         self.rebuildSceneBindGroup();
@@ -1955,6 +2044,17 @@ pub const ForwardPipeline = struct {
                 const layer_view = createArrayLayerView(self.csm_texture, @intCast(cascade), "csm_cascade");
                 defer wgpu.wgpuTextureViewRelease(layer_view);
                 self.renderShadowPass(encoder, slot, layer_view, "sun_shadow", draws, @intCast(cascade));
+                if (self.coat_maps.coats * 2 == self.sun_shadow_size and cascade < self.coat_reach and hasCoat(draws)) {
+                    const things_view = createArrayLayerView(self.things_texture, @intCast(cascade), "things_cascade");
+                    defer wgpu.wgpuTextureViewRelease(things_view);
+                    const coats_view = createArrayLayerView(self.coats_texture, @intCast(cascade), "coats_cascade");
+                    defer wgpu.wgpuTextureViewRelease(coats_view);
+                    defer self.part = .all;
+                    self.part = .things;
+                    self.renderShadowPass(encoder, slot, things_view, "sun_things", draws, @intCast(cascade));
+                    self.part = .undercoats;
+                    self.renderShadowPass(encoder, slot, coats_view, "sun_undercoats", draws, @intCast(cascade));
+                }
                 slot += 1;
             }
 
@@ -2488,6 +2588,11 @@ pub const ForwardPipeline = struct {
         }
     }
 
+    fn hasCoat(draws: []const DrawCommand) bool {
+        for (draws) |*draw| if (draw.fur) return true;
+        return false;
+    }
+
     /// One depth-only pass into `view` from the light view-projection already
     /// written at uniform `slot` (`ShadowPassSlots`). Only draws that opted into
     /// casting (`DrawCommand.cast_shadows`) and let no light through contribute. `indirect_list` is
@@ -2527,8 +2632,7 @@ pub const ForwardPipeline = struct {
             .timestampWrites = null,
         };
         const pass = passes.beginRender(encoder, &desc);
-        wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.shadow_pipeline);
-        var current = self.shadow_pipeline;
+        var current: wgpu.WGPURenderPipeline = null;
         for (0..parts) |tile| {
             if (parts > 1) {
                 const side = SPOT_SHADOW_SIZE / 2;
@@ -2539,14 +2643,19 @@ pub const ForwardPipeline = struct {
             }
             const dynamic_offset: u32 = (slot + @as(u32, @intCast(tile))) * shadow_pass_slot_stride;
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.shadow_bind_group, 1, &dynamic_offset);
-            for (draws) |*draw| if (!draw.lets_light) self.encodeShadowDraw(pass, draw, indirect_list, &current);
+            for (draws) |*draw| switch (self.part) {
+                .all => if (!draw.lets_light) self.encodeShadowDraw(pass, draw, indirect_list, .whole, &current),
+                .things => if (!draw.lets_light and !draw.fur) self.encodeShadowDraw(pass, draw, indirect_list, .short, &current),
+                .undercoats => if (draw.fur and draw.cast_shadows) self.fur.encodeUndercoat(self, pass, draw),
+            };
         }
         passes.endRender(pass);
     }
 
     /// One draw into a shadow pass whose light is bound as group 0. `indirect_list`
-    /// names the casters of a GPU-driven draw, `current` the pipeline that is set.
-    pub fn encodeShadowDraw(self: *const ForwardPipeline, pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand, indirect_list: u32, current: *wgpu.WGPURenderPipeline) void {
+    /// names the casters of a GPU-driven draw, `depth` the kind of the map, `current`
+    /// the pipeline that is set.
+    pub fn encodeShadowDraw(self: *const ForwardPipeline, pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand, indirect_list: u32, depth: MapDepth, current: *wgpu.WGPURenderPipeline) void {
         if (!draw.cast_shadows) return;
         if (draw.fur) {
             current.* = self.fur.encode(self, pass, draw, .shadow);
@@ -2556,7 +2665,7 @@ pub const ForwardPipeline = struct {
             // A GPU-driven draw: its own depth-only pipeline (group 0 is
             // the same light layout, so the bind group above stays), the
             // list the cull pass filled for this pass as group 1.
-            const pipeline = indirect.shadow orelse return;
+            const pipeline = (indirect.shadow orelse return)[@backingInt(depth)] orelse return;
             if (current.* != pipeline) {
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
                 current.* = pipeline;
@@ -2576,10 +2685,7 @@ pub const ForwardPipeline = struct {
         const cutout = draw.alpha_cutoff > 0;
         // Group 0 (the light VP) stays valid across this switch — every
         // shadow pipeline starts its layout with `shadow_bind_group_layout`.
-        const pipeline = if (skinned)
-            (if (cutout) self.skin_cutout_shadow_pipeline else self.skin_shadow_pipeline)
-        else
-            (if (cutout) self.cutout_shadow_pipeline else self.shadow_pipeline);
+        const pipeline = (if (depth == .short) &self.short_shadow_pipelines.? else &self.shadow_pipelines)[@intFromBool(skinned)][@intFromBool(cutout)];
         if (current.* != pipeline) {
             wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
             current.* = pipeline;
@@ -2630,10 +2736,8 @@ pub const ForwardPipeline = struct {
         self.surfaced.deinit();
         self.ground.deinit();
         self.water.deinit();
-        pipeline_share.releaseRenderPipeline(self.shadow_pipeline);
-        pipeline_share.releaseRenderPipeline(self.cutout_shadow_pipeline);
-        pipeline_share.releaseRenderPipeline(self.skin_cutout_shadow_pipeline);
-        pipeline_share.releaseRenderPipeline(self.skin_shadow_pipeline);
+        for (self.shadow_pipelines) |pair| for (pair) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        if (self.short_shadow_pipelines) |both| for (both) |pair| for (pair) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         pipeline_share.releaseRenderPipeline(self.sky_pipeline);
         if (self.sky_pipeline_hdr) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         self.fur.deinit();
@@ -2681,6 +2785,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuTextureViewRelease(self.depth_view);
         wgpu.wgpuTextureDestroy(self.depth_texture);
         wgpu.wgpuTextureRelease(self.depth_texture);
+        self.releaseCoatMaps();
         wgpu.wgpuTextureViewRelease(self.csm_view);
         wgpu.wgpuTextureDestroy(self.csm_texture);
         wgpu.wgpuTextureRelease(self.csm_texture);
@@ -3308,14 +3413,14 @@ pub fn createDepthTexture(device: wgpu.WGPUDevice, width: u32, height: u32, labe
     return wgpu.wgpuDeviceCreateTexture(device, &desc);
 }
 
-fn createDepthTextureArray(device: wgpu.WGPUDevice, width: u32, height: u32, layers: u32, label: []const u8) wgpu.WGPUTexture {
+fn createDepthTextureArray(device: wgpu.WGPUDevice, width: u32, height: u32, layers: u32, depth: MapDepth, label: []const u8) wgpu.WGPUTexture {
     const desc = wgpu.WGPUTextureDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
         .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_TextureBinding,
         .dimension = wgpu.WGPUTextureDimension_2D,
         .size = .{ .width = width, .height = height, .depthOrArrayLayers = layers },
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .format = depth.format(),
         .mipLevelCount = 1,
         .sampleCount = 1,
         .viewFormatCount = 0,
@@ -3345,7 +3450,8 @@ fn createLayeredView(texture: wgpu.WGPUTexture, dimension: wgpu.WGPUTextureViewD
     const desc = wgpu.WGPUTextureViewDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        // The texture's own (`MapDepth`).
+        .format = wgpu.WGPUTextureFormat_Undefined,
         .dimension = dimension,
         .baseMipLevel = 0,
         .mipLevelCount = 1,
@@ -3360,7 +3466,8 @@ pub fn createArrayLayerView(texture: wgpu.WGPUTexture, layer: u32, label: []cons
     const desc = wgpu.WGPUTextureViewDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        // The texture's own (`MapDepth`).
+        .format = wgpu.WGPUTextureFormat_Undefined,
         .dimension = wgpu.WGPUTextureViewDimension_2D,
         .baseMipLevel = 0,
         .mipLevelCount = 1,
@@ -3896,11 +4003,21 @@ pub fn createSkyPipelineWith(
     return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
+/// What throws a shadow into maps of one kind.
+fn createShadowPipelines(device: wgpu.WGPUDevice, light: wgpu.WGPUBindGroupLayout, joints: wgpu.WGPUBindGroupLayout, material: wgpu.WGPUBindGroupLayout, depth: MapDepth) ShadowPipelines {
+    const plain = @embedFile("../shaders/shadow_pass.wgsl");
+    const skinned = @embedFile("../shaders/shadow_pass_skin.wgsl");
+    return .{
+        .{ createShadowPipeline(device, light, null, plain, depth), createShadowPipeline(device, light, material, plain, depth) },
+        .{ createSkinShadowPipeline(device, light, joints, null, skinned, depth), createSkinShadowPipeline(device, light, joints, material, skinned, depth) },
+    };
+}
+
 /// The unskinned shadow pipeline. `material_bgl` null builds the plain,
 /// **fragment-less** variant every ordinary shadow draw uses; passing the main
 /// pass's material layout builds the cutout variant, whose fragment shader
 /// samples the base colour and discards below the instance's alpha cutoff.
-fn createShadowPipeline(device: wgpu.WGPUDevice, bgl: wgpu.WGPUBindGroupLayout, material_bgl: ?wgpu.WGPUBindGroupLayout, shader_src: []const u8, _: u32) wgpu.WGPURenderPipeline {
+fn createShadowPipeline(device: wgpu.WGPUDevice, bgl: wgpu.WGPUBindGroupLayout, material_bgl: ?wgpu.WGPUBindGroupLayout, shader_src: []const u8, map: MapDepth) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "shadow_shader", shader_src);
     defer pipeline_share.releaseShaderModule(shader);
 
@@ -3944,7 +4061,7 @@ fn createShadowPipeline(device: wgpu.WGPUDevice, bgl: wgpu.WGPUBindGroupLayout, 
 
     const depth_stencil = wgpu.WGPUDepthStencilState{
         .nextInChain = null,
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .format = map.format(),
         .depthWriteEnabled = @intFromBool(true),
         .depthCompare = wgpu.WGPUCompareFunction_Less,
         .stencilFront = .{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep },
@@ -4010,7 +4127,7 @@ fn cutout_fragment_state(shader: wgpu.WGPUShaderModule) wgpu.WGPUFragmentState {
 /// The skinned shadow pipeline: same skin blend as `createSkinMainPipeline`,
 /// vertex-only, `[shadow_bgl, joint_bgl]` (group 1 is the joints — the shadow
 /// pass has no material bind group to make it group 2).
-fn createSkinShadowPipeline(device: wgpu.WGPUDevice, shadow_bgl: wgpu.WGPUBindGroupLayout, joint_bgl: wgpu.WGPUBindGroupLayout, material_bgl: ?wgpu.WGPUBindGroupLayout, shader_src: []const u8) wgpu.WGPURenderPipeline {
+fn createSkinShadowPipeline(device: wgpu.WGPUDevice, shadow_bgl: wgpu.WGPUBindGroupLayout, joint_bgl: wgpu.WGPUBindGroupLayout, material_bgl: ?wgpu.WGPUBindGroupLayout, shader_src: []const u8, map: MapDepth) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "skin_shadow_shader", shader_src);
     defer pipeline_share.releaseShaderModule(shader);
 
@@ -4057,7 +4174,7 @@ fn createSkinShadowPipeline(device: wgpu.WGPUDevice, shadow_bgl: wgpu.WGPUBindGr
 
     const depth_stencil = wgpu.WGPUDepthStencilState{
         .nextInChain = null,
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .format = map.format(),
         .depthWriteEnabled = @intFromBool(true),
         .depthCompare = wgpu.WGPUCompareFunction_Less,
         .stencilFront = .{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep },

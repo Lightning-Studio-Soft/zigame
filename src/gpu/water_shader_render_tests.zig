@@ -33,6 +33,8 @@ const Rig = struct {
         const length = try self.folder.dir.realPath(testing.io, &buffer);
         self.stage.renderer.setAssetRoot(buffer[0..length]);
         self.stage.renderer.setInstance(self.stage.device.instance);
+        // A driver that has much else to do compiles for longer than a picture waits: a picture without the water would be compared.
+        self.stage.renderer.water_shaders.whole_picture_ms = 300_000;
     }
 
     fn deinit(self: *Rig) void {
@@ -317,6 +319,7 @@ test "when the sun turns soft in play, water of its own is drawn on while the on
     var window: first_use.Window = undefined;
     try window.initOn(false);
     defer window.deinit();
+    try fixture.needsAll(&window.slab.renderer.pipeline);
     try flood(&window);
     try window.settle();
     try testing.expect(try isFlooded(&window));

@@ -14,6 +14,7 @@ const agent_session = @import("agent_session.zig");
 const agent = @import("../agent/agent.zig");
 const stream = agent.stream;
 const permissions = @import("../project/permissions.zig");
+const whole_file_testing = @import("../util/whole_file_testing.zig");
 const Project = @import("../project/project.zig").Project;
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -251,7 +252,7 @@ test "D49: bypass on in a trusted project: a shell command and a file write are 
         // …and nothing was remembered as always allowed.
         try expect(!permissions.allowsIn(allocator, io, fixture.store_file, fixture.project.root, .of("Bash")));
         // Turn off: the next prompt asks again.
-        live.turnOffBypass();
+        try expectEqual(.saved, live.turnOffBypass());
         try expect(!live.bypassOn());
         try expect(!permissions.bypassIn(allocator, io, fixture.store_file, fixture.project.root));
         try expect(try raisesCard(live, "Bash"));
@@ -347,7 +348,7 @@ test "D49: a project.json key turns nothing on, and neither does the switch in a
         try expect(!try raisesCard(live, "Bash"));
         // It is this run's, never written down; Turn off ends it.
         try expect(!permissions.bypassIn(allocator, io, fixture.store_file, fixture.project.root));
-        live.turnOffBypass();
+        try expectEqual(.saved, live.turnOffBypass());
         try expect(!live.bypassOn());
         try expect(try raisesCard(live, "Bash"));
     }
@@ -476,4 +477,34 @@ test "D49: a change to the lists restarts an idle agent on its conversation, and
     try expectEqual(spawns, live.spawns);
     live.followPermissions(false);
     try expectEqual(spawns + 1, live.spawns);
+}
+
+test "Ask first while another zigame hangs with the permissions asks from that moment, and is written on a later frame or at the end" {
+    for ([_]bool{ true, false }) |by_a_frame| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        try fixture.bypass(true);
+        const live = try fixture.session(agent.api.offered_providers[0]);
+        var there = true;
+        defer if (there) live.destroy();
+        try expect(live.bypassOn());
+        {
+            var hung: whole_file_testing.Hung = try .begin(io, fixture.store_file);
+            defer hung.end(io);
+            try expectEqual(.later, live.turnOffBypass());
+            live.followPermissions(false);
+            try expect(!live.bypassOn());
+            try expect(try raisesCard(live, "Bash"));
+            try expect(permissions.bypassIn(allocator, io, fixture.store_file, fixture.project.root));
+        }
+        if (by_a_frame) {
+            live.followPermissions(false);
+            try expect(!live.bypassOn());
+            try expect(try raisesCard(live, "Bash"));
+        } else {
+            live.destroy();
+            there = false;
+        }
+        try expect(!permissions.bypassIn(allocator, io, fixture.store_file, fixture.project.root));
+    }
 }

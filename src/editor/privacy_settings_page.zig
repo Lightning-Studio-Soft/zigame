@@ -16,6 +16,7 @@ const catalog = @import("settings_catalog.zig");
 const settings = @import("settings.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const log = @import("../util/log.zig").scoped(.trust);
 const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
@@ -49,12 +50,15 @@ pub const Page = struct {
     /// a list of its own (`trusted_projects.filePath` is null in a test build).
     file_override: ?[]const u8 = null,
     removed_name: [160]u8 = @splat(0),
+    /// The last Remove could not be written, and the folder is still trusted.
+    refused: bool = false,
     /// It does not ask for the keyboard: the arrow keys go through Settings' pages.
     search: search_field.Search = .{ .opening = false },
 
     pub fn show(self: *Page, allocator: Allocator) void {
         self.deinit(allocator);
         self.search = .{ .opening = false };
+        self.refused = false;
         self.file = if (self.file_override) |file| allocator.dupe(u8, file) catch null else trusted_projects.filePath(allocator);
         const file = self.file orelse return;
         self.trusted = trusted_projects.loadFile(allocator, blocking_io.io(), file);
@@ -122,6 +126,7 @@ pub const Page = struct {
             const words = if (list_find.needed(list.items().len)) std.fmt.bufPrint(&buffer, "and {d} more: type a name above to find one", .{unseen}) else std.fmt.bufPrint(&buffer, "and {d} more", .{unseen});
             card.note(@src(), 3, words catch "and more", chrome.onGlass(.weak), null);
         }
+        if (self.refused) card.note(@src(), 4, "Not removed, and still trusted: the list could not be written. Try again in a moment.", ds.tokens.current.destructive, null);
         const index = removed orelse return null;
         const path = list.items()[index].path;
         const name = std.fs.path.basename(path);
@@ -129,7 +134,12 @@ pub const Page = struct {
         @memcpy(kept, name[0..kept.len]);
         // Out of the file as it is now: another window may have trusted a
         // folder since this page was opened.
-        if (self.file) |file| _ = trusted_projects.forget(allocator, blocking_io.io(), file, path);
+        self.refused = false;
+        if (self.file) |file| _ = trusted_projects.forget(allocator, blocking_io.io(), file, path) catch |err| {
+            log.warn("{s} not written ({s}); {s} is still trusted", .{ file, @errorName(err), path });
+            self.refused = true;
+            return null;
+        };
         _ = list.remove(path);
         return kept;
     }

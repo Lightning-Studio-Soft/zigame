@@ -24,7 +24,7 @@ pub fn whileAnotherWrites(io: std.Io, path: []const u8, bytes: []const u8, chang
         }
     };
     var running: Running = .{ .change = change };
-    var turn: whole_file.Turn = .take(io, path);
+    var turn: whole_file.Turn = try .take(io, path);
     const thread = std.Thread.spawn(.{}, Running.run, .{&running}) catch |err| {
         turn.end(io);
         return err;
@@ -38,3 +38,20 @@ pub fn whileAnotherWrites(io: std.Io, path: []const u8, bytes: []const u8, chang
     try written;
     if (running.failure) |err| return err;
 }
+
+/// Another zigame that hangs with the turn for a file until `end`; nobody waits long for it meanwhile.
+pub const Hung = struct {
+    turn: whole_file.Turn,
+    usual: u32,
+
+    pub fn begin(io: std.Io, path: []const u8) !Hung {
+        const hung: Hung = .{ .turn = try .take(io, path), .usual = whole_file.quiet_ms };
+        whole_file.quiet_ms = 20;
+        return hung;
+    }
+
+    pub fn end(self: *Hung, io: std.Io) void {
+        self.turn.end(io);
+        whole_file.quiet_ms = self.usual;
+    }
+};

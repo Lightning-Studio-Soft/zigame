@@ -19,6 +19,8 @@ pub const SpotLight = struct {
     /// perspective map down the cone, within the frame's `MAX_SPOT_SHADOWS`
     /// budget (docs/RENDERING.md → "Spot lights").
     cast_shadows: bool = true,
+    /// Which of the scene's lamps it is (gpu/lamp_numbers.zig).
+    number: u8 = 1,
     /// The light's radius in metres for contact-hardening shadows
     /// (`GpuLight.param_w`); 0 = hard.
     shadow_softness: f32 = 0,
@@ -45,7 +47,7 @@ pub const SpotLight = struct {
             .pos_w = self.range,
             .param_x = self.inner_cone,
             .param_y = self.outer_cone,
-            .param_z = if (self.cast_shadows) 1.0 else 0.0,
+            .param_z = light_mod.castsAs(self.cast_shadows, self.number),
             .param_w = self.shadow_softness,
         };
     }

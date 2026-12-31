@@ -775,28 +775,37 @@ test "light_keep: what changes before a camera shows what asking for all of it s
         const late = try filmed(quality, film, .taken_over, @max(chance.most.square, least_off), 0);
         // A turn begins with a leap, and right after it a post's edge is off by three or by nine, as it has its turn at once or not:
         // that is chance, so it is the mean of a start in each of the four pictures. So is how far apart two are long after a cut: by three
-        // or by six from one start to the next, also where both ask for all of it.
+        // or by six from one start to the next, also where both ask for all of it. And so is the first picture after it: by one or by seven,
+        // as the rays of a start happen to fall.
         var most = late.most.square;
         var after = [2]f32{ late.after.square, chance.after.square };
+        var first = [2]f32{ late.first.square, chance.first.square };
+        var farthest = first[0];
         if (film == .turn or film == .cut) for (1..4) |later| {
             const again = try filmed(quality, film, .taken_over, @max(chance.most.square, least_off), later);
             most += again.most.square;
             if (film == .turn) continue;
+            const other = try filmed(quality, film, .by_chance, least_off, later);
             after[0] += again.after.square;
-            after[1] += (try filmed(quality, film, .by_chance, least_off, later)).after.square;
+            after[1] += other.after.square;
+            first[0] += again.first.square;
+            first[1] += other.first.square;
+            farthest = @max(farthest, again.first.square);
         };
         if (film == .turn or film == .cut) most /= 4;
-        if (film == .cut) for (&after) |*mean| {
+        if (film == .cut) for (&after, &first) |*mean, *mean_first| {
             mean.* /= 4;
+            mean_first.* /= 4;
         };
         lab.say("keep, {t}, {t}: at most {d:.2}, after {d:.2}, by chance {d:.2}, from as many starts as it takes\n", .{ film, quality, most, after[0], after[1] });
+        if (film == .cut) lab.say("keep, cut, {t}: the first picture after it {d:.2}, by chance {d:.2}, and {d:.2} from the start that is farthest off\n", .{ quality, first[0], first[1], farthest });
         // As steady as it is where all ask, and in no picture far from that, though the light leaps from one to the next where a
         // door leaves a probe free. Nor is one spot off for longer than a tenth of a second.
         if (after[0] > after[1] * 1.25 + 1) missed += 1;
         if (most > 10) missed += 1;
         if (late.trail.most > 6) missed += 1;
         // After a cut nothing is taken over that isn't there: it is the same picture, but for the rays it still has of what both show.
-        if (film == .cut and late.first.square >= @max(2, chance.first.square / 4)) missed += 1;
+        if (film == .cut and (first[0] >= @max(2, first[1] / 4) or farthest >= @max(4, first[1] / 2))) missed += 1;
         if (missed > missed_before) lab.say("keep, {t}, {t}: over {d} of the limits\n", .{ film, quality, missed - missed_before });
     };
     try testing.expectEqual(0, missed);
@@ -840,6 +849,8 @@ test "light_keep: slim things far away don't go dark while one zooms in on them"
         try two.set(try two.make(), components.Environment, .{ .sky = .gradient, .bounced_light = quality });
         const pictures_made = 45;
         var dotted: usize = 0;
+        var in_a_row: usize = 0;
+        var longest: usize = 0;
         var most = Dots{};
         for (0..pictures_made) |number| {
             var from = EntityCamera.lookingAt(math.vec3(1, 1.7, 12), math.vec3(0, 4, -60));
@@ -850,14 +861,18 @@ test "light_keep: slim things far away don't go dark while one zooms in on them"
             defer for (pictures) |picture| allocator.free(picture);
             const dots = try Dots.of(pictures[0], pictures[1], sides);
             dotted += @intFromBool(dots.dots > 0);
+            in_a_row = if (dots.dots > 0) in_a_row + 1 else 0;
+            longest = @max(longest, in_a_row);
             if (dots.pixels > most.pixels) {
                 most = dots;
                 try lab.showPictures("keep, slim things", sides[0], sides[1], &.{ pictures[0], pictures[1] });
             }
         }
-        lab.say("keep, slim things far away, {t}: dark dots in {d} of {d} pictures, the largest of {d} pixels at {d},{d}\n", .{ quality, dotted, pictures_made, most.pixels, most.at[0], most.at[1] });
-        // Twenty-five at `low` when a texel sent the same ray again each time it asked, and counted it as another.
-        try testing.expect(dotted <= 4);
+        lab.say("keep, slim things far away, {t}: dark dots in {d} of {d} pictures, {d} in a row, the largest of {d} pixels at {d},{d}\n", .{ quality, dotted, pictures_made, longest, most.pixels, most.at[0], most.at[1] });
+        // At `low` a pixel or two are dark by chance until their next turn, in two pictures to five and never in more than two in a row. When a
+        // texel sent the same ray again each time it asked, and counted it as another, one stayed dark for nine.
+        try testing.expect(longest <= 4);
+        try testing.expect(dotted <= 8);
     }
 }
 

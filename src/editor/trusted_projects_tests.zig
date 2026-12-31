@@ -62,8 +62,8 @@ test "trust persists in the file across a reload, and Remove forgets it" {
         // Newest first.
         try testing.expectEqualStrings("/home/me/two", reloaded.items()[0].path);
     }
-    try testing.expect(trusted_projects.forget(allocator, io, scratch.file, "/home/me/one"));
-    try testing.expect(!trusted_projects.forget(allocator, io, scratch.file, "/home/me/one"));
+    try testing.expect(try trusted_projects.forget(allocator, io, scratch.file, "/home/me/one"));
+    try testing.expect(!try trusted_projects.forget(allocator, io, scratch.file, "/home/me/one"));
     try testing.expectEqual(trusted_projects.Standing.unknown, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/one", digest_a));
     try testing.expectEqual(trusted_projects.Standing.trusted, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/two", digest_b));
 }
@@ -82,7 +82,7 @@ test "trusting a folder, or taking one back, keeps what another zigame trusts at
         file: []const u8,
 
         pub fn run(self: @This(), own: std.Io) !void {
-            if (!trusted_projects.forget(std.heap.page_allocator, own, self.file, "/home/me/mine")) return error.NotWritten;
+            if (!try trusted_projects.forget(std.heap.page_allocator, own, self.file, "/home/me/mine")) return error.NotWritten;
         }
     };
     var other = trusted_projects.List.init(allocator);

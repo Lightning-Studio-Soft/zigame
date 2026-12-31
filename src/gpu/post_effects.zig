@@ -283,7 +283,7 @@ pub const PostEffects = struct {
 
     /// The passes that read motion vectors, for a project with or without a
     /// `rendering.resolution` block. `run` makes them; public so a test can
-    /// compile both (`d3d12_fxc_pipelines_tests.zig`).
+    /// compile both (`d3d12_fxc_frame_tests.zig`).
     pub fn movingPasses(self: *PostEffects, follows_all: bool) MovingPasses {
         const slot = &self.moving[@intFromBool(follows_all)];
         if (slot.* == null) slot.* = MovingPasses.create(self.device, self.layout, follows_all);

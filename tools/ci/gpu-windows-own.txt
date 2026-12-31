@@ -4,7 +4,7 @@
 # too, as can a run by hand with `windows_full`, which takes hours. One `-Dtest-filter` word a
 # line: a module of src/ and a dot (`package.`), or a test file (`gpu.headless_tests`);
 # tools/ci/gpu_windows_own_test.sh checks each names one that such a run has the time for:
-# gpu.d3d12_fxc_pipelines_tests takes over an hour there, so only the nightly run has it.
+# the gpu.d3d12_fxc_*_tests take over an hour there, so only the nightly run has them.
 gpu.headless_tests
 gpu.device_tests
 gpu.surface_format_tests

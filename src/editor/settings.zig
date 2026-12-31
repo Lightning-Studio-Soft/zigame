@@ -182,13 +182,28 @@ pub const Store = struct {
     }
 
     /// Write what `current` changed since it was last read or saved. What
-    /// another editor or a command wrote meanwhile stays in the file.
+    /// another editor or a command wrote meanwhile stays in the file. It runs on
+    /// every frame, so it waits for nobody who is writing: a later frame does it.
     pub fn save(self: *Store) void {
+        self.write(false);
+    }
+
+    /// `save` for who has no later frame: it waits for its turn. Whether the file has it all now.
+    pub fn saveAndWait(self: *Store) bool {
+        self.refused = null;
+        self.write(true);
+        return std.meta.eql(self.current, self.saved);
+    }
+
+    fn write(self: *Store, waits: bool) void {
         if (std.meta.eql(self.current, self.saved)) return;
         if (self.refused) |refused| if (std.meta.eql(self.current, refused)) return;
         const path = self.path orelse return;
         const io = threaded_io.io();
-        var turn: whole_file.Turn = .take(io, path);
+        var turn = (if (waits) whole_file.Turn.take(io, path) else whole_file.Turn.takeNow(io, path)) catch |err| {
+            if (waits) log.warn("settings: {s} not written ({s})", .{ path, @errorName(err) });
+            return;
+        };
         defer turn.end(io);
         self.hearOthers();
         const json = encode(self.allocator, self.onTopOf(io, path)) catch |err| {
@@ -255,8 +270,7 @@ pub const Store = struct {
 
     /// Save pending changes and release the path.
     pub fn deinit(self: *Store) void {
-        self.refused = null;
-        self.save();
+        _ = self.saveAndWait();
         if (self.path) |path| self.allocator.free(path);
         self.path = null;
     }

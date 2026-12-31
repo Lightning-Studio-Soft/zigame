@@ -4,6 +4,7 @@
 pub const plane = @import("plane.zig");
 pub const surface = @import("surface.zig");
 pub const ripples = @import("ripples.zig");
+pub const chop = @import("chop.zig");
 pub const wading = @import("wading.zig");
 pub const drops = @import("drops.zig");
 pub const system = @import("system.zig");
@@ -19,6 +20,7 @@ test {
     _ = plane;
     _ = surface;
     _ = ripples;
+    _ = chop;
     _ = wading;
     _ = drops;
     _ = system;

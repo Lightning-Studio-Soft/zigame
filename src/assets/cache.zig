@@ -389,6 +389,8 @@ pub const AssetCache = struct {
     /// own signature, so a hot reload — or a model that finished loading after
     /// its placeholder was drawn — rebuilds them and nothing else does.
     generation: u32 = 0,
+    /// Counts the models let go: what was made of one, and is found by its buffers, is void then and not before (`gpu/fur_maps.zig`).
+    models_gone: u32 = 0,
     /// Synchronous unless a host asked for the background (`setLoading`).
     loading: Loading = .synchronous,
     /// While somebody only wants to know what a scene is drawn through
@@ -1025,6 +1027,7 @@ pub const AssetCache = struct {
     /// nothing at all, and the rest take one.
     fn destroyBoxed(self: *AssetCache, comptime T: type, boxed: ?*T) void {
         const value = boxed orelse return;
+        if (T == MeshAsset) self.models_gone +%= 1;
         if (T == Texture) value.deinit() else if (T != MaterialValue) value.deinit(self.allocator);
         self.allocator.destroy(value);
     }

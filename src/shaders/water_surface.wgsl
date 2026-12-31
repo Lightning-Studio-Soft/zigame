@@ -95,6 +95,33 @@ fn water_deep(place: vec3<f32>) -> f32 {
 
 const WATER_STEPS: u32 = 48u;
 const WATER_HALVINGS: u32 = 7u;
+/// Near enough: a quarter of what a pixel covers of the surface.
+const WATER_NEAR_ENOUGH: f32 = 0.25;
+
+/// Metres along `path` to the surface, for an eye outside of all its waves that looks
+/// down (or up) more steeply than they `rises`, metres a metre of the way: such a ray meets
+/// them once, wherever it is, so nothing has to be searched. From where the water would be at
+/// rest, by how far off that is and how fast it nears: two or three looks in place of
+/// thirteen, and one where the water is at rest.
+fn water_straight_to(path: WaterPath, rises: f32) -> f32 {
+    let down = path.way_water.y;
+    let enough = WATER_NEAR_ENOUGH / (abs(down) + rises);
+    var at = -path.from_water.y / down;
+    var over = water_over(path, at);
+    var rate = down;
+    for (var i: u32 = 0u; i < 6u; i = i + 1u) {
+        let step = -over / rate;
+        let next = at + step;
+        if (abs(step) < enough * water_pixel(next)) {
+            return next;
+        }
+        let there = water_over(path, next);
+        rate = clamp((there - over) / step, down - rises, down + rises);
+        at = next;
+        over = there;
+    }
+    return at - over / rate;
+}
 
 /// Metres along `path` to where it first comes through the surface, and .y whether
 /// from below. .x is less than 0 where it does not before `limit`.
@@ -113,11 +140,20 @@ fn water_meets(path: WaterPath, limit: f32) -> vec2<f32> {
     if (low >= end) {
         return nowhere;
     }
+    let rises = water_data.lens.w * length(path.way_water.xz);
+    // A file's own surface may have a wall in it, and is searched for.
+    let is_known = water_data.forward.w > 0.0;
+    let from_over = path.from_water.y > water_data.reach.w && path.way_water.y < 0.0;
+    let from_under = path.from_water.y < -water_data.reach.z && path.way_water.y > 0.0;
+    if (is_known && (from_over || from_under) && abs(path.way_water.y) > 1.02 * rises) {
+        let found = water_straight_to(path, rises);
+        return select(nowhere, vec2<f32>(found, select(0.0, 1.0, from_under)), found >= low && found < end);
+    }
     var before = water_over(path, low);
     let side = select(-1.0, 1.0, before >= 0.0);
     before = before * side;
     // No faster than this does it come nearer.
-    let nears = water_data.lens.w * length(way.xz) - side * way.y;
+    let nears = rises - side * way.y;
     if (nears <= 0.0) {
         return nowhere;
     }
@@ -146,8 +182,13 @@ fn water_meets(path: WaterPath, limit: f32) -> vec2<f32> {
     if (after > 0.0) {
         return nowhere;
     }
-    // Where the line between both ends crosses it, and every third time their middle.
+    // Where the line between both ends crosses it, and every third time their middle, until
+    // one of them is so near that no pixel tells.
+    let enough = select(0.0, WATER_NEAR_ENOUGH * water_pixel(low) / (abs(path.way_water.y) + rises), is_known);
     for (var i: u32 = 0u; i < WATER_HALVINGS; i = i + 1u) {
+        if ((high - low) * min(before, -after) <= enough * (before - after)) {
+            break;
+        }
         let share = select(clamp(before / max(before - after, 1e-9), 0.04, 0.96), 0.5, i % 3u == 2u);
         let middle = mix(low, high, share);
         let there = side * water_over(path, middle);

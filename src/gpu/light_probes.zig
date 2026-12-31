@@ -28,6 +28,7 @@ const trace_visit = @import("trace_visit.zig");
 const path_tracer = @import("path_tracer.zig");
 const gpu_types = @import("gpu_types.zig");
 const environment_maps = @import("environment_maps.zig");
+const LampNumbers = @import("lamp_numbers.zig").LampNumbers;
 const light_picture = @import("light_picture.zig");
 const ProbeLight = @import("probe_light.zig").ProbeLight;
 const env_uniforms = @import("../environment/uniforms.zig");
@@ -75,6 +76,8 @@ pub const Shape = struct {
     coarsest: u32 = 4,
     /// How those texels ask.
     asks: light_picture.Asks = .{},
+    /// Whether a toon surface keeps its tinted shadow side only where light gets round to (docs/RENDERING.md -> "Toon shading"), or wherever it is.
+    toon_follows: bool = true,
 
     /// The most groups there are in a round of one frame.
     fn room(self: Shape) u32 {
@@ -97,6 +100,8 @@ pub const Shape = struct {
     /// The sides of the texture for what they know of light (`probe_light.zig`): two
     /// pictures a probe, and a row of means below for each row of them.
     fn knownTexels(self: Shape) [2]u32 {
+        // `probe_has` has as many words, and there a probe has its lamps' shares behind its light (`PROBE_HELD` in light_probe_show.wgsl).
+        comptime std.debug.assert(2 * light_texels * light_texels + 1 + LampNumbers.count / 4 <= light_texels * (2 * light_texels + 1));
         const rows = self.size[2] * self.levels;
         return .{ self.size[0] * self.size[1] * light_texels, rows * (2 * light_texels + 1) };
     }
@@ -105,7 +110,7 @@ pub const Shape = struct {
     pub fn texels(self: Shape) [2]u32 {
         const rows = self.size[2] * self.levels;
         return .{
-            @max(self.size[0] * self.size[1] * light_texels, self.size[0] / 2 * self.size[1] * reach_texels, table_side + 2 * self.size[0] * self.size[1]),
+            @max(self.size[0] * self.size[1] * light_texels, self.size[0] / 2 * self.size[1] * reach_texels, table_side + (2 + LampNumbers.count / 4) * self.size[0] * self.size[1]),
             self.lightTop() + rows * 2 * light_texels + rows * reach_texels,
         };
     }
@@ -136,8 +141,10 @@ const rays_in_group = 64;
 /// `vec2<u32>` of `probe_memory` a pair needs, and bytes of a probe's guide and
 /// of its `ProbePlace`.
 const memory_words = 4 * light_texels * light_texels + reach_texels * reach_texels;
-const guide_bytes = 128;
-const place_bytes = 176;
+const guide_bytes = 128 + 4 * @as(u64, LampNumbers.count);
+pub const place_bytes = 176;
+/// What a ray tells beside its light (`probe_ray_tells`).
+const ray_tells_bytes = 4;
 
 /// Rounds a pair of probes learns with much weight on the new, so that light
 /// gets around (`PROBE_QUICK`), and how many more it learns for smoothness. Then
@@ -700,7 +707,7 @@ pub const LightProbes = struct {
             .known = known,
             .frame = compute.createUniformBuffer(device, "probe_frame", std.mem.asBytes(&std.mem.zeroes(Frame))),
             .work = storage(device, "probe_work", room / 2 * @sizeOf(Work)),
-            .rays = storage(device, "probe_rays", room * rays_in_group * 16),
+            .rays = storage(device, "probe_rays", room * rays_in_group * (16 + ray_tells_bytes)),
             .memory = storage(device, "probe_memory", room / 2 * memory_words * 8),
             .places = storage(device, "probe_places", @as(u64, shape.probes()) * place_bytes),
             .guides = storage(device, "probe_guides", @as(u64, shape.probes()) * guide_bytes),
@@ -780,7 +787,7 @@ pub const LightProbes = struct {
     /// Bytes of GPU memory the probes hold.
     pub fn byteCount(self: *const LightProbes) u64 {
         const room: u64 = self.room;
-        return @as(u64, self.sides[0]) * self.sides[1] * 8 + self.known.byteCount() + room / 2 * @sizeOf(Work) + room * rays_in_group * 16 + room / 2 * memory_words * 8 +
+        return @as(u64, self.sides[0]) * self.sides[1] * 8 + self.known.byteCount() + room / 2 * @sizeOf(Work) + room * rays_in_group * (16 + ray_tells_bytes) + room / 2 * memory_words * 8 +
             @as(u64, self.shape.probes()) * (place_bytes + guide_bytes);
     }
 
@@ -2115,4 +2122,5 @@ pub const LightProbes = struct {
 
 test {
     _ = @import("light_probes_tests.zig");
+    _ = @import("lamp_numbers.zig");
 }

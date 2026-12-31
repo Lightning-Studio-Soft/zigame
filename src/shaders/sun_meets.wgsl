@@ -95,7 +95,7 @@ fn sun_normal_at(place: vec3<f32>, handed: vec3<f32>) -> vec3<f32> {
 
 /// Where the point beside the surface of `normal` at `place` lies in cascade `index` of the sun's map.
 fn sun_meets_at(index: u32, place: vec3<f32>, normal: vec3<f32>) -> SunMeetsAt {
-    let params = shadow_data.cascade_params[index];
+    let params = cascade_params(index);
     // The map's axes, and not the light's: a kept map is some of a texel behind a light that turns.
     let to_map = shadow_data.cascade_view_proj[index];
     let deeper = dot(normal, vec3<f32>(to_map[0].z, to_map[1].z, to_map[2].z)) * params.y;
@@ -141,7 +141,7 @@ fn sun_meets_read(uv: vec2<f32>, layer: i32, depth: f32, tent: i32, low: bool) -
 /// How much deeper the surface of `normal` lies a texel further on, in the map's own depth, whichever side of it is drawn. `deeper`
 /// is what a metre along the normal adds.
 fn sun_meets_slope(index: u32, normal: vec3<f32>, deeper: f32) -> vec2<f32> {
-    let params = shadow_data.cascade_params[index];
+    let params = cascade_params(index);
     let to_map = shadow_data.cascade_view_proj[index];
     let lit_side = select(normal, -normal, deeper > 0.0);
     let across = vec2<f32>(dot(lit_side, vec3<f32>(to_map[0].x, to_map[1].x, to_map[2].x)), -dot(lit_side, vec3<f32>(to_map[0].y, to_map[1].y, to_map[2].y)));
@@ -153,7 +153,7 @@ fn sun_meets_slope(index: u32, normal: vec3<f32>, deeper: f32) -> vec2<f32> {
 /// Where a texel covers more of the surface than a door is thick, that ground begins half a texel from the point, and it takes seven
 /// tenths, and more than half. Of a surface so aslant that a texel covers more of it than a wall (`SUN_MEETS_WALL`) it says nothing.
 fn sun_meets_seen(index: u32, place: vec3<f32>, normal: vec3<f32>, deeper: f32) -> f32 {
-    let params = shadow_data.cascade_params[index];
+    let params = cascade_params(index);
     let sure = smoothstep(0.5, 1.0, SUN_MEETS_WALL * abs(deeper) / params.x);
     let fine = smoothstep(0.5, 1.0, SUN_MEETS_MOST * abs(deeper) / params.x);
     if (sure <= 0.0) {

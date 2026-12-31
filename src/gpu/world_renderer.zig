@@ -67,6 +67,7 @@ const gpu_types = @import("gpu_types.zig");
 const constants = @import("constants.zig");
 const forward = @import("forward_pipeline.zig");
 const shadow = @import("shadow_system.zig");
+const LampNumbers = @import("lamp_numbers.zig").LampNumbers;
 const light_picture = @import("light_picture.zig");
 const shadow_contact = @import("shadow_contact.zig");
 const scene_mod = @import("../scene/scene.zig");
@@ -849,6 +850,7 @@ pub const WorldRenderer = struct {
     light_picture: ?light_picture.LightPicture = null,
     /// Whose each of the frame's lights is, in their order. In the frame's arena.
     light_entities: []const Entity = &.{},
+    lamp_numbers: LampNumbers = .{},
     /// What `cull_reach` lists: the sun, and the spot and point lights with a map
     /// (`shadow_atlas.Atlas` has room for its own). The last is the map from
     /// above (`world_downfall.zig`).
@@ -1047,6 +1049,7 @@ pub const WorldRenderer = struct {
         // Its threads read what is released below, and make what is lent to them.
         self.bounced.behind.deinit(self);
         self.pipeline.builder.deinit();
+        self.lamp_numbers.deinit(self.allocator);
         self.frame_clock.deinit();
         self.assets.deinit();
         for (&self.meshes) |*slot| {
@@ -1323,8 +1326,9 @@ pub const WorldRenderer = struct {
         self.follows_all = settings.resolution != null or self.assets.prepare.scatter;
         world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
         const sun = world_lighting.castingSun(world);
-        self.pipeline.soft_sun = sun.penumbraPerMetre() > 0;
-        if (self.pipeline.soft_sun) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
+        const has_size = sun.penumbraPerMetre() > 0;
+        self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
+        if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
         self.warmUp();
     }
 
@@ -1544,7 +1548,7 @@ pub const WorldRenderer = struct {
         self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
         try self.prepareOcclusion(world, view_proj, camera.position());
         var environment_uniforms = env_uniforms.disabled;
-        try bounced_light.begin(self, if (environment) |component| quality.bounces(component.bounced_light) else .off);
+        try bounced_light.begin(self, world, if (environment) |component| quality.bounces(component.bounced_light) else .off);
         if (self.bounced.behind.coming != null) self.frame_rate.leaveOut(self);
         // Traced paths have that light by themselves, but not what a reflection probe shows.
         const shades = self.bounced.used != null and (self.capturing or self.path_traced == null);
@@ -1604,6 +1608,7 @@ pub const WorldRenderer = struct {
             if (air == null) self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, maps.brdf_lut, maps.generation);
             environment_uniforms = env_uniforms.pack(value, &maps.sh, environment_maps_mod.max_lod, maps.hdri_ready);
             bounced_light.describe(self, &environment_uniforms);
+            environment_uniforms.probe_toon = bounced_light.toonTold(self, data.gpu_lights[0..data.light_count], if (shades) .{ size.width, size.height } else null);
             if (shades) {
                 environment_uniforms.probe_picture = bounced_light.pictureTold(self, .{ size.width, size.height });
                 environment_uniforms.probe_air = bounced_light.airTold(self, &.{ .view = view, .projection = proj, .eye = camera_view.position, .forward = camera_view.forward, .reach = 0 }, .{ size.width, size.height });
@@ -1784,6 +1789,7 @@ pub const WorldRenderer = struct {
         try self.collectStrips(arena, world, camera.position());
         const translucent_plan = try self.planTranslucent(arena);
         errdefer self.shadow_maps.forget();
+        self.fur_cache.bind(self, &frame, .{ camera.position()[0], camera.position()[1], camera.position()[2] });
         try self.planShadowMaps(arena, &frame, if (environment) |value| value.shadow_memory else components.environment_mod.default_shadow_memory);
         self.pipeline.planSunBlocks(&frame, if (self.shadow_maps.work) |*work| &work.sun else null);
         world_air.drewSun(self, &frame);
@@ -1951,6 +1957,7 @@ pub const WorldRenderer = struct {
         self.translucent_passes = 0;
         const water_lens = scene_camera.projectionMatrix(aspect);
         const water_scene: world_water.Scene = .{ .picture = picture_view, .width = size.width, .height = size.height, .hdr = hdr, .view_proj = scene_view_proj, .lens = water_lens, .from_clip = zm.inverse(env_uniforms.skyProjection(view, water_lens)), .eye = camera_view.position, .forward = camera_view.forward, .lights = data.gpu_lights[0..data.light_count] };
+        self.pipeline.water.detail = quality.water();
         world_water.begin(self, water_scene);
         if (!one_pass) for (steps) |step| switch (step) {
             .meshes => |range| {
@@ -2695,6 +2702,7 @@ test {
     _ = @import("toon_render_tests.zig");
     _ = @import("outline_render_tests.zig");
     _ = @import("fur_render_tests.zig");
+    _ = @import("fur_own_shadow_tests.zig");
     _ = @import("face_shading_render_tests.zig");
     _ = @import("stylized_post_render_tests.zig");
     // The art styles, each rendered and told apart (docs/RENDERING.md -> "Art styles").
@@ -2704,7 +2712,11 @@ test {
     _ = @import("play_look_render_tests.zig");
     _ = @import("mesh_order_render_tests.zig");
     // Every pipeline built on Direct3D 12 through FXC (docs/RENDERING.md -> "Traps").
-    _ = @import("d3d12_fxc_pipelines_tests.zig");
+    _ = @import("d3d12_fxc_lit_tests.zig");
+    _ = @import("d3d12_fxc_surface_tests.zig");
+    _ = @import("d3d12_fxc_water_tests.zig");
+    _ = @import("d3d12_fxc_fur_tests.zig");
+    _ = @import("d3d12_fxc_frame_tests.zig");
     // A second renderer on one device compiles nothing the first has
     // (docs/RENDERING.md -> "Pipelines made once a device").
     _ = @import("pipeline_share.zig");
