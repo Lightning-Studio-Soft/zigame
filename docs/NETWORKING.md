@@ -186,7 +186,7 @@ nor an address another process can use. No handle travels in the channel header.
 ### Optional Steam runtime
 
 Build the desktop player with `tools/zig build zigame -Dsteam=true -Doptimize=ReleaseFast`.
-The standard build has no Steam integration. This option provides startup, callbacks
+Steam loading is off by default. This option provides startup, callbacks
 and the local player's identity. Invites and relayed matches are separate features.
 
 1. The game maker accepts Valve's [SDK access agreement](https://partner.steamgames.com/documentation/sdk_access_agreement)
@@ -217,13 +217,14 @@ The window runs callbacks once per frame and shuts down Steam on exit. After
 initialization is attempted the library stays loaded until the process exits.
 A missing or incompatible runtime gives
 one log line and the game continues offline. Scripts can read the startup result
-without trying to connect. Keep account data out of the simulation and logs.
+without trying to connect. Every build provides the same query, including
+the browser. Keep account data out of the simulation and logs.
 
 ```lua
-local steam = zigame.net.steam and zigame.net.steam()
-if steam and steam.ready then
+local steam = zigame.steam.player()
+if steam.ready then
     -- steam.name and steam.id (a decimal string) belong to this player.
-elseif steam then
+else
     -- steam.reason explains why this session is offline.
 end
 ```

@@ -395,10 +395,6 @@ pub fn writeUnclaimed(writer: *std.Io.Writer, kind: Kind, name: []const u8) std.
 
 fn rows(comptime keys: Keys) []const Feature {
     const mod = keys.mod;
-    const steam_docs = if (@import("steam_settings.zig").enabled)
-        [_]Section{.{ .file = "NETWORKING.md", .heading = "Optional Steam runtime" }}
-    else
-        [_]Section{};
     return &[_]Feature{
         // ── Make a game ─────────────────────────────────────────────────────
         .{
@@ -1329,12 +1325,13 @@ fn rows(comptime keys: Keys) []const Feature {
             .how = "Ask the agent to make the game ready for it, and try it on one computer first. In a terminal, zigame net host <project> opens a match on your computer and zigame net join <project> <address>:<port> joins it; zigame serve <project> is for a server of your own.",
             .needs = &.{.agent},
             .ask = "Make this a game for four players over the internet, and test it.",
-            .also = "online multiplayer multi player network networking netcode friends friend server servers dedicated host hosting join lan party mmo massively lobby matchmaking internet play together players people many leaderboard version versions another update refused share shared scores chat voice talk microphone",
+            .also = "online multiplayer multi player network networking netcode friends friend server servers dedicated host hosting join lan party mmo massively lobby matchmaking internet play together players people many leaderboard version versions another update refused share shared scores chat voice talk microphone steam zigame.steam.player",
             .doc = .{ .file = "NETWORKING.md", .heading = "Playing over the network: the doors" },
-            .more_docs = &([_]Section{
+            .more_docs = &.{
                 .{ .file = "NETWORKING.md", .heading = "A dedicated server" },
                 .{ .file = "NETWORKING.md", .heading = "Two versions that meet" },
-            } ++ steam_docs),
+                .{ .file = "NETWORKING.md", .heading = "Optional Steam runtime" },
+            },
             .commands = &.{ "net_simulate", "net_status", "get_net_settings", "set_net_settings" },
             .recipes = &.{"netcode"},
             .components = &.{"Network"},

@@ -2016,6 +2016,13 @@ character: both halves of a split screen draw the same.
 | `zigame.tilemap.world_to_cell(entity, {x, y, z})` | `{col, row}` under a world point, or `nil` |
 | `zigame.tilemap.cell_to_world(entity, col, row)` | the world position of a cell, or `nil` |
 
+## Steam player
+
+`zigame.steam.player()` works in every build. A [Steam player](NETWORKING.md#optional-steam-runtime)
+returns `{ready = true, id = "...", name = "..."}` for the local player. Keep the
+decimal ID as a string. When offline, in a browser or without runtime support,
+the answer is `{ready = false, reason = "..."}`. Steam loading is off by default.
+
 ## Playing over the network
 
 Two players on one network connection, and what a script may ask; the models, the rows that host
@@ -2028,7 +2035,6 @@ and join without a script, and who may open a connection are docs/NETWORKING.md:
 | `zigame.net.leave()` | leave the match |
 | `zigame.net.state()` | how the match stands: `"offline"`, `"joining"`, `"waiting"` for players, `"playing"`, `"refused"` or `"stopped"` |
 | `zigame.net.note()` | the match's last words, for a player to read (which side has to update the game, who left), or `nil` |
-| `zigame.net.steam()` | Only in a [Steam build](NETWORKING.md#optional-steam-runtime). Returns `ready` and either the local player's `id` (decimal string) and `name` or an offline `reason`. Check that the function exists first. |
 | `zigame.net.is_networked()` / `zigame.net.is_host()` | whether there is a match, running or not, and whether this side decides (true offline) |
 | `zigame.net.role()` | `"offline"`, `"host"` or `"client"` |
 | `zigame.net.model()` | the match's netcode (`"state_sync"`…), or `nil` offline |

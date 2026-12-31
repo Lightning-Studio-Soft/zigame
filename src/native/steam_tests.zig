@@ -13,12 +13,12 @@ const strings = std.testing.expectEqualStrings;
 const relative = "runtime/" ++ config.file_name;
 const valid = "{\"app_id\":12345,\"directory\":\"runtime\"}";
 
-test "Steam settings: only a Steam player carries the extra help link" {
+test "Steam settings: all builds explain the player table" {
     const online = @import("../project/features.zig").find("online") orelse return error.MissingFeature;
     for (online.more_docs) |section| {
-        if (std.mem.eql(u8, section.heading, "Optional Steam runtime")) return expect(service.enabled);
+        if (std.mem.eql(u8, section.heading, "Optional Steam runtime")) return;
     }
-    try expect(!service.enabled);
+    return error.MissingSteamHelp;
 }
 
 test "Steam settings: only a positive App ID and a project directory" {
@@ -56,15 +56,16 @@ test "Steam loader: absent runtime leaves the game playable and explains why to 
     try session.loadDefaultScene();
     try session.project.setManifestKey(allocator, "steam", valid);
     if (comptime !service.enabled) {
-        try checkLua(session, "zigame.net.steam", "nil");
+        try checkLua(session, "zigame.steam.player().ready", "false");
+        try checkLua(session, "zigame.steam.player().reason", "\"This build has no Steam runtime support\"");
         return;
     }
     session.interactive_play = true;
     var client = service.Client{};
     client.start(session);
     defer client.stop(session);
-    try checkLua(session, "zigame.net.steam().ready", "false");
-    try checkLua(session, "zigame.net.steam().reason", "\"The Steam runtime is missing or cannot be loaded\"");
+    try checkLua(session, "zigame.steam.player().ready", "false");
+    try checkLua(session, "zigame.steam.player().reason", "\"The Steam runtime is missing or cannot be loaded\"");
     var line: [1024]u8 = undefined;
     try strings("The Steam runtime is missing or cannot be loaded. Continuing offline.", @import("../util/log.zig").last.take(&line));
     try session.ops().setPlayState(.playing);
@@ -196,9 +197,9 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     try equal(0, counts());
     client.start(session);
     try expect(client.lib != null);
-    try checkLua(session, "zigame.net.steam().ready", "true");
-    try checkLua(session, "zigame.net.steam().id", "\"9007199254740993\"");
-    try checkLua(session, "zigame.net.steam().name", "\"Player One\"");
+    try checkLua(session, "zigame.steam.player().ready", "true");
+    try checkLua(session, "zigame.steam.player().id", "\"9007199254740993\"");
+    try checkLua(session, "zigame.steam.player().name", "\"Player One\"");
     for (0..3) |_| client.pump();
     try equal(10300, counts());
     client.stop(session);
@@ -206,7 +207,7 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     client.stop(session);
     try equal(10301, counts());
     try expect(client.lib != null);
-    try checkLua(session, "zigame.net.steam().ready", "false");
+    try checkLua(session, "zigame.steam.player().ready", "false");
     finishFixture(&client, session);
 
     result(3);
