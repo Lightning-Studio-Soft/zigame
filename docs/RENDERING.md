@@ -5529,7 +5529,7 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
     it is a step of its own from the flame: it has a flame's light much too strong there. While both lost as much, a pillar beside its
     torch was 29 of 255 too light for a moment for who ran through a hall, whenever the finest grid came to it.
     ⚠ And it loses it until it is out, not only as long as the rays have a share by the mixed steps: a pale band ran over that pillar for who
-    walked past it, 15 of 255 within a tenth of a second.
+    walked up to it, 15 of 255 within a tenth of a second.
   - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
     chose, a hall's ceiling had an edge.
   - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand

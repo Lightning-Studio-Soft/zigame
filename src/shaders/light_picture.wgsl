@@ -1645,8 +1645,9 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // probe, and the sky would light a pixel of a dark tunnel.
     let borrows = within && light.w <= 0.0 && mine.w > 0.0;
     let found = select(light.rgb / max(light.w, 1.0e-20), mine.rgb, borrows);
-    // Beside a flame less of what the probes say stays. ⚠ Only once a ray has found something: a texel would be black for a picture.
-    if (is_close && !thin && light.w > 0.0) {
+    // Beside a flame less of what the probes say stays, also where the wide grids' rule says how much the rays do: else there would be an edge where that
+    // one begins. ⚠ Only once a ray has found something: a texel would be black for a picture.
+    if (!thin && light.w > 0.0) {
         own.light = vec4<f32>(own.light.rgb * (f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0), own.light.w);
     }
     own.light = probe_far_kept(own.light, told.keeps);

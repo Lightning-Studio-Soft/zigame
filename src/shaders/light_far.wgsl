@@ -344,7 +344,7 @@ fn probe_far_beside(place: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / step);
         if (between && nearest.x < PROBE_FAR_BESIDE.y * probe_far_beside_step()) {
             // ⚠ Also where the rays have no share any more by the mixed steps: the wider level still has a part of the place then, and its light is much
-            // too strong so near to a flame. A pale band ran over the pillar beside a torch for who walked past, 15 of 255 within a tenth of a second.
+            // too strong so near to a flame. A pale band ran over the pillar beside a torch for who walked up to it, 15 of 255 within a tenth of a second.
             keeps = probe_far_beside_keeps(place, normal, nearest, last, near.x);
         }
         // One that is close to both has the lit one's, and says no number that means a dark one. What only loses something is close by the least
@@ -372,8 +372,8 @@ fn cs_probe_far_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     }
     let raw = textureLoad(probe_far_raw, texel, 0);
     let line = unpack2x16float(raw.w).x;
-    // Which way it faces fills three bytes of the word.
-    var faces = raw.z;
+    // Which way it faces fills three bytes of the word, the fourth has how much of the probes' light stays: all of it but beside a flame.
+    var faces = raw.z | 0xff000000u;
     var says = 0u;
     if (line > 0.0) {
         let place = probe_far_place(texel, line);
