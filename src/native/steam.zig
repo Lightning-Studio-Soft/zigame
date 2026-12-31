@@ -67,7 +67,8 @@ pub const Client = struct {
     pub fn start(self: *Client, session: *Session) void {
         if (!session.interactive_play or session.agent_run) return;
         if (session.scripts) |scripts| scripts.steam_info = &self.info;
-        self.open(session) catch |err| {
+        var message: [1024]u8 = @splat(0);
+        self.open(session, &message) catch |err| {
             const reason: []const u8 = switch (err) {
                 error.InvalidSettings => "Check the Steam App ID in project.json",
                 error.InvalidDirectory, error.PathEscapesProject => "The Steam directory must be inside the project",
@@ -80,11 +81,17 @@ pub const Client = struct {
                 else => "Steam could not start",
             };
             self.info = .{ .reason = reason };
-            log.info("{s}. Continuing offline.", .{reason});
+            var clean: [1024]u8 = undefined;
+            const detail = std.mem.trim(u8, clean[0..copyText(&clean, &message)], " .");
+            if (detail.len == 0) {
+                log.info("{s}. Continuing offline.", .{reason});
+            } else {
+                log.warn("{s}. {s}. Continuing offline.", .{ reason, detail });
+            }
         };
     }
 
-    fn open(self: *Client, session: *Session) !void {
+    fn open(self: *Client, session: *Session, message: *[1024]u8) !void {
         var arena = std.heap.ArenaAllocator.init(session.host_allocator);
         defer arena.deinit();
         const scratch = arena.allocator();
@@ -100,16 +107,15 @@ pub const Client = struct {
             const len = try std.process.executableDirPath(session.io, &exe_dir);
             break :path try std.fs.path.join(scratch, &.{ exe_dir[0..len], config.file_name });
         };
-        try self.connect(path, settings.app_id);
+        try self.connect(path, settings.app_id, message);
     }
 
-    fn connect(self: *Client, path: []const u8, app_id: u32) !void {
+    fn connect(self: *Client, path: []const u8, app_id: u32, message: *[1024]u8) !void {
         var lib = try Library.open(path);
         errdefer lib.close();
         const api = try Api.load(&lib);
-        var message: [1024]u8 = undefined;
-        switch (try initForApp(api, app_id, &message)) {
-            0 => {},
+        switch (try initForApp(api, app_id, message)) {
+            0 => message[0] = 0,
             2 => return error.NoClient,
             3 => return error.Incompatible,
             else => return error.InitFailed,
@@ -154,8 +160,20 @@ fn copyText(buffer: []u8, source: [*]const u8) usize {
     var written: usize = 0;
     while (pos < end) {
         const len = std.unicode.utf8ByteSequenceLength(source[pos]) catch 0;
-        if (len == 0 or pos + len > end or !std.unicode.utf8ValidateSlice(source[pos..][0..len])) {
+        if (len == 0 or pos + len > end) {
             pos += 1;
+            continue;
+        }
+        const code = std.unicode.utf8Decode(source[pos..][0..len]) catch {
+            pos += 1;
+            continue;
+        };
+        if (code < 32 or (code >= 127 and code <= 159) or code == 0x2028 or code == 0x2029) {
+            if (written != 0 and buffer[written - 1] != ' ') {
+                buffer[written] = ' ';
+                written += 1;
+            }
+            pos += len;
             continue;
         }
         @memcpy(buffer[written..][0..len], source[pos..][0..len]);

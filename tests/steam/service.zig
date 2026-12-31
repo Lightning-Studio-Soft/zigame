@@ -18,7 +18,11 @@ export fn testCounts() u32 {
     return starts * 10000 + frames * 100 + stops;
 }
 
-export fn SteamAPI_InitFlat(_: *[1024]u8) c_int {
+export fn SteamAPI_InitFlat(message: *[1024]u8) c_int {
+    if (result == 1) {
+        const detail = "No\r\nlic\xffence\x00ignored";
+        @memcpy(message[0..detail.len], detail);
+    }
     starts += 1;
     return result;
 }

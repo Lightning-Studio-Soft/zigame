@@ -213,4 +213,11 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     try strings("Steam started a different App ID", client.info.reason.?);
     try expect(client.lib == null);
     try equal(40302, counts());
+
+    result(1);
+    client.start(session);
+    try strings("Steam could not start", client.info.reason.?);
+    var line: [1024]u8 = undefined;
+    try strings("Steam could not start. No licence. Continuing offline.", @import("../util/log.zig").last.take(&line));
+    try equal(50302, counts());
 }
