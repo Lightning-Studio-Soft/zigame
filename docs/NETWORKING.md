@@ -154,6 +154,8 @@ This adds no discovery or relay service to the engine.
    `net.transport.Handle` with that connection. Refuse excess connections (32 at once).
    On disconnect call `endpoint.retire(handle)`. A reconnect always gets a new handle.
    Keep the original handle on queued packets, even if a native socket number is reused.
+   Retire silent connections yourself. A refused or timed-out game peer does
+   not close its underlying service connection automatically.
 3. Implement `Provider.Callbacks`. In `poll(ctx, endpoint)` process a bounded batch of
    connection events. Return false on permanent service loss. In `receive(ctx)` return
    one `.{ .from = handle, .bytes = message }` valid until the next call, or null when
