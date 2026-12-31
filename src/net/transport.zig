@@ -53,7 +53,7 @@ pub const Address = union(enum) {
     pub fn format(self: Address, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         switch (self) {
             .hub => |index| try writer.print("hub:{d}", .{index}),
-            .provider => |handle| try writer.print("provider:{d}", .{@intFromEnum(handle)}),
+            .provider => |handle| try writer.print("provider:{d}", .{@backingInt(handle)}),
             .ip => |address| try address.format(writer),
             .ws => |address| try writer.print("ws://{f}", .{address}),
         }

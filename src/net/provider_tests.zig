@@ -83,6 +83,7 @@ test "provider: bounded poll, whole datagrams, fresh handles and close" {
     var bytes: [wire.max_datagram + 1]u8 = @splat(42);
     const old = second.remote();
     try expect(!old.eql(.{ .ip = .{ .ip4 = .loopback(1) } }));
+    try expect(!old.eql(.{ .ws = .{ .ip4 = .loopback(1) } }));
     try expectError(error.NoSuchPeer, sender.send(old, "wrong endpoint"));
     try expectError(error.MessageTooLarge, sender.send(first.remote(), &bytes));
     try equal(0, network.pending());
@@ -189,10 +190,14 @@ fn runMatch(model: live.Model, disappear: bool) !void {
         _ = host.advance(0);
     } else host.netLeave();
     try equal(1, first.closes);
-    for (0..40) |_| {
+    // A clean goodbye arrives before the timeout. Losing the service is
+    // silent, so only the clock can end that match.
+    for (0..10) |_| {
         _ = client.advance(1.0 / 60.0);
         network.advanceMicros(16_667);
     }
+    try equal(!disappear, client.net_live.?.stopped);
+    if (disappear) _ = client.advance(0.6);
     try expect(client.net_live.?.stopped);
     client.netLeave();
     host.netLeave();

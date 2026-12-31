@@ -11,7 +11,7 @@ var last: std.atomic.Value(u64) = .init(0);
 fn fresh() error{Exhausted}!Handle {
     var seen = last.load(.monotonic);
     while (seen < std.math.maxInt(u64)) {
-        seen = last.cmpxchgWeak(seen, seen + 1, .monotonic, .monotonic) orelse return @enumFromInt(seen + 1);
+        seen = last.cmpxchgWeak(seen, seen + 1, .monotonic, .monotonic) orelse return @fromBackingInt(@intCast(seen + 1));
     }
     return error.Exhausted;
 }
