@@ -127,17 +127,61 @@ native one is checked the same way.
 
 ## Transport
 
-`transport.Transport` is one vtable — `send(to, bytes)`, a non-blocking `receive(buffer)`,
-`address()` — over datagrams of at most 1200 bytes, delivered whole or not at all. Nothing
-above it retries, orders or acknowledges.
+`transport.Transport` is one vtable with `send(to, bytes)`, a non-blocking
+`receive(buffer)`, `address()` and optional `poll()` and `close()` callbacks.
+Each datagram arrives whole or is lost. The limit is 1,200 bytes.
+The channels above it handle retries, ordering and acknowledgements.
 
 | implementation | what it is for |
 | --- | --- |
 | `SimNetwork` | N endpoints in one process with the wire you describe: `latency_ms`, `jitter_ms` (uniform either way), `loss_percent`, `duplicate_percent`, `reorder_percent` (held back one more latency), `bandwidth_bytes_per_second` (a datagram waits for the link before its latency starts). Everything random comes from one PRNG seed, and the clock is `advance(ms)` — the same seed and calls are the same deliveries on every machine. With no conditions it is a loopback |
 | `Udp` | a socket bound with `std.Io.net` (`0.0.0.0:<port>`, 0 for any free one); a reader thread of its own (a separate `Io.Threaded` so `destroy` can join safely) blocks on it, drops oversized or truncated datagrams, survives transient socket errors, and fills a 256-slot ring the owning thread drains once per frame; closing wakes the reader with an empty datagram to its own address. A single-threaded build (the browser) has no UDP |
 | `Ws` | WebSocket: `listen` (a host taking joiners) or `connect` (a joiner), one binary message a datagram ([The browser transport](#the-browser-transport)); a single-threaded build has none |
-| `Mux` | up to four transports as one: sends by the address's kind (`ip` or `ws`), receives from each in turn — a host's UDP socket and WebSocket listener |
+| `Provider` | connections an outside service makes for the game, identified by local handles |
+| `Mux` | up to four transports, one per address kind. Sends by kind and receives from each in turn. A host can take UDP, WebSocket and provider connections in one match |
 | `web.net.Browser` | the page's WebSocket, whose bytes the page moves through the module's exports (docs/WEB.md -> "Joining a match") |
+
+### Writing a provider
+
+A native host imports `const net = @import("zigame").net;` and can bring its
+own datagram service. The service opens and authenticates
+connections. The engine handles the same handshake, channels and sync models as on UDP.
+This adds no discovery or relay service to the engine.
+
+1. Allocate one `net.Provider` per endpoint off the stack. Call
+   `try endpoint.init(context, &callbacks)`. Keep all three alive and in place through
+   the match. Callbacks run on the session thread and must return without waiting.
+2. For every new connection call `try endpoint.accept()` and store the returned
+   `net.transport.Handle` with that connection. Refuse excess connections (32 at once).
+   On disconnect call `endpoint.retire(handle)`. A reconnect always gets a new handle.
+   Keep the original handle on queued packets, even if a native socket number is reused.
+   Retire silent connections yourself. A refused or timed-out game peer does
+   not close its underlying service connection automatically.
+3. Implement `Provider.Callbacks`. In `poll(ctx, endpoint)` process a bounded batch of
+   connection events. Return false on permanent service loss. In `receive(ctx)` return
+   one `.{ .from = handle, .bytes = message }` valid until the next call, or null when
+   empty. Keep native queues bounded. In `send(ctx, handle, bytes)` send or copy the
+   whole datagram before returning. Use unreliable delivery. In `close(ctx)` let
+   accepted sends, including the final goodbye, leave before releasing the
+   connections. Arrange this without blocking the session thread.
+4. Pass `endpoint.transport()` to `net.Live.host` or `net.Live.join` with null for the UDP socket.
+   For a join, the destination is `.{ .provider = host_handle }` from the **joiner's**
+   connection table. A host may instead put the transport into a `net.transport.Mux`
+   beside its sockets. Keep the mux in place too. See `src/net/provider_tests.zig`.
+
+`Live.advance` polls once per frame before draining. A host driving `NetSession`
+directly calls `transport.poll()` once before its first update each frame.
+The adapter reads at most 256 messages
+per frame and holds at most 256. It stops reading when full. It rejects sends over
+1,200 bytes and drops oversized receives whole. Retirement stops sends immediately.
+The adapter accepts final packets from up to 32 retiring connections during one
+poll. Those and already queued packets keep the old handle, never a new one.
+`Live.destroy` sends goodbye before closing. Failed poll closes
+only that provider, and silent peers time out as on UDP. Close the endpoint yourself
+if setup fails. A second close does nothing.
+
+`net_status` prints `provider:42` for a local handle. It is neither an account number
+nor an address another process can use. No handle travels in the channel header.
 
 ## Channels
 
@@ -1514,7 +1558,7 @@ the host's frames replay its digest at every tick. Ten minutes of it, beside the
 | `zigame net host <dir> [--port N] [--ws-port N] [--model lockstep\|rollback\|state_sync] [--players N] [--delay N] [--headless] [--seconds N]` | host a match on this machine: binds UDP `--port` (4242; 0 for any free one), prints what the others type to join (this machine's own address and the port) and, with `--ws-port`, takes WebSocket joiners there too (a browser page; [below](#the-browser-transport)), the window (or `--headless`) waits until `--players` (2) have joined, then the game runs. The person's command: it opens a socket (docs/PRIVACY.md) |
 | `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one, by the host's address and its port (one without a port is refused) — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
 | `zigame serve <dir> [--port N] [--bind ADDR] [--max-players N] [--seconds N]` | a dedicated server: state sync with no player of its own, headless, up to 16 joiners who come and go ("A dedicated server", below). The person's command: it opens a socket |
-| `net_status` (tool), `/net_status` | the live match: role, model (empty on a joiner until the host's welcome names it), address (and `ws_address`, the `ws://` address a page joins, on a host with `--ws-port`; empty otherwise), players with their round trips and `transport` (`udp`, `ws`, or `sim` in the harness), the tick, the delay, rollbacks / re-simulated ticks or stalls, bytes each way, a desync tick, and the last thing that happened; in state sync a client's corrections (max, mean cm) and interpolation delay and the snapshots sent or received; `NotSupported` with none |
+| `net_status` (tool), `/net_status` | the live match: role, model (empty on a joiner until the host's welcome names it), address (and `ws_address`, the `ws://` address a page joins, on a host with `--ws-port`; empty otherwise), players with their round trips and `transport` (`udp`, `ws`, `provider`, or `sim` in the harness), the tick, the delay, rollbacks / re-simulated ticks or stalls, bytes each way, a desync tick, and the last thing that happened; in state sync a client's corrections (max, mean cm) and interpolation delay and the snapshots sent or received; `NotSupported` with none |
 | `who_is_told` (tool), `zigame net told <dir>`, `/who_is_told [player]` | state sync: which player the host's rules tell of which `Replicated` thing in the open scene, and why not of the rest ("Who is told", above) |
 | `judged_shots` (tool), `/judged_shots [player]`; `--shots N` of `zigame net simulate` | state sync with `net.fair_hits`, on the host: its players' last blows, where each saw its target and where that stood, and why one did not count ("Fair hits", above) |
 | the **network pill** in the preview's status strip (tag `net-pill`) | `net: 2/2 · 306 ms · 12 rb` while a match is live on the editor's session (`waiting 1/2` before it starts, red once a peer left); a state-sync client shows its largest correction (`· 2.1 cm`), the host its clients' late inputs (`· 0 late`) |

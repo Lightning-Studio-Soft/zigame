@@ -317,6 +317,12 @@ pub const Channel = struct {
     /// reliable one never sent or sent longer than `resendAfterMs` ago, and a
     /// bare header when only an ack is owed. Answers the packets sent.
     pub fn flush(self: *Channel, now_ms: u64) (SendError || transport_mod.SendError)!u32 {
+        // A failed send loses this frame's disposable messages. Keeping
+        // them would grow the queue and replay stale input on recovery.
+        defer {
+            for (self.unreliable_pending.items) |item| self.allocator.free(item.bytes);
+            self.unreliable_pending.clearRetainingCapacity();
+        }
         var packets: u32 = 0;
         var unreliable_index: usize = 0;
         var reliable_index: usize = 0;
@@ -385,8 +391,6 @@ pub const Channel = struct {
             // loop again.
             if (carried == 0) break;
         }
-        for (self.unreliable_pending.items) |item| self.allocator.free(item.bytes);
-        self.unreliable_pending.clearRetainingCapacity();
         return packets;
     }
 

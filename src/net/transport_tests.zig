@@ -315,6 +315,23 @@ test "a mux sends through the part of the address's kind and receives from every
     }
 }
 
+test "provider: a mux routes three kinds of peer without treating a handle as a port" {
+    var udp_part: Fake = .{ .own = .{ .ip = .{ .ip4 = .loopback(42) } }, .waiting = 1 };
+    var ws_part: Fake = .{ .own = .{ .ws = .{ .ip4 = .loopback(42) } }, .waiting = 1 };
+    var service: Fake = .{ .own = .{ .provider = @fromBackingInt(42) }, .waiting = 1 };
+    var mux = transport.Mux.init(&.{ udp_part.transport_(), ws_part.transport_(), service.transport_() });
+    const all = mux.transport();
+    var buffer: [transport.max_datagram]u8 = undefined;
+    for ([_]*Fake{ &udp_part, &ws_part, &service }) |part| {
+        const packet = all.receive(&buffer) orelse return error.NothingArrived;
+        try expect(packet.from.eql(part.own));
+        try all.send(packet.from, "reply");
+        try expectEqual(1, part.sent);
+        try expect(part.last_to.?.eql(part.own));
+    }
+    try expect(all.receive(&buffer) == null);
+}
+
 test "a WebSocket address says its transport: ws:// before the endpoint" {
     var text: [64]u8 = undefined;
     const address: transport.Address = .{ .ws = .{ .ip4 = .loopback(4243) } };
