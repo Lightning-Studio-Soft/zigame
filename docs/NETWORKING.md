@@ -195,7 +195,9 @@ and the local player's identity. Invites and relayed matches are separate featur
    `"directory": "runtime"` inside `steam` to use that project folder instead.
    Include the file yourself when packaging. Use forward slashes. No system
    library search is made for the runtime.
-4. Run a trusted game in its own window. Prefer launching through Steam. For
+4. Run a trusted game in its own window. Prefer launching through Steam.
+   The player starts Steam before creating the graphics device so the
+   [overlay](https://partner.steamgames.com/doc/features/overlay) can attach. For
    a direct launch the player supplies missing SteamAppId and SteamGameId
    environment values during initialization. Valve also describes a development
    fallback, [steam_appid.txt](https://partner.steamgames.com/doc/sdk/api).

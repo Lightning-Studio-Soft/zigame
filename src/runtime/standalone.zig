@@ -410,6 +410,13 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     var window = platform.Window{ .handle = handle, .content_scale = handle.getDisplayScale() catch 1.0 };
     timeline.mark(.window, std.Io.Timestamp.now(options.io, .awake).nanoseconds);
 
+    // A watched recording is never interactive play. On a direct launch
+    // Steam needs to hook the overlay before the graphics device exists.
+    session.interactive_play = options.watch == null;
+    var service: if (steam.enabled) steam.Client else void = if (steam.enabled) .{} else {};
+    if (comptime steam.enabled) service.start(session);
+    defer if (comptime steam.enabled) service.stop(session);
+
     // The swapchain in a format the surface offers: the world's own when it
     // can (drawn straight in), else one the present pass copies the frame to.
     var gpu = device_mod.GpuDevice.initWithOptions(&window, .{
@@ -464,13 +471,6 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     // A person watches this window: every frame is drawn between the last
     // two fixed steps (docs/RENDERING.md -> "Smooth motion").
     session.present_smoothly = true;
-    // …and plays it (a watched recording is not play): the game may host or
-    // join a match when the project is trusted (`net_ops.gameNetworkRefusal`);
-    // the headless loop never does.
-    session.interactive_play = options.watch == null;
-    var service: if (steam.enabled) steam.Client else void = if (steam.enabled) .{} else {};
-    if (comptime steam.enabled) service.start(session);
-    defer if (comptime steam.enabled) service.stop(session);
     // People hold the controllers, so a local match begins on the join screen.
     session.local_people = options.watch == null;
     if (options.watch) |recording| {
