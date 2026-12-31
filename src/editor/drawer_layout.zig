@@ -178,18 +178,11 @@ pub fn laneRowWidth(lanes: usize, scale: f32) f32 {
     return columnWidthFor(field_label_max_width, lanes, scale) + laneCellsWidth(lanes);
 }
 
-/// The width a vector row's lane group is expected to get, in logical pixels:
-/// the field row minus the widest label column and the margins around the value
-/// column. A **static estimate**, used only on the first frame — the real
-/// number comes from dvui (`InspectDrawer.drawLanes` reads the group's own
-/// content rect), because the margins dvui puts around a label and an entry are
-/// not ours to predict.
-pub fn laneFieldSpace(lanes: usize) f32 {
-    _ = lanes;
-    return laneFieldSpaceIn(fieldRowWidth());
-}
-
-/// `laneFieldSpace` in a field row `row_width` logical pixels wide.
+/// The width a vector row's lane group is expected to get in a field row
+/// `row_width` logical pixels wide: a **static estimate** for the first frame
+/// only. The real number comes from dvui (`InspectDrawer.drawLanes` reads the
+/// group's own content rect): the margins dvui puts around a label and an
+/// entry are not ours to predict.
 pub fn laneFieldSpaceIn(row_width: f32) f32 {
     return row_width - field_label_max_width - 2 * value_margin;
 }

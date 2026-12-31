@@ -236,12 +236,6 @@ pub const LinkRecorder = struct {
     }
 };
 
-fn setupTags(comptime prefix: []const u8) [agent_session.provider_count][]const u8 {
-    var tags: [agent_session.provider_count][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}{d}", .{ prefix, index });
-    return tags;
-}
-
 /// Seconds after a wheel-up during which the list stays unstuck even if the
 /// scroll offset has not moved yet (dvui animates wheel scrolling).
 pub const unstick_grace_seconds: f64 = 0.5;
@@ -1630,7 +1624,6 @@ pub const ChatPane = struct {
     pub const planFirstOn = chat_composer.planFirstOn;
     const drawAgentPicker = chat_model_picker.drawAgentPicker;
     pub const historyIcon = chat_history_strip.historyIcon;
-    const pointerOver = chat_history_strip.pointerOver;
     pub const drawUndoRedo = chat_history_strip.drawUndoRedo;
     const drawStripDivider = chat_history_strip.drawStripDivider;
     pub const drawThumbnail = chat_history_strip.drawThumbnail;

@@ -240,14 +240,6 @@ pub const Row = struct {
         };
     }
 
-    /// How many bindings this action has at all — a row with none is the one
-    /// worth noticing, so it says so rather than drawing an empty line.
-    pub fn bindingCount(self: *const Row) usize {
-        var total: usize = 0;
-        for (std.meta.tags(SourceList)) |which| total += self.listConst(which).count;
-        return total;
-    }
-
     /// Whether the action is being pushed right now.
     pub fn lit(self: *const Row) bool {
         return @abs(self.value) >= lit_threshold;

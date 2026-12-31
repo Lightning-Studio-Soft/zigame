@@ -156,11 +156,6 @@ pub const Transport = struct {
     }
 };
 
-pub const SimNetwork = @import("sim_network.zig").SimNetwork;
-pub const Conditions = @import("sim_network.zig").Conditions;
-pub const Udp = @import("udp.zig").Udp;
-pub const Ws = @import("ws.zig").Ws;
-
 test {
     _ = @import("transport_tests.zig");
     _ = @import("sim_network.zig");

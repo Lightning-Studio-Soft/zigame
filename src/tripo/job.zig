@@ -24,8 +24,6 @@ pub const root_dir = "art/tripo";
 pub const budget_path = "art/tripo/budget.json";
 /// The record in each job's folder.
 pub const file_name = "job.json";
-/// Value of `zigame_tripo_job` (`project/formats.zig`).
-pub const format_version: u32 = formats.released(.tripo_job);
 /// More than any job file this writes.
 pub const max_file_bytes: usize = 64 * 1024;
 

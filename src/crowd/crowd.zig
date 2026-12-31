@@ -27,20 +27,14 @@ pub const system = @import("system.zig");
 /// The 100,000-unit demo scene the live drive opens.
 pub const demo = @import("demo.zig");
 
-pub const Units = units.Units;
-pub const FlowField = flow_field.FlowField;
-pub const SpatialHash = spatial_hash.SpatialHash;
 pub const Simulation = simulation.Simulation;
 pub const Region = simulation.Region;
 pub const Settings = simulation.Settings;
-pub const Stats = simulation.Stats;
 pub const Phase = simulation.Phase;
-pub const Death = simulation.Death;
 pub const Shape = queries.Shape;
 pub const Crowds = system.Crowds;
 pub const Instance = system.Instance;
 pub const Handle = system.Handle;
-pub const CrowdStat = system.CrowdStat;
 
 /// Most `crowd_death` trace rows one crowd writes per tick; the rest of a
 /// wave's deaths are counted in the last row's `more`.

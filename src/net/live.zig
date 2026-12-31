@@ -99,8 +99,6 @@ pub fn modelFromWire(code: u8) ?Model {
     };
 }
 
-pub const Role = session_mod.Role;
-
 pub const Options = struct {
     /// The sync model. A host plays this one (null: lockstep). A joiner that
     /// names one says so in its hello and a host on another refuses it; a

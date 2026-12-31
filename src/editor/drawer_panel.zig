@@ -13,7 +13,7 @@ const import_card = @import("import_card.zig");
 const panel_cards = @import("panel_cards.zig");
 const transcript_window = @import("transcript_window.zig");
 const theme_dvui = @import("theme_dvui.zig");
-/// Only for `noteTextWidth`: what a field shows and how wide that is, so the
+/// Only for `noteTextBox`: what a field shows and how wide that is, so the
 /// layout lint can say "this box is narrower than its value" (`ui_lint.clipped`).
 const ui_dump = @import("ui_dump.zig");
 const api = @import("../ops/api.zig");
@@ -433,8 +433,7 @@ const CardRows = struct {
 
 /// The entity shows a file with import settings: the import card is drawn.
 pub fn hasImportCard(session: *Session, entity: Entity) bool {
-    const asset = import_card.assetOf(&session.world, entity) orelse return false;
-    return import_card.fieldsFor(asset.kind).len > 0;
+    return import_card.assetOf(&session.world, entity) != null;
 }
 
 /// **Measure the primary entity against its prefab**, for this frame's

@@ -45,7 +45,6 @@ pub const Instance = runtime.Instance;
 pub const ScriptError = errors.ScriptError;
 pub const Phase = errors.Phase;
 pub const InputSnapshot = input.InputSnapshot;
-pub const MemoryLimiter = limits.MemoryLimiter;
 pub const WritingCalls = writing_calls.WritingCalls;
 
 /// The Lua binding package this layer is built on (Lua 5.4).

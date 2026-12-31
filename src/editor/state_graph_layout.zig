@@ -140,11 +140,6 @@ pub const Rect = struct {
     pub fn intersects(self: Rect, other: Rect) bool {
         return self.x < other.right() and other.x < self.right() and self.y < other.bottom() and other.y < self.bottom();
     }
-
-    /// Whether `point` is inside, more than `inset` from every edge.
-    pub fn containsInner(self: Rect, point: Point, inset: f32) bool {
-        return point.x > self.x + inset and point.x < self.right() - inset and point.y > self.y + inset and point.y < self.bottom() - inset;
-    }
 };
 
 pub const NodeKind = enum {

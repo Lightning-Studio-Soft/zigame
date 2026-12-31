@@ -116,15 +116,6 @@ pub fn setBypass(session: *Session, on: bool) api.Error!api.BypassAnswer {
     return if (on) .on else .off;
 }
 
-/// Whether the person's switch is on for the open project AND it is trusted
-/// — what a `/` command's confirmation reads.
-pub fn skipsPrompts(session: *Session) bool {
-    if (!session.trusted) return false;
-    const file = fileOf(session, session.allocator) orelse return false;
-    defer session.allocator.free(file);
-    return permissions.bypassIn(session.allocator, session.io, file, session.project.root);
-}
-
 /// Whether the person always denies `tool` in the open project.
 pub fn alwaysDenies(session: *Session, tool: []const u8) bool {
     const file = fileOf(session, session.allocator) orelse return false;

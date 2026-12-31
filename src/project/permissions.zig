@@ -511,11 +511,6 @@ pub const Store = struct {
         project.bypass_at = now;
     }
 
-    /// Forget `tool` (a `toolKey`) in the project at `root`; whether it was there.
-    pub fn revoke(self: *Store, root: []const u8, tool: []const u8) bool {
-        return self.forgetRule(root, tool, .allow, .project);
-    }
-
     /// Take `tool` (any CLI's name) off one list; whether it was there.
     pub fn forgetRule(self: *Store, root: []const u8, tool: []const u8, kind: Kind, scope: Scope) bool {
         const project = self.existingFor(root, scope) orelse return false;

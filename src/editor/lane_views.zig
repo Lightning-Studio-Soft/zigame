@@ -1403,11 +1403,6 @@ pub fn boundsHandle(bounds: dvui.Rect) ds.PreviewFrameHandle {
     };
 }
 
-/// The label's second half: `set_component · 4 files`.
-fn plural(count: usize) []const u8 {
-    return if (count == 1) "" else "s";
-}
-
 pub fn doingText(buffer: []u8, row: *const Row) []const u8 {
     var writer = std.Io.Writer.fixed(buffer);
     if (row.last_tool.len > 0) writer.writeAll(row.last_tool.slice()) catch {};

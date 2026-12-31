@@ -28,7 +28,6 @@ const variables = @import("../components/variables.zig");
 
 pub const World = world_mod.World;
 pub const Entity = sparse_set.Entity;
-pub const null_entity = sparse_set.null_entity;
 pub const LevelSelect = level_select_mod.LevelSelect;
 
 /// How many `LevelSelect`s one screen may hold before the rest are ignored.

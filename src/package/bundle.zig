@@ -60,9 +60,6 @@ pub const name_of_game_dir_words = "a game for Linux or macOS cannot be called \
 /// Longest window title taken from `project.json`.
 pub const max_title_len = manifest_mod.Window.max_title_bytes;
 
-/// Longest validated game version in project.json.
-pub const max_version_len = manifest_mod.metadata_settings.max_version_bytes;
-
 /// Base name of the scratch tarball `--update` builds when there is no
 /// `--single-file` artefact to publish instead (`emitUpdate`); deleted once
 /// `update.emit` has copied it to its published name.

@@ -40,7 +40,6 @@ pub const Row = components.Reaction;
 pub const Action = reactions.Action;
 pub const Kind = event_bus.Kind;
 pub const RowsDescriptor = component_meta.RowsDescriptor;
-pub const ComponentMeta = component_meta.ComponentMeta;
 
 /// The block's own heading in the property grid.
 pub const block_title = "Reactions";
@@ -79,7 +78,6 @@ pub const Column = enum { on, event, do, target, component, field, value, rows }
 
 const columns = @import("../components/reaction_columns.zig");
 
-pub const TargetKind = columns.TargetKind;
 pub const targetKind = columns.targetKind;
 pub const targetLabel = columns.targetLabel;
 pub const ValueKind = columns.ValueKind;

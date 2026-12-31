@@ -58,10 +58,6 @@ pub const max_files: usize = 32;
 pub const max_tools: usize = 64;
 /// Largest tools file read.
 pub const max_file_bytes: usize = 256 * 1024;
-/// Longest registered name: `project_` plus this fits in 48 bytes.
-pub const max_name_len: usize = 40;
-/// Longest description.
-pub const max_description_len: usize = 1024;
 
 /// One registration, as the file made it. Strings are owned by the table.
 pub const Registration = struct {

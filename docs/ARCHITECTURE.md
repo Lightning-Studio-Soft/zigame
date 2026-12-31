@@ -21,7 +21,6 @@ src/
 ├── scene_mod.zig       module: Camera, Light, Mesh (no C deps)
 ├── rendering.zig       module: GPU pipeline surface (wgpu)
 ├── platform_mod.zig    module: windowing (SDL3)
-├── procgen_mod.zig     module: procedural generation
 ├── engine.zig          module: everything — what games import as "zigame"
 ├── core_web.zig        the browser-clean tier `web-check` compiles for wasm32-freestanding with zero imports (docs/WEB.md); core_wasi_tests.zig is `web-test`'s root
 ├── test_reachability_tests.zig   in `test:all` only: every `*_tests.zig` under src/ must be in the test binary (a file no test root names compiles nothing)

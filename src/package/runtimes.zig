@@ -448,11 +448,6 @@ pub const web_archive_key = "web_archive";
 /// `archive_file`: `zig build web` installs it beside the module).
 pub const web_archive_file = "libzigame-web.a";
 
-/// `<cache>/web-<first 16 hex of the digest>/zigame.wasm`. Caller frees.
-pub fn cachedWebPath(allocator: Allocator, cache_dir: []const u8, entry: Entry) ![]u8 {
-    return cachedWebFilePath(allocator, cache_dir, .module, entry);
-}
-
 /// `<cache>/<key>-<first 16 hex of the digest>/<file name>`. Caller frees.
 pub fn cachedWebFilePath(allocator: Allocator, cache_dir: []const u8, file: WebFile, entry: Entry) ![]u8 {
     const folder = try std.fmt.allocPrint(allocator, "{s}-{s}", .{ file.key(), entry.sha256[0..@min(entry.sha256.len, cache_id_len)] });
@@ -753,11 +748,6 @@ pub fn ensureWebFile(options: WebOptions, file: WebFile) !Resolved {
     };
     const path = try cachedWebFilePath(options.allocator, options.cache_dir, file, entry);
     return ensureEntry(options.allocator, options.io, .{ .web = file }, entry, path, options.fetcher);
-}
-
-/// `ensureWeb` with this engine's pin, the per-user cache and the network.
-pub fn ensurePinnedWeb(allocator: Allocator, io: std.Io) !Resolved {
-    return ensurePinnedWebFile(allocator, io, .module);
 }
 
 /// `ensureWebFile` with this engine's pin, the per-user cache and the network.

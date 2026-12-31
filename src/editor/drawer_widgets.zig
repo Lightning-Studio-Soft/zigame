@@ -11,7 +11,7 @@ const long_list = @import("drawer_long_list.zig");
 const import_card = @import("import_card.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const scene_set = @import("../scene/scene_set.zig");
-/// Only for `noteTextWidth`: what a field shows and how wide that is, so the
+/// Only for `noteTextBox`: what a field shows and how wide that is, so the
 /// layout lint can say "this box is narrower than its value" (`ui_lint.clipped`).
 const ui_dump = @import("ui_dump.zig");
 const api = @import("../ops/api.zig");

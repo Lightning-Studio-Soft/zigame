@@ -585,13 +585,6 @@ pub const Monitor = struct {
         return nsToMs(total) / @as(f64, @floatFromInt(window));
     }
 
-    /// The costliest kept frame, in nanoseconds (what the graph scales to).
-    pub fn maxCostNs(self: *const Monitor) u64 {
-        var worst: u64 = 0;
-        for (0..self.len) |index| worst = @max(worst, self.at(index).costNs());
-        return worst;
-    }
-
     /// **Take one frame.** Answers a verdict on the frame the window crosses
     /// the line (and then not again until it has recovered), else null.
     pub fn observe(self: *Monitor, frame: Sample) ?Verdict {

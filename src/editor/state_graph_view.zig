@@ -74,11 +74,6 @@ pub fn layOut(allocator: std.mem.Allocator, machine: *const Machine) std.mem.All
     return graph_layout.build(allocator, machine, measure(), .{});
 }
 
-/// The canvas's size for `graph`, its padding included.
-pub fn canvasSize(graph: *const Graph) dvui.Size {
-    return .{ .w = graph.width + 2 * canvas_padding, .h = graph.height + 2 * canvas_padding };
-}
-
 /// What each layer is doing, worked out once per draw.
 const Lit = struct {
     /// Per node: 1 for the state a layer is in, the fade's remaining share

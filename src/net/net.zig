@@ -54,18 +54,11 @@ pub const live = @import("live.zig");
 pub const game_id = @import("game_id.zig");
 pub const lan_discovery = @import("lan_discovery.zig");
 
-pub const Transport = transport.Transport;
-pub const Address = transport.Address;
 pub const SimNetwork = sim_network.SimNetwork;
 pub const Conditions = sim_network.Conditions;
-pub const Udp = udp.Udp;
-pub const Channel = channel.Channel;
 pub const InputFrame = input_frame.InputFrame;
-pub const StateSnapshot = state_snapshot.StateSnapshot;
 pub const NetSession = session.NetSession;
-pub const Lockstep = lockstep.Lockstep;
 pub const Rollback = rollback.Rollback;
-pub const SimReport = sim_harness.Report;
 pub const Driver = driver.Driver;
 pub const Live = live.Live;
 

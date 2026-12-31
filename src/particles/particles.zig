@@ -14,7 +14,6 @@ pub const ribbon = @import("ribbon.zig");
 
 pub const Pool = pool.Pool;
 pub const Particle = pool.Particle;
-pub const Rng = pool.Rng;
 pub const max_capacity = pool.max_capacity;
 
 /// Advances every `components.ParticleEmitter` by `dt`.
@@ -22,7 +21,6 @@ pub const tick = system.tick;
 /// `tick` with the engine's hooks (a raycast for `collision: physics`).
 pub const tickWith = system.tickWith;
 pub const Hooks = system.Hooks;
-pub const Raycast = system.Raycast;
 pub const Hit = system.Hit;
 /// Fires `ParticleEmitter.burst` particles immediately — `zigame.particles.burst(id)`.
 pub const burst = system.burst;

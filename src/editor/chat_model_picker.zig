@@ -51,10 +51,8 @@ pub const tag = "agent-picker";
 /// permission modes and the search field.
 pub const provider_tags = ds.chat.agentPickerProviderTags[0..agent_api.offered_providers.len].*;
 pub const model_tags = [_][]const u8{ "agent-picker.model.0", "agent-picker.model.1", "agent-picker.model.2", "agent-picker.model.3", "agent-picker.model.4", "agent-picker.model.5" };
-pub const more_tag = "agent-picker.more";
 pub const effort_tags = [_][]const u8{ "agent-picker.effort.0", "agent-picker.effort.1", "agent-picker.effort.2", "agent-picker.effort.3", "agent-picker.effort.4", "agent-picker.effort.5" };
 pub const mode_tags = [_][]const u8{ "agent-picker.mode.0", "agent-picker.mode.1" };
-pub const search_tag = "agent-picker.search";
 /// "Plan first", the switch under the permission modes, and the line beside
 /// the modes while every prompt is skipped.
 pub const plan_first_tag = "agent-picker.option";

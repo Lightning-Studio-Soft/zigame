@@ -15,7 +15,6 @@ const Allocator = std.mem.Allocator;
 
 pub const writeText = writers.writeText;
 pub const writeJson = writers.writeJson;
-pub const JsonOptions = writers.JsonOptions;
 
 /// What is kept, by what it is for.
 pub const Kind = enum {

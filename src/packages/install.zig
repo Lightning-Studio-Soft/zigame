@@ -18,9 +18,6 @@ const Dir = std.Io.Dir;
 
 /// Where packages live, project-relative.
 pub const folder = "packages";
-/// Where fetches and staging copies happen, project-relative (git-ignored:
-/// `.zigame/` is the engine's cache).
-pub const scratch_folder = ".zigame/packages";
 
 /// Why a package could not be laid down or removed.
 pub const Error = error{

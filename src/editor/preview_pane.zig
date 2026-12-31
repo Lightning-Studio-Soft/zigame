@@ -1287,7 +1287,7 @@ pub const PreviewPane = struct {
     pub fn draw(self: *PreviewPane, ctx: *Context) void {
         // Every glTF model's measured box, from the model the picture is drawn
         // with: what a click, a box, a drop, `End` and `F` hit instead of a
-        // stand-in sphere (`inspect_drawer.localBox`). One hash per model entity
+        // stand-in sphere (`drawer_picking.localBox`). One hash per model entity
         // when nothing changed — on the SETTLE pass only: the visible pass
         // handles no input and builds no overlay, and the walk over every
         // MeshRenderer was 0.42 ms of each Debug pass on run 2's 310 entities.

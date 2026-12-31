@@ -9,7 +9,6 @@ pub const animator = @import("animator.zig");
 pub const system = @import("system.zig");
 /// Every node's TRS before composition, and blending between two of them.
 pub const pose = @import("pose.zig");
-pub const Pose = pose.Pose;
 /// What a skeleton is doing this frame as a recipe of weighted clip samples.
 pub const motion = @import("motion.zig");
 pub const Recipe = motion.Recipe;
@@ -45,7 +44,6 @@ pub const states_machine = @import("states_machine.zig");
 pub const states_condition = @import("states_condition.zig");
 pub const states_file = @import("states_file.zig");
 pub const Machine = states_machine.Machine;
-pub const EventHook = states.EventHook;
 /// Any limb to a point on a surface, the palm or sole turned to it, the
 /// fingers closed, the body after what a limb cannot reach (`LimbIk`).
 pub const limb_ik = @import("limb_ik.zig");
@@ -70,24 +68,14 @@ pub const body_pose = @import("body_pose.zig");
 /// Where the parts of that body are in the pose a character is drawn in.
 pub const body_sample = @import("body_sample.zig");
 
-pub const evaluateLocals = animator.evaluateLocals;
-pub const worldMatrices = animator.worldMatrices;
-pub const jointMatrices = animator.jointMatrices;
 pub const evaluateSkin = animator.evaluateSkin;
-pub const skinPosition = animator.skinPosition;
-pub const sampleVec3 = animator.sampleVec3;
-pub const sampleQuat = animator.sampleQuat;
-pub const sampleWeights = animator.sampleWeights;
 
 /// Advances every playing `Animator` (`components.Animator`) by `dt`.
 pub const tick = system.tick;
 /// `tick` with the engine's hooks (the session's model library).
 pub const tickWith = system.tickWith;
 pub const Hooks = system.Hooks;
-pub const FinishedHook = system.FinishedHook;
-pub const BonePose = system.BonePose;
 pub const boneWorldTransform = system.boneWorldTransform;
-pub const Raycast = system.Raycast;
 pub const RayHit = system.RayHit;
 pub const PlacedElsewhere = system.PlacedElsewhere;
 

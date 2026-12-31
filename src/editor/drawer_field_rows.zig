@@ -11,7 +11,7 @@ const ds = @import("dvui_ds");
 const euler = @import("../math/euler.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
-/// Only for `noteTextWidth`: what a field shows and how wide that is, so the
+/// Only for `noteTextBox`: what a field shows and how wide that is, so the
 /// layout lint can say "this box is narrower than its value" (`ui_lint.clipped`).
 const ui_dump = @import("ui_dump.zig");
 const api = @import("../ops/api.zig");
@@ -153,20 +153,7 @@ pub fn drawScriptFields(
     });
 }
 
-/// **The card's label column, measured.** The widest label the card will
-/// draw, in the font it draws them in, rounded up to the 4 px grid and
-/// snapped to a physical pixel.
-///
-/// It used to be a flat 62 px with a `max_size_content` clamp, and the
-/// inspector answered "Projecti…", "Ortho Si…", "Cast Sh…", "Receive …",
-/// "Bouncin…", "Linear D…" — six fields whose NAME was hidden by the panel
-/// that exists to name them. A column is as wide as what goes in it.
-pub fn fieldColumnWidth(self: *InspectDrawer, meta: *const ComponentMeta) f32 {
-    const measured = measureColumn(&.{meta});
-    return columnWidthIn(self.rowWidth(), measured.widest, measured.lanes, dvui.windowNaturalScale());
-}
-
-/// **The label column for the whole panel**: `fieldColumnWidth` widened to
+/// **The label column for the whole panel**: as wide as the widest label of
 /// every component this entity carries, so one x runs down the inspector
 /// instead of one per card. The ceiling is still the narrower of a third of
 /// the drawer and what leaves the WIDEST vector row its usable lanes, so a
@@ -266,7 +253,7 @@ pub fn drawField(
     if (shape != .lanes_below) {
         var label_box = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = key,
-            // `column` is MEASURED (`fieldColumnWidth`) — wide enough for
+            // `column` is MEASURED (`panelColumnWidth`) — wide enough for
             // the widest label in this card that `rowLayout` keeps in it.
             .min_size_content = .{ .w = column, .h = row_height },
             .max_size_content = .{ .w = column, .h = dvui.max_float_safe },
@@ -655,7 +642,7 @@ pub fn drawLanes(
     // predict — an estimate that was 12 px per lane short squeezed the
     // last lane of a `vec3` to two thirds of its neighbours. The group is
     // `expand = .horizontal`, so its rect is the row's remaining width on
-    // every frame after the layout has settled; `laneFieldSpace` is only
+    // every frame after the layout has settled; `laneFieldSpaceIn` is only
     // the first frame's estimate.
     const measured = group.data().contentRect().w;
     const group_span = if (measured > 1) measured else laneFieldSpaceIn(self.rowWidth());

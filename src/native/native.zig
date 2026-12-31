@@ -169,8 +169,8 @@ pub const Native = struct {
     }
 
     /// Unload the library and free everything. The registry keeps its
-    /// registrations (a Session frees the registry itself); call `unregister`
-    /// first for a registry that outlives this.
+    /// registrations, which point into the library: after this it may only be
+    /// freed.
     pub fn destroy(self: *Native) void {
         const allocator = self.allocator;
         self.dropLoaded();
@@ -499,14 +499,6 @@ pub const Native = struct {
         self.lib = null;
         if (self.library_path) |path| self.allocator.free(path);
         self.library_path = null;
-    }
-
-    /// Drop this module's registrations from `registry` (natives only).
-    pub fn unregister(self: *Native, registry: *ComponentRegistry) void {
-        const base = self.registry_base orelse return;
-        registry.truncate(base);
-        self.unshadow(registry) catch |err| log.warn("a built-in component stays out of reach ({s})", .{@errorName(err)});
-        self.registry_base = registry.count();
     }
 
     /// `src/` changed on disk: the loaded build is stale until someone builds

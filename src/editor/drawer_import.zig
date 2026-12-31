@@ -60,7 +60,6 @@ const max_texture_probe_bytes: usize = 32 * 1024 * 1024;
 pub fn drawImportSettings(self: *InspectDrawer, session: *Session, entity: Entity, column: f32) void {
     const asset = import_card.assetOf(&session.world, entity) orelse return;
     const fields = import_card.fieldsFor(asset.kind);
-    if (fields.len == 0) return;
     const theme = ds.tokens.current;
 
     // Read the sidecar every frame: it is a small file, it is cached by the

@@ -78,12 +78,6 @@ pub fn primaryHeld(mod: dvui.enums.Mod) bool {
     return if (primary_is_command) mod.command() else mod.control();
 }
 
-/// Whether a modifier that makes a key a chord rather than typing is held:
-/// Ctrl, Cmd or Alt.
-pub fn chordModHeld(mod: dvui.enums.Mod) bool {
-    return mod.control() or mod.command() or mod.alt();
-}
-
 /// For a chord on `key`: whether its own modifier is held, and whether the
 /// other one is (on a Mac, a Cmd chord does not fire with Ctrl also down, nor
 /// a Ctrl one with Cmd). Elsewhere Cmd (the Super key) is ignored, as before.
