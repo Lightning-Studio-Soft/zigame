@@ -4,7 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const asset_path = @import("../assets/asset_path.zig");
 
-/// No additional runtime code in a normal build or in the browser.
+/// Only desktop players can load Steam. The browser always answers offline.
 pub const enabled = switch (builtin.os.tag) {
     .windows, .macos, .linux => @import("native_build").steam,
     else => false,

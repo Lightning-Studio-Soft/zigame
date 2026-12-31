@@ -5675,7 +5675,7 @@ fn luaSteamPlayer(lua: *Lua) i32 {
         lua.createTable(0, 2);
         lua.pushBoolean(false);
         lua.setField(-2, "ready");
-        _ = lua.pushString("This build has no Steam runtime support");
+        _ = lua.pushString(if (@import("builtin").cpu.arch.isWasm()) "Steam is not available in a browser" else "This build has no Steam runtime support");
         lua.setField(-2, "reason");
         return 1;
     }

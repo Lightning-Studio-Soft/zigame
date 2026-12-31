@@ -185,9 +185,12 @@ nor an address another process can use. No handle travels in the channel header.
 
 ### Optional Steam runtime
 
-Build the desktop player with `tools/zig build zigame -Dsteam=true -Doptimize=ReleaseFast`.
-Steam loading is off by default. This option provides startup, callbacks
-and the local player's identity. Invites and relayed matches are separate features.
+Desktop downloads and source builds include the Steam loader by default.
+Only a trusted game with a Steam App ID running in its own window can start
+Steam. Without that setting the player never looks for the runtime. To omit
+the loader from a source build, pass `-Dsteam=false`. The browser always
+runs without it. Desktop support covers startup, callbacks and the local
+player's identity. Invites and relayed matches are separate features.
 
 1. The game maker accepts Valve's [SDK access agreement](https://partner.steamgames.com/documentation/sdk_access_agreement)
    and downloads the [Steamworks SDK](https://partner.steamgames.com/doc/sdk).
@@ -215,8 +218,8 @@ and the local player's identity. Invites and relayed matches are separate featur
 
 The window runs callbacks once per frame and shuts down Steam on exit. After
 initialization is attempted the library stays loaded until the process exits.
-A missing or incompatible runtime gives
-one log line and the game continues offline. Scripts can read the startup result
+A missing or incompatible runtime gives one log line and the game continues
+offline. Scripts can read the startup result
 without trying to connect. Every build provides the same query, including
 the browser. Keep account data out of the simulation and logs.
 
@@ -229,8 +232,8 @@ else
 end
 ```
 
-To test without Steam, run `tools/zig build test:core -Dsteam=true -Dtest-filter=steam_tests`.
-The test builds its own shared library.
+Run `tools/zig build test:core -Dtest-filter=steam_tests` to test the loader
+with a fake library. Tests, `zigame check` and headless runs never start Steam.
 
 ## Channels
 

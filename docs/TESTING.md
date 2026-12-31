@@ -3503,8 +3503,8 @@ was in.
 template and example, the Phase 13 gate and a determinism check that replays the platformer twice and
 diffs the per-frame digests (`tools/ci/harness.sh`). It builds `zigame-server` too (`zig build server`),
 which fails when one of its commands reaches graphics code. Two compile checks stand in for the systems a
-pull request does not run on: `zig build check -Dtarget=x86_64-windows-gnu -Dsteam=true`, zigame's code for
-Windows with the Steam loader through the compiler's checks, and `zig build mac-check`, the core tier's tests compiled
+pull request does not run on: `zig build check -Dtarget=x86_64-windows-gnu -Dsteam=false`, zigame's code for
+Windows without the Steam loader through the compiler's checks, and `zig build mac-check`, the core tier's tests compiled
 and linked for macOS. At night it adds `zig build test:rest` and the benches (`tools/ci/bench.sh`: the
 counts and the report's shape gate, three timed samples are printed, then the same for the scale
 scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and `windows checks` and

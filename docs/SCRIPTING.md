@@ -2018,10 +2018,13 @@ character: both halves of a split screen draw the same.
 
 ## Steam player
 
-`zigame.steam.player()` works in every build. A [Steam player](NETWORKING.md#optional-steam-runtime)
-returns `{ready = true, id = "...", name = "..."}` for the local player. Keep the
-decimal ID as a string. When offline, in a browser or without runtime support,
-the answer is `{ready = false, reason = "..."}`. Steam loading is off by default.
+Desktop builds include the [Steam loader](NETWORKING.md#optional-steam-runtime)
+by default. Only a trusted game with a Steam App ID can start it. The query
+works in every build. In the browser the reason is `Steam is not available in a browser`.
+
+| Call | Result |
+| --- | --- |
+| `zigame.steam.player()` | The local player as `{ready = true, id = "...", name = "..."}`, or `{ready = false, reason = "..."}` when offline. Keep the decimal ID as a string. |
 
 ## Playing over the network
 

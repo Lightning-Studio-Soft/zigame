@@ -135,7 +135,7 @@ pub fn build(b: *std.Build) void {
     // looks, after ZIGAME_ZIG and `zig/` beside zigame.
     const native_build = b.addOptions();
     native_build.addOption([]const u8, "zig_exe", b.graph.zig_exe);
-    const steam = b.option(bool, "steam", "Allow trusted desktop games to use a separately supplied Steam runtime") orelse false;
+    const steam = b.option(bool, "steam", "Allow trusted desktop games to use a separately supplied Steam runtime") orelse true;
     native_build.addOption(bool, "steam", steam);
 
     const shader_files = b.option(bool, "shader-files", "Work on the engine's shaders: zigame uses the files of the folder ZIGAME_SHADERS names wherever they differ from the ones built in, so an edit needs no new build (docs/RENDERING.md -> \"Shaders from disk\"). Not for a release") orelse false;

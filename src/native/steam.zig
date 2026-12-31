@@ -7,8 +7,13 @@ const Library = @import("library.zig").Library;
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.net);
 
-/// Only compiled into a player built with -Dsteam=true.
+/// Desktop builds include the loader unless built with -Dsteam=false.
 pub const enabled = config.enabled;
+
+/// A test can detect an attempted start even if a guard would refuse it.
+pub const Probe = if (builtin.is_test) struct {
+    pub threadlocal var attempts: usize = 0;
+} else void;
 
 /// A script gets a copy of these values, never a library pointer.
 pub const Info = struct {
@@ -65,6 +70,20 @@ pub const Client = struct {
 
     /// One attempt on entering play. No retries or repeated warnings per frame.
     pub fn start(self: *Client, session: *Session) void {
+        if (comptime builtin.is_test) {
+            Probe.attempts += 1;
+            return;
+        }
+        self.startImpl(session);
+    }
+
+    /// Only the loader tests opt in, with a library inside a temporary project.
+    pub fn startFixture(self: *Client, session: *Session) void {
+        if (!builtin.is_test) @compileError("Only tests can start a Steam fixture");
+        self.startImpl(session);
+    }
+
+    fn startImpl(self: *Client, session: *Session) void {
         if (!session.interactive_play or session.agent_run or self.lib != null) return;
         if (session.scripts) |scripts| scripts.steam_info = &self.info;
         var message: [1024]u8 = @splat(0);
@@ -104,6 +123,8 @@ pub const Client = struct {
             const canonical = try std.Io.Dir.cwd().realPathFileAlloc(session.io, file, scratch);
             break :path try session.project.resolve(scratch, canonical);
         } else path: {
+            // Even a misconfigured fixture must never probe beside the test runner.
+            if (comptime builtin.is_test) return error.InvalidDirectory;
             const len = try std.process.executableDirPath(session.io, &exe_dir);
             break :path try std.fs.path.join(scratch, &.{ exe_dir[0..len], config.file_name });
         };

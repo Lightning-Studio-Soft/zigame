@@ -387,7 +387,7 @@ Windows once zipped. So do the detail levels and compressed textures that a buil
 
 ### Network
 
-For a desktop player built with `-Dsteam=true`, the optional top-level
+For a desktop player with Steam support, the optional top-level
 `steam` object names the App ID and runtime directory. See
 [Optional Steam runtime](NETWORKING.md#optional-steam-runtime).
 

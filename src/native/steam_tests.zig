@@ -48,6 +48,50 @@ fn checkLua(session: *Session, source: []const u8, text: []const u8) !void {
     try strings(text, answer.value);
 }
 
+test "Steam loader: tests, check, headless play and projects without an App ID stay offline" {
+    if (comptime !service.enabled) return error.SkipZigTest;
+    service.Probe.attempts = 0;
+    defer service.Probe.attempts = 0;
+    var project = try game.create();
+    defer project.deinit();
+    const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false });
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try session.project.writeFile(relative, @embedFile("steam_fixture"));
+    const path = try session.project.resolve(allocator, relative);
+    defer allocator.free(path);
+    var observer = try Library.open(path);
+    defer observer.close();
+    const counts = observer.lookup(*const fn () callconv(.c) u32, "testCounts").?;
+    var client = service.Client{};
+    defer finishFixture(&client, session);
+
+    session.interactive_play = true;
+    client.startFixture(session);
+    try strings("Steam is not configured for this game", client.info.reason.?);
+    try session.project.setManifestKey(allocator, "steam", "{\"directory\":\"runtime\"}");
+    client.startFixture(session);
+    try strings("Check the Steam App ID in project.json", client.info.reason.?);
+    client.stop(session);
+
+    // Even a trusted project with a working library cannot opt a test runner in.
+    try session.project.setManifestKey(allocator, "steam", valid);
+    client.start(session);
+    try equal(1, service.Probe.attempts);
+    try expect(session.scripts.?.steam_info == null);
+    session.interactive_play = false;
+    service.Probe.attempts = 0;
+    const checked = try session.ops().check(allocator);
+    defer Session.freeCheckResult(allocator, checked);
+    client.startFixture(session);
+    try session.ops().setPlayState(.playing);
+    _ = session.advance(1.0 / 60.0);
+    try equal(0, service.Probe.attempts);
+    try checkLua(session, "zigame.steam.player().reason", "\"Steam is inactive in this session\"");
+    try expect(client.lib == null);
+    try equal(0, counts());
+}
+
 test "Steam loader: absent runtime leaves the game playable and explains why to Lua" {
     var project = try game.create();
     defer project.deinit();
@@ -57,12 +101,13 @@ test "Steam loader: absent runtime leaves the game playable and explains why to 
     try session.project.setManifestKey(allocator, "steam", valid);
     if (comptime !service.enabled) {
         try checkLua(session, "zigame.steam.player().ready", "false");
-        try checkLua(session, "zigame.steam.player().reason", "\"This build has no Steam runtime support\"");
+        const reason = if (@import("builtin").cpu.arch.isWasm()) "\"Steam is not available in a browser\"" else "\"This build has no Steam runtime support\"";
+        try checkLua(session, "zigame.steam.player().reason", reason);
         return;
     }
     session.interactive_play = true;
     var client = service.Client{};
-    client.start(session);
+    client.startFixture(session);
     defer client.stop(session);
     try checkLua(session, "zigame.steam.player().ready", "false");
     try checkLua(session, "zigame.steam.player().reason", "\"The Steam runtime is missing or cannot be loaded\"");
@@ -94,7 +139,7 @@ test "Steam loader: trust covers the library bytes and a replacement asks again"
     try expect(!std.mem.eql(u8, &before.digest, &after.digest));
     session.interactive_play = true;
     var client = service.Client{};
-    client.start(session);
+    client.startFixture(session);
     defer client.stop(session);
     try expect(client.lib == null);
     try strings("The project is not trusted to load Steam", client.info.reason.?);
@@ -120,7 +165,7 @@ fn expectIncompatible(library: []const u8) !void {
     const counts = observer.lookup(*const fn () callconv(.c) u32, "testCounts").?;
     session.interactive_play = true;
     var client = service.Client{};
-    client.start(session);
+    client.startFixture(session);
     defer client.stop(session);
     try strings("This Steam runtime version is incompatible", client.info.reason.?);
     try expect(client.lib == null);
@@ -146,7 +191,7 @@ test "Steam loader: a runtime offering only Utils 011 starts" {
     session.interactive_play = true;
     var client = service.Client{};
     defer finishFixture(&client, session);
-    client.start(session);
+    client.startFixture(session);
     try expect(client.info.reason == null);
 }
 
@@ -170,7 +215,7 @@ test "Steam loader: an invalid or clipped player name preserves the account and 
         setName(input);
         var client = service.Client{};
         defer finishFixture(&client, session);
-        client.start(session);
+        client.startFixture(session);
         try expect(client.info.reason == null);
         try strings(expected, client.info.name[0..client.info.name_len]);
     }
@@ -194,13 +239,13 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     const result = observer.lookup(*const fn (c_int) callconv(.c) void, "testResult").?;
     var client = service.Client{};
     defer finishFixture(&client, session);
-    client.start(session);
+    client.startFixture(session);
     session.interactive_play = true;
     session.agent_run = true;
-    client.start(session);
+    client.startFixture(session);
     session.agent_run = false;
     try equal(0, counts());
-    client.start(session);
+    client.startFixture(session);
     try expect(client.lib != null);
     try checkLua(session, "zigame.steam.player().ready", "true");
     try checkLua(session, "zigame.steam.player().id", "\"9007199254740993\"");
@@ -216,7 +261,7 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     finishFixture(&client, session);
 
     result(3);
-    client.start(session);
+    client.startFixture(session);
     try strings("This Steam runtime version is incompatible", client.info.reason.?);
     client.pump();
     client.stop(session);
@@ -224,21 +269,21 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     try expect(client.lib != null);
     finishFixture(&client, session);
     result(2);
-    client.start(session);
+    client.startFixture(session);
     try strings("The Steam client is not running", client.info.reason.?);
     client.stop(session);
     try equal(30301, counts());
     finishFixture(&client, session);
     result(0);
     try session.project.setManifestKey(allocator, "steam", "{\"app_id\":777,\"directory\":\"runtime\"}");
-    client.start(session);
+    client.startFixture(session);
     try strings("Steam started a different App ID", client.info.reason.?);
     try expect(client.lib != null);
     try equal(40302, counts());
     finishFixture(&client, session);
 
     result(1);
-    client.start(session);
+    client.startFixture(session);
     try strings("Steam could not start", client.info.reason.?);
     var line: [1024]u8 = undefined;
     try strings("Steam could not start. No licence. Continuing offline.", @import("../util/log.zig").last.take(&line));
