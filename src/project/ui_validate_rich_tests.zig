@@ -2,9 +2,7 @@
 //! for word.
 const std = @import("std");
 const kit_mod = @import("../ops/screen_test_kit.zig");
-const Session = @import("../ops/ops.zig").Session;
 
-const Kit = kit_mod.Kit;
 const allocator = std.testing.allocator;
 
 const project_json =
@@ -13,26 +11,15 @@ const project_json =
 
 /// What `check` says about one screen of these widgets, a line each, in order.
 fn expectSaid(widgets: []const u8, expected: []const u8) !void {
-    const text = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\":1,\"entities\":[{{\"id\":0,\"name\":\"Root\",\"components\":{{\"Screen\":{{}}}}}},{s}]}}", .{widgets});
-    defer allocator.free(text);
-    var kit = try Kit.init(&.{
+    const said = try kit_mod.saidOf(&.{
         .{ .path = "scenes/main.json", .text = kit_mod.gameScene("\"Screens\":{\"screens\":[]},\"Variables\":{\"vars\":[{\"name\":\"gold\",\"number\":3}]}") },
         .{ .path = "art/coin.png", .text = "a picture" },
         .{ .path = "data/gear.json", .text = "[{\"name\":\"Bow\",\"icon\":\"art/coin.png\",\"rare\":\"epic\"},{\"name\":\"Axe\",\"icon\":\"art/axe.png\",\"rare\":\"rare\"}]" },
-        .{ .path = "ui/page.json", .text = text },
         .{ .path = "strings.json", .text = "{\"tip\":\"Press [b]E\"}" },
         .{ .path = "project.json", .text = project_json },
-    });
-    defer kit.deinit();
-    const result = try kit.session.ops().check(allocator);
-    defer Session.freeCheckResult(allocator, result);
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
-    for (result.diagnostics) |diagnostic| {
-        if (!std.mem.eql(u8, diagnostic.path orelse "", "ui/page.json")) continue;
-        try out.print(allocator, "{s}\n", .{diagnostic.message});
-    }
-    try std.testing.expectEqualStrings(expected, std.mem.trimEnd(u8, out.items, "\n"));
+    }, "ui/page.json", "{}", widgets);
+    defer allocator.free(said);
+    try std.testing.expectEqualStrings(expected, std.mem.trimEnd(u8, said, "\n"));
 }
 
 test "project.ui_validate_rich: marks that are right say nothing" {

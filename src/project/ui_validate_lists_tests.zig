@@ -2,9 +2,7 @@
 //! stands in another list's row (`ui_validate_lists.zig`), word for word.
 const std = @import("std");
 const kit_mod = @import("../ops/screen_test_kit.zig");
-const Session = @import("../ops/ops.zig").Session;
 
-const Kit = kit_mod.Kit;
 const allocator = std.testing.allocator;
 
 const scene = kit_mod.gameScene("\"Screens\":{\"screens\":[{\"name\":\"hud\",\"path\":\"ui/hud.json\"}]},\"Variables\":{\"vars\":[{\"name\":\"gold\",\"number\":3}]}");
@@ -23,23 +21,13 @@ const members =
 
 /// What `check` says about `ui/hud.json` of these widgets, a line each, in order.
 fn expectSaid(widgets: []const u8, expected: []const u8) !void {
-    const text = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\":1,\"entities\":[{{\"id\":0,\"name\":\"Root\",\"components\":{{\"Screen\":{{}}}}}},{s}]}}", .{widgets});
-    defer allocator.free(text);
-    var kit = try Kit.init(&.{
+    const said = try kit_mod.saidOf(&.{
         .{ .path = "scenes/main.json", .text = scene },
         .{ .path = "data/party.json", .text = party },
         .{ .path = "data/buffs.json", .text = buffs },
-        .{ .path = "ui/hud.json", .text = text },
-    });
-    defer kit.deinit();
-    const result = try kit.session.ops().check(allocator);
-    defer Session.freeCheckResult(allocator, result);
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
-    for (result.diagnostics) |diagnostic| {
-        if (std.mem.eql(u8, diagnostic.path orelse "", "ui/hud.json")) try out.print(allocator, "{s}\n", .{diagnostic.message});
-    }
-    try std.testing.expectEqualStrings(expected, std.mem.trimEnd(u8, out.items, "\n"));
+    }, "ui/hud.json", "{}", widgets);
+    defer allocator.free(said);
+    try std.testing.expectEqualStrings(expected, std.mem.trimEnd(u8, said, "\n"));
 }
 
 test "project.ui_validate: a list in a list's row goes by its own table on the left and by the row it is in on the right" {

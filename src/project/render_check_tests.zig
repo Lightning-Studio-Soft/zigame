@@ -2,40 +2,13 @@
 //! `validateProject`: each finding a person could make in a scene file is
 //! named, and a correct scene raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 
 const Project = project_mod.Project;
 const allocator = std.testing.allocator;
-
-const Sandbox = struct {
-    tmp: std.testing.TmpDir,
-    buffer: [std.Io.Dir.max_path_bytes]u8,
-    len: usize,
-
-    fn init() !Sandbox {
-        var sandbox: Sandbox = .{ .tmp = std.testing.tmpDir(.{}), .buffer = undefined, .len = 0 };
-        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
-        return sandbox;
-    }
-
-    fn path(self: *const Sandbox) []const u8 {
-        return self.buffer[0..self.len];
-    }
-
-    fn deinit(self: *Sandbox) void {
-        self.tmp.cleanup();
-    }
-};
-
-fn builtinRegistry() !registry_mod.ComponentRegistry {
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    errdefer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return registry;
-}
 
 fn mentions(diagnostics: []const validate.Diagnostic, severity: validate.Severity, fragment: []const u8) bool {
     for (diagnostics) |diagnostic| {
@@ -46,18 +19,12 @@ fn mentions(diagnostics: []const validate.Diagnostic, severity: validate.Severit
 
 /// The diagnostics `zigame check` gives a project whose one scene holds `entities_json`.
 fn checkScene(entities_json: []const u8) ![]validate.Diagnostic {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"Camera\", \"components\": {{\"Transform\": {{}}, \"Camera\": {{}}}}}}, {s}]}}", .{entities_json});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 test "a Lod with nothing to switch, levels out of order, a hidden last level and no MeshRenderer are each named" {
@@ -136,15 +103,11 @@ test "a Terrain whose material names a missing file is named, as a MeshRenderer'
 }
 
 test "a Terrain's height map that is missing, odd-sized, outside or no height map is named; a good one is not" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("assets/good.r16", &@as([3 * 3 * 2]u8, @splat(0)));
-    try project.writeFile("assets/odd.r16", &@as([15]u8, @splat(0)));
-    try project.writeFile("scenes/main.json",
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("assets/good.r16", &@as([3 * 3 * 2]u8, @splat(0)));
+    try bench.project.writeFile("assets/odd.r16", &@as([15]u8, @splat(0)));
+    try bench.project.writeFile("scenes/main.json",
         \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "Camera", "components": {"Transform": {}, "Camera": {}}},
         \\{"id": 1, "name": "Gone", "components": {"Transform": {}, "Terrain": {"heightmap": "nowhere.r16"}}},
         \\{"id": 2, "name": "Odd", "components": {"Transform": {}, "Terrain": {"heightmap": "odd.r16"}}},
@@ -153,9 +116,7 @@ test "a Terrain's height map that is missing, odd-sized, outside or no height ma
         \\{"id": 5, "name": "Tiles", "components": {"Transform": {}, "Terrain": {"heightmap": "land/tile_{x}_{y}.r16"}}},
         \\{"id": 6, "name": "Good", "components": {"Transform": {}, "Terrain": {"heightmap": "good.r16"}}}]}
     );
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     try std.testing.expect(mentions(diagnostics, .err, "\"Gone\" (id 1): the height map 'assets/nowhere.r16' is not there"));
     try std.testing.expect(mentions(diagnostics, .err, "\"Odd\" (id 2): the height map 'assets/odd.r16' is 15 bytes, which is no square"));
@@ -208,27 +169,21 @@ test "a convex or mesh Collider with no file and no model its entity draws is na
 }
 
 test "a ground mask that is missing, growth on a material slot the terrain has not and a missing scatter model are named; good ones are not" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("assets/land.r16", &@as([3 * 3 * 2]u8, @splat(0)));
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("assets/land.r16", &@as([3 * 3 * 2]u8, @splat(0)));
     const pixel = [4]u8{ 255, 255, 255, 255 };
     const mask = try @import("../image/png.zig").encodeRgba(allocator, 1, 1, &pixel);
     defer allocator.free(mask);
-    try project.writeFile("assets/good.png", mask);
-    try project.writeFile("scenes/main.json",
+    try bench.project.writeFile("assets/good.png", mask);
+    try bench.project.writeFile("scenes/main.json",
         \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "Camera", "components": {"Transform": {}, "Camera": {}}},
         \\{"id": 1, "name": "Painted", "components": {"Transform": {}, "Terrain": {"heightmap": "land.r16"},
         \\  "TerrainMaterials": {"materials": [{"material": "#2f8f2f", "mask": "assets/gone.png"}, {"material": "#888888", "mask": "assets/good.png"}]},
         \\  "TerrainScatter": {"rules": [{"mesh": "cone", "on_material": 3}, {"mesh": "tree.glb"}, {"mesh": "sphere", "on_material": 2, "mask": "assets/good.png"}]}}},
         \\{"id": 2, "name": "Alone", "components": {"Transform": {}, "TerrainScatter": {"rules": [{"mesh": "cone"}]}}}]}
     );
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainMaterials row 0's mask \"assets/gone.png\" does not exist"));
     try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainScatter rule 0 grows on material 3, but the terrain has only its own (0) and 2 TerrainMaterials row(s)"));
@@ -240,56 +195,44 @@ test "a ground mask that is missing, growth on a material slot the terrain has n
     }
 
     // A game of 1.0 is told that its rule grows nothing, and what has it grow.
-    try project.setManifestKey(allocator, "engine", "\"1.0.0\"");
-    const older = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.setManifestKey(allocator, "engine", "\"1.0.0\"");
+    const older = try bench.check();
     defer validate.freeDiagnostics(allocator, older);
     try std.testing.expect(mentions(older, .err, "\"Painted\" (id 1): TerrainScatter rule 1 grows \"tree.glb\", a 3D model"));
     try std.testing.expect(mentions(older, .err, "`zigame behaviour <dir> on rules_grow_models` has it grow"));
 }
 
 test "terrain_shader: check names TerrainMaterials overridden by a file or an adjacent Material" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("assets/land.r16", &@as([3 * 3 * 2]u8, @splat(0)));
-    try project.writeFile("assets/shaders/soil.wgsl", "fn surface(s: Surface) -> vec4<f32> { return vec4<f32>(s.base_color,1.0); }\n");
-    try project.writeFile("assets/soil.json",
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("assets/land.r16", &@as([3 * 3 * 2]u8, @splat(0)));
+    try bench.project.writeFile("assets/shaders/soil.wgsl", "fn surface(s: Surface) -> vec4<f32> { return vec4<f32>(s.base_color,1.0); }\n");
+    try bench.project.writeFile("assets/soil.json",
         \\{"shader":"assets/shaders/soil.wgsl"}
     );
-    try project.writeFile("scenes/main.json",
+    try bench.project.writeFile("scenes/main.json",
         \\{"zigame_scene":1,"entities":[
         \\{"id":0,"components":{"Camera":{},"Transform":{}}},
         \\{"id":1,"name":"File","components":{"Terrain":{"heightmap":"land.r16","material":"assets/soil.json"},"TerrainMaterials":{"materials":[{}]}}},
         \\{"id":2,"name":"Beside","components":{"Terrain":{"heightmap":"land.r16"},"Material":{"shader":"assets/shaders/soil.wgsl"},"TerrainMaterials":{"materials":[{}]}}}]}
     );
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     try std.testing.expect(mentions(diagnostics, .warn, "\"File\" (id 1): the terrain shader overrides TerrainMaterials"));
     try std.testing.expect(mentions(diagnostics, .warn, "\"Beside\" (id 2): the terrain shader overrides TerrainMaterials"));
 }
 
 test "ModelScatter check identifies a missing file and a truncated file without refusing the scene" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("assets/cut.places", "ZPLC");
-    try project.writeFile("scenes/main.json",
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("assets/cut.places", "ZPLC");
+    try bench.project.writeFile("scenes/main.json",
         \\{"zigame_scene":1,"entities":[
         \\{"id":0,"components":{"Camera":{},"Transform":{}}},
         \\{"id":1,"components":{"ModelScatter":{"mesh":"assets/tree.glb","places":"assets/cut.places"}}},
         \\{"id":2,"components":{"ModelScatter":{"mesh":"assets/tree.glb","places":"assets/missing.places"}}}]}
     );
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     try std.testing.expect(mentions(diagnostics, .err, "cannot read ModelScatter.places \"assets/missing.places\""));
     try std.testing.expect(mentions(diagnostics, .err, "invalid ModelScatter.places \"assets/cut.places\" (ShortHeader)"));
@@ -303,31 +246,25 @@ test "Fur reports missing, unsafe and differently sized maps by field" {
     try std.testing.expect(mentions(diagnostics, .err, "cannot read Fur.shape_map assets/missing.png"));
     try std.testing.expect(mentions(diagnostics, .err, "Fur.color_map needs a PNG under assets/"));
     try std.testing.expect(mentions(diagnostics, .err, "cannot read Fur.region_map assets/absent.png"));
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const png = @import("../image/png.zig");
     const small = try png.encodeRgba(allocator, 1, 1, &.{ 1, 2, 3, 4 });
     defer allocator.free(small);
     const large = try png.encodeRgba(allocator, 2, 1, &.{ 1, 2, 3, 4, 5, 6, 7, 8 });
     defer allocator.free(large);
-    try project.writeFile("assets/shape.png", small);
-    try project.writeFile("assets/dye.png", large);
+    try bench.project.writeFile("assets/shape.png", small);
+    try bench.project.writeFile("assets/dye.png", large);
     const labels = try png.encodeRgba(allocator, 2, 1, &.{ 1, 1, 1, 255, 255, 255, 255, 255 });
     defer allocator.free(labels);
-    try project.writeFile("assets/labels.png", labels);
+    try bench.project.writeFile("assets/labels.png", labels);
     const model = try @import("../assets/fixtures.zig").twoNodeGltf(allocator);
     defer allocator.free(model);
-    try project.writeFile("assets/animal.gltf", model);
-    try project.writeFile("scenes/main.json",
+    try bench.project.writeFile("assets/animal.gltf", model);
+    try bench.project.writeFile("scenes/main.json",
         \\{"zigame_scene":1,"entities":[{"id":1,"name":"Coat","components":{"MeshRenderer":{"mesh":"assets/animal.gltf"},"Fur":{"part":"MissingEar","shape_map":"assets/shape.png","color_map":"assets/dye.png","region_map":"assets/labels.png","tip_tint":[1.3,1.28,1.26,1]}}}]}
     );
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    const mismatch = try validate.validateProject(allocator, &project, &registry);
+    const mismatch = try bench.check();
     defer validate.freeDiagnostics(allocator, mismatch);
     try std.testing.expect(mentions(mismatch, .err, "Fur.region_map (2x1) must match"));
     try std.testing.expect(mentions(mismatch, .err, "Fur.part"));
@@ -336,15 +273,11 @@ test "Fur reports missing, unsafe and differently sized maps by field" {
 }
 
 test "a Water's own shader is held to its contract, and a pool that follows no water is named" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("assets/shaders/sea.wgsl", "fn water_height(at: vec2<f32>) -> f32 { return sin(at.x); }\n");
-    try project.writeFile("assets/shaders/wrong.wgsl", "// a sea\nfn water(in: Water) -> vec3<f32> { return in.color; }\n");
-    try project.writeFile("scenes/main.json",
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("assets/shaders/sea.wgsl", "fn water_height(at: vec2<f32>) -> f32 { return sin(at.x); }\n");
+    try bench.project.writeFile("assets/shaders/wrong.wgsl", "// a sea\nfn water(in: Water) -> vec3<f32> { return in.color; }\n");
+    try bench.project.writeFile("scenes/main.json",
         \\{"zigame_scene":1,"entities":[
         \\{"id":0,"components":{"Camera":{},"Transform":{}}},
         \\{"id":1,"name":"Good","components":{"Transform":{},"Water":{"clarity":2,"shader":"assets/shaders/sea.wgsl"},"Buoyancy":{"follow_water":true}}},
@@ -353,9 +286,7 @@ test "a Water's own shader is held to its contract, and a pool that follows no w
         \\{"id":4,"name":"Lost","components":{"Transform":{},"Water":{"clarity":2,"shader":"assets/shaders/none.wgsl"}}},
         \\{"id":5,"name":"Pool","components":{"Transform":{},"Buoyancy":{"follow_water":true}}}]}
     );
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var wrong: usize = 0;
     for (diagnostics) |one| {

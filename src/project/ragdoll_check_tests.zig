@@ -2,6 +2,7 @@
 //! never falls is an error, one that falls or rises by something that isn't
 //! there a warning with the nearest real name, and a good scene raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
@@ -24,38 +25,29 @@ fn expectSaid(two_d: bool, entities: []const u8, said: []const Said) !void {
 }
 
 fn expectSaidOn(under: []const u8, two_d: bool, entities: []const u8, said: []const Said) !void {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    if (two_d) try project.setManifestKey(allocator, "physics", "\"2d\"");
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    if (two_d) try bench.project.setManifestKey(allocator, "physics", "\"2d\"");
     const glb = try climb.climberGlb(allocator);
     defer allocator.free(glb);
-    try project.writeFile("assets/climber.glb", glb);
+    try bench.project.writeFile("assets/climber.glb", glb);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    try project.writeFile("assets/spiky.glb", try bones_fixture.glb(arena.allocator(), try bones_fixture.spiked(arena.allocator(), 40, 0.3, 1), &.{}));
+    try bench.project.writeFile("assets/spiky.glb", try bones_fixture.glb(arena.allocator(), try bones_fixture.spiked(arena.allocator(), 40, 0.3, 1), &.{}));
     var far = bones_fixture.person;
     far[2].to = .{ 0, 1e12, 0 };
-    try project.writeFile("assets/far.glb", try bones_fixture.glb(arena.allocator(), &far, &.{}));
+    try bench.project.writeFile("assets/far.glb", try bones_fixture.glb(arena.allocator(), &far, &.{}));
     // An upper arm a third of its length askew, which no turn is.
     var sheared = bones_fixture.person;
     sheared[3].matrix = .{ 1, 0, 0, 0, 0.3, 1, 0, 0, 0, 0, 1, 0, 0.2, 0.3, 0, 1 };
-    try project.writeFile("assets/sheared.glb", try bones_fixture.glb(arena.allocator(), &sheared, &.{}));
+    try bench.project.writeFile("assets/sheared.glb", try bones_fixture.glb(arena.allocator(), &sheared, &.{}));
     var given = bones_fixture.person;
     given[3].matrix = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.2, 0.3, 0, 1 };
-    try project.writeFile("assets/given.glb", try bones_fixture.glb(arena.allocator(), &given, &.{}));
+    try bench.project.writeFile("assets/given.glb", try bones_fixture.glb(arena.allocator(), &given, &.{}));
     const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"Camera\", \"components\": {{\"Transform\": {{}}, \"Camera\": {{}}}}}}, {s}{s}]}}", .{ under, entities });
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var next: usize = 0;
     for (diagnostics) |diagnostic| {

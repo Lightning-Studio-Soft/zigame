@@ -1,10 +1,5 @@
-//! **Every JSON example in the engine's documents is one the engine reads.** A person and
-//! the project's agent copy them as they are printed, so each component in them has the
-//! fields its example names, with values they take: put onto the defaults the way a scene's
-//! file is read (`scene/serialization.zig`).
-//!
-//! An example may be a part of a file: its components are found by their names wherever
-//! they stand. One that is cut short (`"…": "…"`) is passed over.
+//! **Every JSON example in the engine's documents is one the engine reads**: people and agents copy them as they are printed.
+//! Components are found by their names wherever they stand; an example that is cut short (`"…": "…"`) is passed over.
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const components = @import("../components/mod.zig");

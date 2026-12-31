@@ -2,9 +2,9 @@
 //! `validateProject`: a row that names one nobody has says which, and one that
 //! names an entity or a file that is there raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const puppet = @import("../animation/puppet_fixture.zig");
 
@@ -16,25 +16,16 @@ const File = struct { path: []const u8, text: []const u8 };
 /// What `zigame check` says about a project with these files and a scene with
 /// these entities (the rows of a scene file's `entities`).
 fn checkProject(files: []const File, entities: []const u8) ![]validate.Diagnostic {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const model = try puppet.puppetGlb(allocator);
     defer allocator.free(model);
-    try project.writeFile("assets/puppet.glb", model);
-    for (files) |file| try project.writeFile(file.path, file.text);
+    try bench.project.writeFile("assets/puppet.glb", model);
+    for (files) |file| try bench.project.writeFile(file.path, file.text);
     const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{s}]}}", .{entities});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 /// The findings that say one of `about`, each compared whole.

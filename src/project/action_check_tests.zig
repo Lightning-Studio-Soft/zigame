@@ -2,9 +2,8 @@
 //! `validateProject`: a switch or a film's skip that no action of the project's own
 //! input map works is named, and one that has its action raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const components = @import("../components/mod.zig");
-const project_mod = @import("project.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const validate = @import("validate.zig");
 
 const allocator = std.testing.allocator;
@@ -22,21 +21,12 @@ const scene =
 /// What `zigame check` says of the actions of `scene` in a project whose
 /// `project.json` has this `input`, or none.
 fn expectSaid(input: ?[]const u8, expected: []const []const u8) !void {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try project_mod.Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("scenes/main.json", scene);
-    try project.writeFile("timelines/gate.timeline.json", "{ \"length\": 2 }");
-    if (input) |own| try project.setManifestKey(allocator, "input", own);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("scenes/main.json", scene);
+    try bench.project.writeFile("timelines/gate.timeline.json", "{ \"length\": 2 }");
+    if (input) |own| try bench.project.setManifestKey(allocator, "input", own);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var said: usize = 0;
     for (diagnostics) |diagnostic| {

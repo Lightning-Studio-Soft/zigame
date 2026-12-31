@@ -1,9 +1,9 @@
 //! `zigame check` on body files, through the real `validateProject`: a fitted
 //! body raises nothing, and each way to get one wrong is named with its line.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const climb = @import("../animation/climb_fixture.zig");
@@ -19,22 +19,13 @@ const File = struct { path: []const u8, text: []const u8 };
 /// What `zigame check` says of a project with the climber, this sidecar for it
 /// and these files: only the lines about files under assets/.
 fn checkFiles(files: []const File) ![]validate.Diagnostic {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const glb = try climb.climberGlb(allocator);
     defer allocator.free(glb);
-    try project.writeFile("assets/climber.glb", glb);
-    for (files) |file| try project.writeFile(file.path, file.text);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("assets/climber.glb", glb);
+    for (files) |file| try bench.project.writeFile(file.path, file.text);
+    return bench.check();
 }
 
 /// The one thing said about `path`.

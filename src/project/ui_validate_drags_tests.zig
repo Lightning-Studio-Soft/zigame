@@ -1,9 +1,7 @@
 //! What `zigame check` says about dragging (`ui_validate_drags.zig`), word for word.
 const std = @import("std");
 const kit_mod = @import("../ops/screen_test_kit.zig");
-const Session = @import("../ops/ops.zig").Session;
 
-const Kit = kit_mod.Kit;
 const allocator = std.testing.allocator;
 
 const scene = kit_mod.gameScene("\"Screens\":{\"screens\":[]},\"Levels\":{\"levels\":[{\"name\":\"One\",\"scene\":\"scenes/main.json\"}]},\"Variables\":{\"vars\":[{\"name\":\"gold\",\"number\":3}]}");
@@ -18,27 +16,13 @@ const other_screen =
 /// What `check` says about `ui/page.json` of these widgets, a line each, in order. `other`
 /// is a second screen, empty for none.
 fn said(screen: []const u8, widgets: []const u8, script: []const u8, other: []const u8) ![]u8 {
-    const text = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\":1,\"entities\":[{{\"id\":0,\"name\":\"Root\",\"components\":{{\"Screen\":{s}}}}},{s}]}}", .{ screen, widgets });
-    defer allocator.free(text);
-    var files: std.ArrayList(kit_mod.File) = .empty;
-    defer files.deinit(allocator);
-    try files.appendSlice(allocator, &.{
+    const files = [_]kit_mod.File{
         .{ .path = "scenes/main.json", .text = scene },
         .{ .path = "data/items.json", .text = items },
         .{ .path = "scripts/game.lua", .text = script },
-        .{ .path = "ui/page.json", .text = text },
-    });
-    if (other.len != 0) try files.append(allocator, .{ .path = "ui/other.json", .text = other });
-    var kit = try Kit.init(files.items);
-    defer kit.deinit();
-    const result = try kit.session.ops().check(allocator);
-    defer Session.freeCheckResult(allocator, result);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (result.diagnostics) |diagnostic| {
-        if (std.mem.eql(u8, diagnostic.path orelse "", "ui/page.json")) try out.print(allocator, "{s}\n", .{diagnostic.message});
-    }
-    return out.toOwnedSlice(allocator);
+        .{ .path = "ui/other.json", .text = other },
+    };
+    return kit_mod.saidOf(files[0 .. files.len - @intFromBool(other.len == 0)], "ui/page.json", screen, widgets);
 }
 
 fn expectSaid(widgets: []const u8, script: []const u8, other: []const u8, expected: []const u8) !void {

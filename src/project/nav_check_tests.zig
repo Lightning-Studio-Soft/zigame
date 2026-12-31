@@ -2,9 +2,9 @@
 //! wrong is named with the entity and what to do, and a good scene raises
 //! nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 
 const Project = project_mod.Project;
@@ -14,24 +14,15 @@ const allocator = std.testing.allocator;
 /// What `zigame check` says about a scene of these entities (JSON, after the
 /// camera), only the lines that speak of navigation.
 fn expectSays(entities: []const u8, expected: []const []const u8) !void {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
         \\{s}]}}
     , .{entities});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var found: usize = 0;
     for (diagnostics) |*diagnostic| {

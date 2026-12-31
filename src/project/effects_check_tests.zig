@@ -1,12 +1,9 @@
-//! `zigame check` on effects, through the real `validateProject`: a good file
-//! raises nothing; a file that does not read (with the line it breaks off in),
-//! a picture that will not open, a model or a sound that is not there, an
-//! effect nobody made and a setting its file does not have are each named,
-//! with the nearest real one.
+//! `zigame check` on effects, through the real `validateProject`: what is wrong in a file or a scene is named with its line or
+//! the nearest real name, and a good one raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const effects = @import("../effects/effects.zig");
 const claimed = @import("../effects/picture_files_tests.zig").claimed;
@@ -21,25 +18,16 @@ const File = struct { path: []const u8, text: []const u8 };
 /// `files` whose scene has one entity, Torch, with `effect` (the JSON of its
 /// `Effect`; empty has none) and `rows` (its `Trigger`'s reactions).
 fn said(files: []const File, effect: []const u8, rows: []const u8) ![]u8 {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    for (files) |file| try project.writeFile(file.path, file.text);
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    for (files) |file| try bench.project.writeFile(file.path, file.text);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
         \\{{"id": 1, "name": "Torch", "components": {{"Transform": {{}}{s}{s}, "Trigger": {{"reactions": [{s}]}}}}}}]}}
     , .{ if (effect.len > 0) ", \"Effect\": " else "", effect, rows });
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const found = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    const found = try bench.check();
     defer validate.freeDiagnostics(allocator, found);
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();

@@ -21,10 +21,7 @@ test "project metadata icon decoder bounds allocation and rejects a second image
 }
 
 test "a refused icon is described in words a person can act on, not an error name" {
-    // Found by the Phase 15 Linux run (2026-09-25): ImageMagick's default
-    // 16-bit PNG was refused as `icon: InvalidIconImage`, and the CLI added "a
-    // field name or value does not match the component" — neither said what
-    // was wrong with the picture.
+    // ImageMagick's default 16-bit PNG was once refused as `InvalidIconImage`, with nothing about what was wrong with it.
     const icon = @import("icon.zig");
     const png = @import("../image/png.zig");
     const pixels: [16 * 64 * 4]u8 = @splat(255);

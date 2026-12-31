@@ -1,37 +1,14 @@
-//! `zigame check` on the Phase 22 components, through the real
-//! `validateProject`: an outline with nothing to outline, a face with no
-//! map or a PBR material, a shader that is missing or breaks the contract
-//! (named with its line), a ramp that is not a PNG, a LUT that is not one —
-//! and a correct scene raises nothing about any of them.
+//! `zigame check` on the stylized look's components, through the real `validateProject`: what cannot show is named, a shader with
+//! its line, and a correct scene raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const toon_fixtures = @import("../assets/toon_fixtures.zig");
 
 const Project = project_mod.Project;
 const allocator = std.testing.allocator;
-
-const Sandbox = struct {
-    tmp: std.testing.TmpDir,
-    buffer: [std.Io.Dir.max_path_bytes]u8,
-    len: usize,
-
-    fn init() !Sandbox {
-        var sandbox: Sandbox = .{ .tmp = std.testing.tmpDir(.{}), .buffer = undefined, .len = 0 };
-        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
-        return sandbox;
-    }
-
-    fn path(self: *const Sandbox) []const u8 {
-        return self.buffer[0..self.len];
-    }
-
-    fn deinit(self: *Sandbox) void {
-        self.tmp.cleanup();
-    }
-};
 
 fn mentions(diagnostics: []const validate.Diagnostic, severity: validate.Severity, fragment: []const u8) bool {
     for (diagnostics) |diagnostic| {
@@ -55,20 +32,13 @@ const Extra = struct { path: []const u8, data: []const u8 };
 /// The diagnostics `zigame check` gives a project whose one scene holds
 /// `entities_json`, with `extras` written under the project first.
 fn checkScene(entities_json: []const u8, extras: []const Extra) ![]validate.Diagnostic {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    for (extras) |extra| try project.writeFile(extra.path, extra.data);
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    for (extras) |extra| try bench.project.writeFile(extra.path, extra.data);
     const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"Camera\", \"components\": {{\"Transform\": {{}}, \"Camera\": {{}}}}}}, {s}]}}", .{entities_json});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 test "an Outline with no MeshRenderer, or vertex alpha on a primitive, is named" {

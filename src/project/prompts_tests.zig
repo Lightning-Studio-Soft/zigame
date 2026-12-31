@@ -54,11 +54,8 @@ test "blank, overlong and surplus prompts are skipped, and check names each" {
     try expectEqual(prompts.Problem.Kind.malformed, found[0].kind);
 }
 
-// **Every template ships three prompts that are about IT.** The empty chat of a
-// fresh project offers them as chips, so a
-// template without them opens on a chat with nothing to try — and one with a
-// prompt the template cannot honour ("make the player jump higher" on `empty`,
-// which has no player) teaches the wrong thing on the first click.
+// **Every template ships three prompts that are about IT**: the empty chat offers them as chips, and one that the template cannot
+// honour teaches the wrong thing on the first click.
 test "every template and example ships three example prompts in its own prompts.json" {
     for (templates.all ++ templates.examples) |template| {
         const bytes = fileOf(&template, prompts.file_name) orelse {
@@ -108,10 +105,8 @@ fn mentions(template: *const templates.Template, word: []const u8) bool {
     return false;
 }
 
-// Runs 8 and 9: a fighting game grown from `platformer_game` still offered
-// "Add a fourth level with two moving platforms after The Guard". Its
-// prompts.json was the template's, untouched, and the game no longer opened on
-// the template's scene.
+// A fighting game grown from `platformer_game` once still offered "Add a fourth level": the template's own prompts, after the
+// game no longer opened on the template's scene.
 test "a template's three in a game that has become something else are not offered, and check asks for three about the game" {
     const project_mod = @import("project.zig");
     const validate = @import("validate.zig");

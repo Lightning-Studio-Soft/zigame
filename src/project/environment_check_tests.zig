@@ -1,42 +1,11 @@
-//! `zigame check` on a scene's `Environment`, through the real
-//! `validateProject`: every finding a person could make in a scene file is
-//! named, and a correct one raises nothing.
+//! `zigame check` on a scene's `Environment`, through the real `validateProject`: what is wrong is named, and a good one raises
+//! nothing.
 const std = @import("std");
-const project_mod = @import("project.zig");
+const Bench = @import("check_test_bench.zig").Bench;
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
-const components = @import("../components/mod.zig");
 const hdr = @import("../image/hdr.zig");
 
-const Project = project_mod.Project;
 const allocator = std.testing.allocator;
-
-const Sandbox = struct {
-    tmp: std.testing.TmpDir,
-    buffer: [std.Io.Dir.max_path_bytes]u8,
-    len: usize,
-
-    fn init() !Sandbox {
-        var sandbox: Sandbox = .{ .tmp = std.testing.tmpDir(.{}), .buffer = undefined, .len = 0 };
-        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
-        return sandbox;
-    }
-
-    fn path(self: *const Sandbox) []const u8 {
-        return self.buffer[0..self.len];
-    }
-
-    fn deinit(self: *Sandbox) void {
-        self.tmp.cleanup();
-    }
-};
-
-fn builtinRegistry() !registry_mod.ComponentRegistry {
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    errdefer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return registry;
-}
 
 fn has(diagnostics: []const validate.Diagnostic, severity: validate.Severity, fragment: []const u8) bool {
     for (diagnostics) |diagnostic| {
@@ -61,23 +30,19 @@ fn panorama(width: u32) ![]u8 {
     return hdr.encode(allocator, width, height, rgb, .rle);
 }
 
-fn checkScene(project: *Project, scene: []const u8) ![]validate.Diagnostic {
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    try project.writeFile("scenes/main.json", scene);
-    return validate.validateProject(allocator, project, &registry);
+fn checkScene(bench: *Bench, scene: []const u8) ![]validate.Diagnostic {
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 test "a valid Environment with a real HDRI raises nothing" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Sky", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const bytes = try panorama(32);
     defer allocator.free(bytes);
-    try project.writeFile("assets/skies/dusk.hdr", bytes);
+    try bench.project.writeFile("assets/skies/dusk.hdr", bytes);
 
-    const diagnostics = try checkScene(&project,
+    const diagnostics = try checkScene(&bench,
         \\{"zigame_scene": 1, "entities": [
         \\  {"id": 0, "components": {"Transform": {}, "Camera": {}}},
         \\  {"id": 1, "name": "Environment", "components": {"Environment": {"sky": "hdri", "hdri": "assets/skies/dusk.hdr", "fog": "linear", "fog_start": 5, "fog_end": 50}}}
@@ -89,14 +54,12 @@ test "a valid Environment with a real HDRI raises nothing" {
 }
 
 test "an HDRI sky with no file, a missing file, a PNG, and a path out of the project are errors" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Sky", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("assets/fake.hdr", "P6\n2 2\n255\n");
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("assets/fake.hdr", "P6\n2 2\n255\n");
     const cut = try panorama(32);
     defer allocator.free(cut);
-    try project.writeFile("assets/cut.hdr", cut[0 .. cut.len - 20]);
+    try bench.project.writeFile("assets/cut.hdr", cut[0 .. cut.len - 20]);
 
     const scenes = [_]struct { scene: []const u8, expect: []const u8 }{
         .{ .scene = "{\"zigame_scene\": 1, \"entities\": [{\"id\": 0, \"name\": \"E\", \"components\": {\"Environment\": {\"sky\": \"hdri\"}}}]}", .expect = "hdri names no file" },
@@ -107,7 +70,7 @@ test "an HDRI sky with no file, a missing file, a PNG, and a path out of the pro
         .{ .scene = "{\"zigame_scene\": 1, \"entities\": [{\"id\": 0, \"name\": \"E\", \"components\": {\"Environment\": {\"sky\": \"hdri\", \"hdri\": \"assets/cut.hdr\"}}}]}", .expect = "the file ends too early" },
     };
     for (scenes) |case| {
-        const diagnostics = try checkScene(&project, case.scene);
+        const diagnostics = try checkScene(&bench, case.scene);
         defer validate.freeDiagnostics(allocator, diagnostics);
         if (!has(diagnostics, .err, case.expect)) {
             for (diagnostics) |diagnostic| std.debug.print("got: {s}\n", .{diagnostic.message});
@@ -119,11 +82,9 @@ test "an HDRI sky with no file, a missing file, a PNG, and a path out of the pro
 }
 
 test "an HDRI path set while the sky is a gradient is only a warning" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Sky", .{ .git = false });
-    defer project.deinit();
-    const diagnostics = try checkScene(&project,
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    const diagnostics = try checkScene(&bench,
         \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "E", "components": {"Environment": {"sky": "gradient", "hdri": "assets/nope.hdr"}}}]}
     );
     defer validate.freeDiagnostics(allocator, diagnostics);
@@ -132,15 +93,13 @@ test "an HDRI path set while the sky is a gradient is only a warning" {
 }
 
 test "a panorama that is not 2:1 is a warning" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Sky", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     var square: [16 * 16 * 3]f32 = @splat(0.5);
     const bytes = try hdr.encode(allocator, 16, 16, &square, .flat);
     defer allocator.free(bytes);
-    try project.writeFile("assets/square.hdr", bytes);
-    const diagnostics = try checkScene(&project,
+    try bench.project.writeFile("assets/square.hdr", bytes);
+    const diagnostics = try checkScene(&bench,
         \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "E", "components": {"Environment": {"sky": "hdri", "hdri": "assets/square.hdr"}}}]}
     );
     defer validate.freeDiagnostics(allocator, diagnostics);
@@ -148,19 +107,17 @@ test "a panorama that is not 2:1 is a warning" {
 }
 
 test "linear fog that ends before it starts is an error; exponential fog with no density a warning" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Sky", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     {
-        const diagnostics = try checkScene(&project,
+        const diagnostics = try checkScene(&bench,
             \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "E", "components": {"Environment": {"fog": "linear", "fog_start": 40, "fog_end": 40}}}]}
         );
         defer validate.freeDiagnostics(allocator, diagnostics);
         try std.testing.expect(has(diagnostics, .err, "fog_end (40) must be past fog_start (40)"));
     }
     {
-        const diagnostics = try checkScene(&project,
+        const diagnostics = try checkScene(&bench,
             \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "E", "components": {"Environment": {"fog": "exponential", "fog_density": 0}}}]}
         );
         defer validate.freeDiagnostics(allocator, diagnostics);
@@ -169,22 +126,18 @@ test "linear fog that ends before it starts is an error; exponential fog with no
 }
 
 test "a fog volume in a scene whose air is off is a warning, and none with it on" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Fog", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     inline for (.{ "false", "true" }) |on| {
-        const diagnostics = try checkScene(&project, "{\"zigame_scene\": 1, \"entities\": [{\"id\": 0, \"name\": \"E\", \"components\": {\"Environment\": {\"air\": " ++ on ++ "}}}, {\"id\": 1, \"name\": \"Mist\", \"components\": {\"FogVolume\": {}}}]}");
+        const diagnostics = try checkScene(&bench, "{\"zigame_scene\": 1, \"entities\": [{\"id\": 0, \"name\": \"E\", \"components\": {\"Environment\": {\"air\": " ++ on ++ "}}}, {\"id\": 1, \"name\": \"Mist\", \"components\": {\"FogVolume\": {}}}]}");
         defer validate.freeDiagnostics(allocator, diagnostics);
         try std.testing.expectEqual(comptime std.mem.eql(u8, on, "false"), has(diagnostics, .warn, "FogVolume shows nothing"));
     }
 }
 
 test "a fog volume with no size, too many in one place, and a full sky that is no atmosphere are warnings" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Fog", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const Case = struct { sky: []const u8 = "atmosphere", scale: []const u8 = "1", count: usize = 1, apart: usize = 1, want: ?[]const u8 = null };
     for ([_]Case{
         .{},
@@ -202,7 +155,7 @@ test "a fog volume with no size, too many in one place, and a full sky that is n
             try scene.writer.print(", {{\"id\": {d}, \"name\": \"Mist\", \"components\": {{\"Transform\": {{\"position\": [{d}, 0, 0], \"scale\": [1, {s}, 1]}}, \"FogVolume\": {{}}}}}}", .{ index + 1, index * case.apart, case.scale });
         }
         try scene.writer.writeAll("]}");
-        const diagnostics = try checkScene(&project, scene.written());
+        const diagnostics = try checkScene(&bench, scene.written());
         defer validate.freeDiagnostics(allocator, diagnostics);
         for ([_][]const u8{ "FogVolume shows nothing: its size", "FogVolumes lie within", "atmosphere_model full changes nothing" }) |text| {
             const wanted = if (case.want) |want| std.mem.indexOf(u8, want, text) != null else false;
@@ -212,11 +165,9 @@ test "a fog volume with no size, too many in one place, and a full sky that is n
 }
 
 test "a second Environment is a warning that names the one that draws" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Sky", .{ .git = false });
-    defer project.deinit();
-    const diagnostics = try checkScene(&project,
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    const diagnostics = try checkScene(&bench,
         \\{"zigame_scene": 1, "entities": [
         \\  {"id": 3, "name": "Later", "components": {"Environment": {}}},
         \\  {"id": 1, "name": "First", "components": {"Environment": {}}}
@@ -248,10 +199,8 @@ test "more lamps than have a shadow at once are a warning where light bounces, w
         // A game from before light bounced looks as it did, and is told nothing.
         .{ .environment = "\"sky\": \"color\"", .lamps = 17, .says = null },
     }) |case| {
-        var sandbox = try Sandbox.init();
-        defer sandbox.deinit();
-        var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Lamps", .{ .git = false });
-        defer project.deinit();
+        var bench: Bench = try .init();
+        defer bench.deinit();
         var scene: std.Io.Writer.Allocating = .init(allocator);
         defer scene.deinit();
         try scene.writer.print("{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 1, \"name\": \"Sky\", \"components\": {{\"Environment\": {{{s}}}}}}}", .{case.environment});
@@ -259,7 +208,7 @@ test "more lamps than have a shadow at once are a warning where light bounces, w
         try scene.writer.writeAll(", {\"id\": 2, \"name\": \"Glow\", \"components\": {\"Transform\": {}, \"Light\": {\"kind\": \"point\", \"cast_shadows\": false}}}");
         for (0..case.lamps) |index| try scene.writer.print(", {{\"id\": {d}, \"name\": \"Lamp {d}\", \"components\": {{\"Transform\": {{\"position\": [{d}, 0, 0]}}, \"Light\": {{\"kind\": \"{s}\", \"range\": 10}}}}}}", .{ index + 3, index, index * case.apart, if (index % 3 == 0) "spot" else "point" });
         try scene.writer.writeAll("]}");
-        const diagnostics = try checkScene(&project, scene.written());
+        const diagnostics = try checkScene(&bench, scene.written());
         defer validate.freeDiagnostics(allocator, diagnostics);
         errdefer for (diagnostics) |diagnostic| std.debug.print("\n{d} lamps, {s}: {s}\n", .{ case.lamps, case.environment, diagnostic.message });
         if (case.says) |fragment| try std.testing.expect(has(diagnostics, .warn, fragment)) else try std.testing.expect(!mentions(diagnostics, "at once"));
@@ -267,11 +216,9 @@ test "more lamps than have a shadow at once are a warning where light bounces, w
 }
 
 test "out-of-range numbers are refused by the scene loader, naming the field" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try Project.createWithOptions(allocator, sandbox.path(), "empty", "Sky", .{ .git = false });
-    defer project.deinit();
-    const diagnostics = try checkScene(&project,
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    const diagnostics = try checkScene(&bench,
         \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "E", "components": {"Environment": {"sky_intensity": -2}}}]}
     );
     defer validate.freeDiagnostics(allocator, diagnostics);

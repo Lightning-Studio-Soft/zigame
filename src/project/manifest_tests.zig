@@ -1,9 +1,5 @@
-//! `manifest.diagnose`: a hand-edited `project.json` that does not parse is
-//! answered with the line and column to fix, not "not a valid manifest".
-//! The Phase 12 gate found it (gate12 step 8): a mistyped gravity made the
-//! project refuse to open and `zigame check` printed only
-//! `invalid project.json (UnexpectedToken)` — the one command an agent runs to
-//! read its own edits back could not say which edit was wrong.
+//! `manifest.diagnose`: a hand-edited `project.json` that does not parse is answered with the line and column to fix. It once said
+//! only `UnexpectedToken`.
 const std = @import("std");
 const manifest = @import("manifest.zig");
 

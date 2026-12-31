@@ -1,9 +1,9 @@
 //! `zigame check` on a scene's `Weather` and `NightLight`s, through the real
 //! `validateProject`.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 
 const Project = project_mod.Project;
@@ -11,20 +11,13 @@ const allocator = std.testing.allocator;
 
 /// How many of the warnings `entities` raises say `fragment`.
 fn said(physics: ?[]const u8, entities: []const u8, fragment: []const u8) !usize {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const root = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    var project = try Project.createWithOptions(allocator, root, "empty", "Weather", .{ .git = false });
-    defer project.deinit();
-    if (physics) |mode| try project.setManifestKey(allocator, "physics", mode);
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    if (physics) |mode| try bench.project.setManifestKey(allocator, "physics", mode);
     const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{s}]}}", .{entities});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var found: usize = 0;
     for (diagnostics) |diagnostic| {

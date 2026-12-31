@@ -132,3 +132,22 @@ pub const Kit = struct {
         return instance.world.getName(instance.focus) orelse "";
     }
 };
+
+/// What `check` says about the screen at `path` (its `Screen` as `screen` says it, `widgets` under its root) in a game of
+/// `files`, a line each, in order. The caller frees it.
+pub fn saidOf(files: []const File, path: []const u8, screen: []const u8, widgets: []const u8) ![]u8 {
+    const text = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\":1,\"entities\":[{{\"id\":0,\"name\":\"Root\",\"components\":{{\"Screen\":{s}}}}},{s}]}}", .{ screen, widgets });
+    defer allocator.free(text);
+    const all = try std.mem.concat(allocator, File, &.{ files, &.{.{ .path = path, .text = text }} });
+    defer allocator.free(all);
+    var kit = try Kit.init(all);
+    defer kit.deinit();
+    const result = try kit.session.ops().check(allocator);
+    defer Session.freeCheckResult(allocator, result);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (result.diagnostics) |diagnostic| {
+        if (std.mem.eql(u8, diagnostic.path orelse "", path)) try out.print(allocator, "{s}\n", .{diagnostic.message});
+    }
+    return out.toOwnedSlice(allocator);
+}

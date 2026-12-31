@@ -1,7 +1,5 @@
-//! `behaviour.zig`: whose behaviour a project has, how one change is turned,
-//! and what an upgrade writes so the project goes on as it was. Made-up
-//! changes, so nothing here moves when a real one joins the table; the real
-//! ones have their tests beside the code that asks for them.
+//! `behaviour.zig`: whose behaviour a project has, how one change is turned, and what an upgrade writes. The changes are made up,
+//! so nothing here moves when a real one joins the table.
 const std = @import("std");
 const behaviour = @import("behaviour.zig");
 const manifest_mod = @import("manifest.zig");

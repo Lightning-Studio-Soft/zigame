@@ -160,7 +160,10 @@ pub fn anyToWrite(allocator: Allocator, root: []const u8, registry: *const Compo
 /// `project.json` of today's).
 fn read(arena: Allocator, root: []const u8, path: []const u8) error{OutOfMemory}!union(enum) { bytes: []const u8, too_large, gone } {
     const absolute = try std.fs.path.join(arena, &.{ root, path });
-    return .{ .bytes = std.Io.Dir.cwd().readFileAlloc(blocking_io.io(), absolute, arena, .limited(max_bytes)) catch |err| return switch (err) {
+    const io = blocking_io.io();
+    const file = std.Io.Dir.cwd().statFile(io, absolute, .{}) catch return .gone;
+    if (file.size >= max_bytes) return .too_large;
+    return .{ .bytes = std.Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(max_bytes)) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.StreamTooLong => .too_large,
         else => .gone,

@@ -1,8 +1,5 @@
-//! The list of what zigame can do is whole and true, as far as the core tier can
-//! see: every recipe, template, example game, component category and document is
-//! in a row, every doc section a row names is there, and every row is written the
-//! way the others are. The editor's own doors (sheets, settings, `/` commands,
-//! keys) are held by `editor/feature_doors_tests.zig`.
+//! The list of what zigame can do is whole and true, as far as the core tier can see: everything has a row, and every row leads
+//! somewhere. The editor's own doors are held by `editor/feature_doors_tests.zig`.
 const std = @import("std");
 const features = @import("features.zig");
 const agent_files = @import("agent_files.zig");

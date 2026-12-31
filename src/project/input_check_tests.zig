@@ -2,9 +2,9 @@
 //! `validateProject`: each thing that cannot work is named in the words of the
 //! file, and an input map that uses all of them well raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 
 const Project = project_mod.Project;
@@ -14,29 +14,20 @@ const expect = std.testing.expect;
 /// What `check` says about a project with this `"input"` section and these
 /// entities in its scene.
 fn check(input: []const u8, entities: []const u8) ![]validate.Diagnostic {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const manifest = try std.fmt.allocPrint(allocator,
         \\{{ "name": "Check", "engine": "0.1.0", "default_scene": "scenes/main.json", "input": {s} }}
     , .{input});
     defer allocator.free(manifest);
-    try project.writeFile("project.json", manifest);
+    try bench.project.writeFile("project.json", manifest);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}}{s}]}}
     , .{entities});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    try project.reloadManifest(allocator);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    try bench.project.reloadManifest(allocator);
+    return bench.check();
 }
 
 fn says(diagnostics: []const validate.Diagnostic, severity: validate.Severity, fragment: []const u8) bool {

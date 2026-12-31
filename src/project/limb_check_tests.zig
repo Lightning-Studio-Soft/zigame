@@ -1,11 +1,9 @@
-//! `zigame check` on `LimbIk`, through the real `validateProject`: an unknown
-//! end bone, finger, body or look bone is named with the nearest real one, a
-//! limb that does nothing is an error and one that half works a warning, and
-//! a good scene raises nothing.
+//! `zigame check` on `LimbIk`, through the real `validateProject`: a wrong name comes with the nearest real one, a limb that does
+//! nothing is an error, and one that half works a warning.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const climb = @import("../animation/climb_fixture.zig");
 
@@ -15,28 +13,19 @@ const allocator = std.testing.allocator;
 /// What `zigame check` says about a scene whose climber has this `LimbIk`
 /// (its JSON body), only the lines that speak of limbs.
 fn checkLimbs(body: []const u8, mesh: []const u8) ![]validate.Diagnostic {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const glb = try climb.climberGlb(allocator);
     defer allocator.free(glb);
-    try project.writeFile("assets/climber.glb", glb);
+    try bench.project.writeFile("assets/climber.glb", glb);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
         \\{{"id": 1, "name": "Climber", "components": {{"Transform": {{}}, "MeshRenderer": {{"mesh": "{s}"}},
         \\"LimbIk": {{{s}}}}}}}]}}
     , .{ mesh, body });
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 fn speaksOfLimbs(message: []const u8) bool {

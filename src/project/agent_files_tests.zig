@@ -1,7 +1,5 @@
-//! The guide's block, its stamp and the merge that keeps a person's text
-//! (`agent_files.zig`; docs/PROJECT_FORMAT.md → "The agent guide"). Pure: no
-//! file is touched here — `agent_guide_tests.zig` drives the same rules
-//! through `Project.writeAgentFiles` and `zigame check`.
+//! The guide's block, its stamp and the merge that keeps a person's text (`agent_files.zig`), with no file touched:
+//! `agent_guide_tests.zig` has the same rules through a project.
 const std = @import("std");
 const agent_files = @import("agent_files.zig");
 const manifest_mod = @import("manifest.zig");

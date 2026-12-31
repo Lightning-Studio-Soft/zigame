@@ -3,18 +3,17 @@
 const std = @import("std");
 const private_files = @import("private_files.zig");
 const carried_files = @import("carried_files.zig");
-const component_registry = @import("../ecs/component_registry.zig");
-const components = @import("../components/mod.zig");
 const validate = @import("validate.zig");
+const Bench = @import("check_test_bench.zig").Bench;
 const Project = @import("project.zig").Project;
 
 const testing = std.testing;
 const allocator = testing.allocator;
 
 /// The lines of `zigame check` about what stays behind.
-fn said(arena: std.mem.Allocator, project: *const Project, registry: *const component_registry.ComponentRegistry) ![]const u8 {
+fn said(arena: std.mem.Allocator, bench: *Bench) ![]const u8 {
     var lines: std.ArrayList(u8) = .empty;
-    const diagnostics = try validate.validateProject(allocator, project, registry);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     for (diagnostics) |diagnostic| {
         if (std.mem.indexOf(u8, diagnostic.message, "out of every build") == null) continue;
@@ -24,38 +23,32 @@ fn said(arena: std.mem.Allocator, project: *const Project, registry: *const comp
 }
 
 test "private_files: the settings in _agents/ go into no build, and a game's own files in a folder of that name are said to stay behind" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const root = try std.fs.path.join(arena, &.{ try tmp.dir.realPathFileAlloc(testing.io, ".", arena), "game" });
-    var project = try Project.createWithOptions(allocator, root, "empty", "game", .{ .git = false });
-    defer project.deinit();
-    var registry = component_registry.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
 
     // Settings alone: nobody misses them in a build, so nothing is said.
-    try project.writeFile("_agents/mcp_config.json", "{\"env\":{\"API_KEY\":\"for this person alone\"}}");
-    try project.writeFile("_agent/rules/style.md", "Short words.\n");
-    try project.writeFile(".agents/skills/draw/logo.png", "a picture of the skill's");
-    try testing.expectEqualStrings("", try said(arena, &project, &registry));
+    try bench.project.writeFile("_agents/mcp_config.json", "{\"env\":{\"API_KEY\":\"for this person alone\"}}");
+    try bench.project.writeFile("_agent/rules/style.md", "Short words.\n");
+    try bench.project.writeFile(".agents/skills/draw/logo.png", "a picture of the skill's");
+    try testing.expectEqualStrings("", try said(arena, &bench));
 
-    try project.writeFile("_agents/enemies/scout.lua", "return {}\n");
-    try project.writeFile("_agents/enemies/guard.lua", "return {}\n");
-    try project.writeFile("_agents/faces/scout.png", "a face");
-    try project.writeFile("_agent/hum.wav", "a sound");
+    try bench.project.writeFile("_agents/enemies/scout.lua", "return {}\n");
+    try bench.project.writeFile("_agents/enemies/guard.lua", "return {}\n");
+    try bench.project.writeFile("_agents/faces/scout.png", "a face");
+    try bench.project.writeFile("_agent/hum.wav", "a sound");
     // Neither is an agent CLI's: another name, and one further down.
-    try project.writeFile("agents/boss.lua", "return {}\n");
-    try project.writeFile("scripts/_agents/helper.lua", "return {}\n");
+    try bench.project.writeFile("agents/boss.lua", "return {}\n");
+    try bench.project.writeFile("scripts/_agents/helper.lua", "return {}\n");
     const why = " is where Antigravity CLI keeps its settings, and a server's key may be in them. What is the game's needs a folder with another name\n";
     const from = " out of every build and of a history that zigame begins: ";
     try testing.expectEqualStrings("warn _agents/enemies/guard.lua: it and 2 more like it stay" ++ from ++ "_agents/" ++ why ++
-        "warn _agent/hum.wav: it stays" ++ from ++ "_agent/" ++ why, try said(arena, &project, &registry));
+        "warn _agent/hum.wav: it stays" ++ from ++ "_agent/" ++ why, try said(arena, &bench));
 
     var own: usize = 0;
-    for (try carried_files.list(arena, testing.io, project.root, .{})) |file| {
+    for (try carried_files.list(arena, testing.io, bench.project.root, .{})) |file| {
         errdefer std.debug.print("carried: {s}\n", .{file.path});
         for (private_files.folders) |folder| {
             const inside = std.mem.startsWith(u8, file.path, folder) and file.path.len > folder.len and file.path[folder.len] == '/';
@@ -126,61 +119,49 @@ test "private_files: a .pem and a .key are read as far as 64 KB for a private ke
 }
 
 test "private_files: a project's .env files are named in one line, which is no warning" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const root = try std.fs.path.join(arena, &.{ try tmp.dir.realPathFileAlloc(testing.io, ".", arena), "game" });
-    var project = try Project.createWithOptions(allocator, root, "empty", "game", .{ .git = false });
-    defer project.deinit();
-    var registry = component_registry.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
 
     // The example is shared, and in the others stands nothing of the project's.
-    for ([_][]const u8{ "server/.env.example", "server/.env.sample", "dist/game/.env", ".zigame/.env", ".claude/worktrees/lane/.env" }) |path| try project.writeFile(path, "API_KEY=");
-    try testing.expectEqual(@as(usize, 0), (try private_files.envFiles(arena, testing.io, project.root)).len);
-    try testing.expectEqualStrings("", try said(arena, &project, &registry));
+    for ([_][]const u8{ "server/.env.example", "server/.env.sample", "dist/game/.env", ".zigame/.env", ".claude/worktrees/lane/.env" }) |path| try bench.project.writeFile(path, "API_KEY=");
+    try testing.expectEqual(@as(usize, 0), (try private_files.envFiles(arena, testing.io, bench.project.root)).len);
+    try testing.expectEqualStrings("", try said(arena, &bench));
 
     const from = " out of every build: somebody's keys may be in it. Nor does a checkpoint take in a new .env. What the game itself needs goes along once project.json names it: ";
     const several = " out of every build: somebody's keys may be in them. Nor does a checkpoint take in a new .env. What the game itself needs goes along once project.json names it: ";
-    try project.writeFile("server/.env.local", "API_KEY=for this person alone");
-    try testing.expectEqualStrings("info server/.env.local: it stays" ++ from ++ "\"publish\": {\"include\": [\"<file>\"]}\n", try said(arena, &project, &registry));
-    try project.writeFile(".env", "API_KEY=for this person alone");
-    try testing.expectEqualStrings("info .env: it and server/.env.local stay" ++ several ++ "\"publish\": {\"include\": [\"<file>\"]}\n", try said(arena, &project, &registry));
+    try bench.project.writeFile("server/.env.local", "API_KEY=for this person alone");
+    try testing.expectEqualStrings("info server/.env.local: it stays" ++ from ++ "\"publish\": {\"include\": [\"<file>\"]}\n", try said(arena, &bench));
+    try bench.project.writeFile(".env", "API_KEY=for this person alone");
+    try testing.expectEqualStrings("info .env: it and server/.env.local stay" ++ several ++ "\"publish\": {\"include\": [\"<file>\"]}\n", try said(arena, &bench));
     // A folder of that name is no file, and stays behind all the same.
-    try project.writeFile("tools/.env/lib/site.py", "pass\n");
-    try testing.expectEqual(@as(usize, 2), (try private_files.envFiles(arena, testing.io, project.root)).len);
-    try testing.expectEqualStrings("info .env: it, server/.env.local and tools/.env/ stay" ++ several ++ "\"publish\": {\"include\": [\"<file>\"]}\n", try said(arena, &project, &registry));
+    try bench.project.writeFile("tools/.env/lib/site.py", "pass\n");
+    try testing.expectEqual(@as(usize, 2), (try private_files.envFiles(arena, testing.io, bench.project.root)).len);
+    try testing.expectEqualStrings("info .env: it, server/.env.local and tools/.env/ stay" ++ several ++ "\"publish\": {\"include\": [\"<file>\"]}\n", try said(arena, &bench));
 }
 
 test "private_files: a build says in one line all that it leaves out for its name or for being an older build" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const root = try std.fs.path.join(arena, &.{ try tmp.dir.realPathFileAlloc(testing.io, ".", arena), "game" });
-    var project = try Project.createWithOptions(allocator, root, "empty", "game", .{ .git = false });
-    defer project.deinit();
-    var registry = component_registry.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
 
     const goes_along = ". What the game itself needs goes along once project.json names it: \"publish\": {\"include\": [\"<file>\"]}\n";
-    try project.writeFile("builds/Old/zigame-launch.json", "{}");
-    try testing.expectEqualStrings("info builds/Old/: it stays out of every build: an older build is no part of the game" ++ goes_along, try said(arena, &project, &registry));
-    for ([_][]const u8{ ".envrc", "builds/Half/.zigame-unfinished", "packages/x/.codex/config.toml", "packages/x/.mcp.json", "server/prod.env", "server/test.env" }) |path| try project.writeFile(path, "a key");
+    try bench.project.writeFile("builds/Old/zigame-launch.json", "{}");
+    try testing.expectEqualStrings("info builds/Old/: it stays out of every build: an older build is no part of the game" ++ goes_along, try said(arena, &bench));
+    for ([_][]const u8{ ".envrc", "builds/Half/.zigame-unfinished", "packages/x/.codex/config.toml", "packages/x/.mcp.json", "server/prod.env", "server/test.env" }) |path| try bench.project.writeFile(path, "a key");
     // What may hold a key is named first.
     try testing.expectEqualStrings("info .envrc: it, packages/x/.codex/, packages/x/.mcp.json, server/prod.env, server/test.env, builds/Half/ and builds/Old/ stay out of every build: " ++
-        "somebody's keys may be in them, and an older build is no part of the game. Nor does a checkpoint take in a new .env" ++ goes_along, try said(arena, &project, &registry));
+        "somebody's keys may be in them, and an older build is no part of the game. Nor does a checkpoint take in a new .env" ++ goes_along, try said(arena, &bench));
 
     // What project.json names goes along, and is spoken of: it may still hold a key.
-    try project.setManifestKey(allocator, "publish", "{\"include\":[\"./server/prod.env\",\"server/gone.env\",\"packages/x/.codex/config.toml\",\"certs/studio.pfx\",\"art/hero.blend\"]}");
-    try project.writeFile("certs/studio.pfx", "a private key");
-    try project.writeFile("art/hero.blend", "a model");
-    const lines = try said(arena, &project, &registry);
+    try bench.project.setManifestKey(allocator, "publish", "{\"include\":[\"./server/prod.env\",\"server/gone.env\",\"packages/x/.codex/config.toml\",\"certs/studio.pfx\",\"art/hero.blend\"]}");
+    try bench.project.writeFile("certs/studio.pfx", "a private key");
+    try bench.project.writeFile("art/hero.blend", "a model");
+    const lines = try said(arena, &bench);
     const named = "project.json names it under \"publish\": {\"include\": […]}";
     for ([_][]const u8{
         "info .envrc: it, packages/x/.codex/, packages/x/.mcp.json, server/test.env, builds/Half/ and builds/Old/ stay out of every build: ",
@@ -190,7 +171,7 @@ test "private_files: a build says in one line all that it leaves out for its nam
         errdefer std.debug.print("not in:\n{s}\n{s}\n", .{ lines, wanted });
         try testing.expect(std.mem.indexOf(u8, lines, wanted) != null);
     }
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    const diagnostics = try validate.validateProject(allocator, &bench.project, &bench.registry);
     defer validate.freeDiagnostics(allocator, diagnostics);
     var told: [2]bool = @splat(false);
     for (diagnostics) |diagnostic| {
@@ -202,30 +183,24 @@ test "private_files: a build says in one line all that it leaves out for its nam
 }
 
 test "private_files: a key of any tool is named in the build's line, also at the top of the project, and goes along once project.json names it" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const root = try std.fs.path.join(arena, &.{ try tmp.dir.realPathFileAlloc(testing.io, ".", arena), "game" });
-    var project = try Project.createWithOptions(allocator, root, "empty", "game", .{ .git = false });
-    defer project.deinit();
-    var registry = component_registry.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
 
     const key = "-----BEGIN EC PRIVATE KEY-----\n";
     const along = [_][]const u8{ "server/chain.pem", "data/door.key", "server/id_rsa.pub" };
-    for (along) |path| try project.writeFile(path, "-----BEGIN CERTIFICATE-----\n");
-    try testing.expectEqualStrings("", try said(arena, &project, &registry));
-    for ([_][]const u8{ ".aws/credentials", ".npmrc", "certs/studio.pfx", "id_ed25519", "server/tls.key", "server/tls.pem" }) |path| try project.writeFile(path, key);
+    for (along) |path| try bench.project.writeFile(path, "-----BEGIN CERTIFICATE-----\n");
+    try testing.expectEqualStrings("", try said(arena, &bench));
+    for ([_][]const u8{ ".aws/credentials", ".npmrc", "certs/studio.pfx", "id_ed25519", "server/tls.key", "server/tls.pem" }) |path| try bench.project.writeFile(path, key);
     const why = " stay out of every build: somebody's keys may be in them. What the game itself needs goes along once project.json names it: \"publish\": {\"include\": [\"<file>\"]}\n";
-    try testing.expectEqualStrings("info .aws/: it, .npmrc, certs/studio.pfx, id_ed25519, server/tls.key and server/tls.pem" ++ why, try said(arena, &project, &registry));
-    try expectWhich(arena, &project, &along, &.{ ".aws/credentials", ".npmrc", "certs/studio.pfx", "id_ed25519", "server/tls.key", "server/tls.pem" });
+    try testing.expectEqualStrings("info .aws/: it, .npmrc, certs/studio.pfx, id_ed25519, server/tls.key and server/tls.pem" ++ why, try said(arena, &bench));
+    try expectWhich(arena, &bench.project, &along, &.{ ".aws/credentials", ".npmrc", "certs/studio.pfx", "id_ed25519", "server/tls.key", "server/tls.pem" });
 
-    try project.setManifestKey(allocator, "publish", "{\"include\":[\"server/tls.pem\",\"certs/studio.pfx\"]}");
-    try testing.expectEqualStrings("info .aws/: it, .npmrc, id_ed25519 and server/tls.key" ++ why, try said(arena, &project, &registry));
-    try expectWhich(arena, &project, &(along ++ [_][]const u8{ "server/tls.pem", "certs/studio.pfx" }), &.{ ".aws/credentials", ".npmrc", "id_ed25519", "server/tls.key" });
+    try bench.project.setManifestKey(allocator, "publish", "{\"include\":[\"server/tls.pem\",\"certs/studio.pfx\"]}");
+    try testing.expectEqualStrings("info .aws/: it, .npmrc, id_ed25519 and server/tls.key" ++ why, try said(arena, &bench));
+    try expectWhich(arena, &bench.project, &(along ++ [_][]const u8{ "server/tls.pem", "certs/studio.pfx" }), &.{ ".aws/credentials", ".npmrc", "id_ed25519", "server/tls.key" });
 }
 
 /// That a build carries every one of `along` and none of `left`.

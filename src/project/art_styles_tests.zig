@@ -1,7 +1,5 @@
-//! The art styles as data (docs/RENDERING.md → "Art styles"): each style
-//! applied to a template's scene writes the fields it owns and nothing else,
-//! re-applying a style after another restores the first exactly, `none` gives
-//! the template back, and the rules for what takes an outline hold.
+//! The art styles as data (docs/RENDERING.md → "Art styles"): what each writes and leaves alone, how one gives way to another,
+//! and what takes an outline.
 const std = @import("std");
 const art_styles = @import("art_styles.zig");
 const templates = @import("templates.zig");
@@ -54,6 +52,11 @@ const Loaded = struct {
         errdefer report.deinit(allocator);
         try art_styles.applyToWorld(allocator, &self.world, choice, null, &report);
         return report;
+    }
+
+    fn wear(self: *Loaded, choice: art_styles.Choice) !void {
+        var report = try self.apply(choice);
+        report.deinit(allocator);
     }
 };
 
@@ -126,10 +129,8 @@ test "each style applied to a template scene writes the fields it owns and nothi
                         continue;
                     }
                     if (old == null and new == null) continue;
-                    // Added by the style: everything but the owned fields is
-                    // the component's own default — and a `Material` keeps
-                    // the mesh's own surface (`keep_base`), which is how it
-                    // changes nothing it does not own on a glTF or a preset.
+                    // Added by the style: all but the owned fields is the component's own default, and a `Material` keeps the mesh's
+                    // own surface (`keep_base`).
                     const kept_base = components.MaterialComponent{ .keep_base = true };
                     const default_bytes: [*]const u8 = if (std.mem.eql(u8, meta.name, "Material")) @ptrCast(&kept_base) else meta.default_bytes.?.ptr;
                     const old_ptr: [*]const u8 = old orelse default_bytes;
@@ -148,48 +149,28 @@ test "each style applied to a template scene writes the fields it owns and nothi
     }
 }
 
-test "a style applied after another restores the first exactly, for every pair" {
+test "a style applied after another restores the first exactly, for every pair, and none the template's scene" {
     for (template_names) |template_name| {
         for (every()) |first| {
-            for (every()) |second| {
-                var loaded = try Loaded.init(template_name);
-                defer loaded.deinit();
-                var report_first = try loaded.apply(first);
-                report_first.deinit(allocator);
-                const wanted = try loaded.json();
-                defer allocator.free(wanted);
-                var report_second = try loaded.apply(second);
-                report_second.deinit(allocator);
-                var report_again = try loaded.apply(first);
-                report_again.deinit(allocator);
-                const got = try loaded.json();
-                defer allocator.free(got);
-                if (!std.mem.eql(u8, wanted, got)) {
-                    std.debug.print("{s}: {s} after {s} is not {s}\n", .{ template_name, first.name(), second.name(), first.name() });
-                    return error.TestUnexpectedResult;
-                }
-            }
-        }
-    }
-}
-
-test "none after any style gives the template's scene back" {
-    for (template_names) |template_name| {
-        var original = try Loaded.init(template_name);
-        defer original.deinit();
-        const wanted = try original.json();
-        defer allocator.free(wanted);
-        for (art_styles.looks) |entry| {
             var loaded = try Loaded.init(template_name);
             defer loaded.deinit();
-            var styled = try loaded.apply(.{ .style = entry.style.? });
-            styled.deinit(allocator);
-            var cleared = try loaded.apply(.none);
-            cleared.deinit(allocator);
-            const got = try loaded.json();
-            defer allocator.free(got);
-            if (!std.mem.eql(u8, wanted, got)) {
-                std.debug.print("{s}: none after {s} is not the template\n", .{ template_name, @tagName(entry.style.?) });
+            const template = try loaded.json();
+            defer allocator.free(template);
+            try loaded.wear(first);
+            const wanted = try loaded.json();
+            defer allocator.free(wanted);
+            if (first == .none and !std.mem.eql(u8, template, wanted)) {
+                std.debug.print("{s}: none is not the template\n", .{template_name});
+                return error.TestUnexpectedResult;
+            }
+            // One world for all: it is the first's again after each.
+            for (every()) |second| {
+                try loaded.wear(second);
+                try loaded.wear(first);
+                const got = try loaded.json();
+                defer allocator.free(got);
+                if (std.mem.eql(u8, wanted, got)) continue;
+                std.debug.print("{s}: {s} after {s} is not {s}\n", .{ template_name, first.name(), second.name(), first.name() });
                 return error.TestUnexpectedResult;
             }
         }
