@@ -1,28 +1,48 @@
-//! Every field through which the world renderer keeps a texture or a buffer is named in the list of
-//! what the card holds (`held_memory.zig`). The compiler finds the fields, so there is no list of them
-//! to keep, and nothing is drawn: `held_memory_tests.zig` counts what a scene really makes, and knows
-//! only what is in its scenes.
+//! Every field through which the world renderer, or what draws a game's screens, keeps a texture or a
+//! buffer is named in the list of what the card holds (`held_memory.zig`). The compiler finds the
+//! fields, so there is no list of them to keep, and nothing is drawn.
+//!
+//! It counts names and doesn't read what is done with them: a field slips through when the list has its
+//! name oftener than it needs, for something else. `held_memory_tests.zig` counts what a scene really
+//! makes, and knows only what is in its scenes.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const FramePast = @import("frame_past.zig").FramePast;
+const HudOverlay = @import("hud_dvui.zig").HudOverlay;
 const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
 /// Structs, or files, that point at what others keep and keep nothing themselves.
 const pointing = [_][]const u8{
     // What a frame draws, and what it is sorted, culled and moved by.
-    "forward_pipeline.DrawCommand", "forward_pipeline.IndirectDraw", "forward_pipeline.RainMap",
-    "world_instances.PendingDraw",  "world_instances.PendingOpaque", "layered_pipeline.LayerTextures",
-    "surface_pipeline.WearMaps",    "kept_draws.",                   "kept_models.",
-    "world_kept.",                  "shadow_cull.Work",              "shadow_cull.Lot",
-    "velocity_pass.Item",           "world_decals.",                 "world_downfall.",
-    "morph_pass.Dispatch",          "morph_pass.Groups",
+    "forward_pipeline.DrawCommand",
+    "forward_pipeline.IndirectDraw",
+    "forward_pipeline.RainMap",
+    "world_instances.PendingDraw",
+    "world_instances.PendingOpaque",
+    "layered_pipeline.LayerTextures",
+    "surface_pipeline.WearMaps",
+    "kept_draws.",
+    "kept_models.",
+    "world_kept.Recorder",
+    "shadow_cull.Work",
+    "shadow_cull.Lot",
+    "velocity_pass.Item",
+    "world_decals.",
+    "morph_pass.Dispatch",
+    "morph_pass.Groups",
     // What a thing or a view looks like.
-                "world_materials.ResolvedMaterial",
-    "world_surface.",               "height_window.",                "light_picture.Now",
-    "path_tracer.Sky",              "path_tracer.Picture",           "effects_air.Wanted",
+    "world_materials.ResolvedMaterial",
+    "world_surface.",
+    "height_window.",
+    "light_picture.Now",
+    "path_tracer.Sky",
+    "path_tracer.Picture",
+    "effects_air.Wanted",
     "light_behind.Pass",
     // A texture on its way is told with its file (`Streamed.arriving`).
-               "texture_stream.",
+    "texture_stream.",
+    // What the painter of the screens has set last.
+    "wgpu.Bound",
 };
 
 /// Single fields that need no name of their own, and why.
@@ -39,6 +59,8 @@ const elsewhere = [_]struct { []const u8, []const u8 }{
     .{ "forward_pipeline.MeshBuffer.rest_positions", "the `rest` of a `MorphBuffer`" },
     .{ "world_skinning.MorphBuffer.view", "its own `buffer` and the model's" },
     .{ "world_water.Looks.under", "a `WaterMesh`'s" },
+    .{ "world_effects.WorldEffects.renderer", "the world renderer itself" },
+    .{ "hud_dvui.HudOverlay.photos", "the world renderer's `assets`" },
     // Tens of megabytes, but for the moment a worker still has a part of it.
     .{ "light_behind.Behind.leaving", "gone within a second" },
 };
@@ -76,8 +98,9 @@ fn short(comptime T: type) []const u8 {
 }
 
 fn fieldsOf(comptime T: type) []const Edge {
-    // The design system's window and all it holds has a row of its own.
-    if (isHandle(T) or std.mem.startsWith(u8, @typeName(T), "dvui.")) return &.{};
+    if (isHandle(T)) return &.{};
+    // The design system's own window. What it draws with is the overlay's `renderer`.
+    if (T == @FieldType(HudOverlay, "win") or T == @FieldType(HudOverlay, "platform")) return &.{};
     @setEvalBranchQuota(20_000);
     const names, const types = switch (@typeInfo(T)) {
         inline .@"struct", .@"union" => |shape| .{ shape.field_names, shape.field_types },
@@ -112,13 +135,16 @@ fn isPointing(name: []const u8) bool {
     return false;
 }
 
+/// What draws the world, and what draws a game's screens over it.
+const roots = [_]*const Node{ &NodeOf(WorldRenderer).node, &NodeOf(HudOverlay).node };
+
 const Field = struct { of: []const u8, name: []const u8 };
 
-/// Every field, from the renderer on, that leads to a texture or a buffer however far down.
+/// Every field, from the `roots` on, that leads to a texture or a buffer however far down.
 fn everyKeeping(arena: std.mem.Allocator) ![]const Field {
     // Whether each struct leads to one.
     var leads: std.AutoArrayHashMapUnmanaged(*const Node, bool) = .empty;
-    try leads.put(arena, &NodeOf(WorldRenderer).node, false);
+    for (roots) |root| try leads.put(arena, root, false);
     var next: usize = 0;
     while (next < leads.count()) : (next += 1) {
         for (leads.keys()[next].fields) |field| {
@@ -162,6 +188,9 @@ fn timesNamed(name: []const u8) usize {
             const code = line[0 .. std.mem.indexOf(u8, line, "//") orelse line.len];
             var words = std.mem.tokenizeAny(u8, code, " ,;:(){}[]&*?=+-|\"");
             while (words.next()) |word| {
+                // `.about = .{ .texture = ...` and `.kind = .textures` name what is told, not what the renderer has.
+                const at = words.index - word.len;
+                if (word[0] == '.' and (at == 0 or std.mem.indexOfScalar(u8, "])?*", code[at - 1]) == null)) continue;
                 var parts = std.mem.splitScalar(u8, word, '.');
                 _ = parts.next();
                 while (parts.next()) |part| times += @intFromBool(std.mem.eql(u8, part, name));

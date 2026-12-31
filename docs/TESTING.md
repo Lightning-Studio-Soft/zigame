@@ -1193,8 +1193,8 @@ whole picture its row in `harness/frame_report_words.zig` (`effects`, and `windo
 window's size whatever the scene's is), work inside another system's slice of the
 step a kind in `harness/parts.zig` with a `timing.begin` and `end` round it, work of the processor for each picture
 such a kind with `WorldRenderer.work`'s `begin` and `end`, a texture or a buffer that is kept its name in
-`gpu/held_memory.zig` (`held_memory_names_tests.zig` finds the field without one, and draws nothing), and a kind
-of file that names other files its reader in `assets/usage.zig`.
+`gpu/held_memory.zig` (`held_memory_names_tests.zig` names a new part without one, unless the list has that name
+already for something else), and a kind of file that names other files its reader in `assets/usage.zig`.
 
 #### On a busy computer
 
