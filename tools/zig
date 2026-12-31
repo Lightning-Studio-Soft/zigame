@@ -16,7 +16,7 @@
 #   struct changes its size.
 # Everything else, every release build above all, is stock Zig's. Without zigame-zig both
 # still build with stock Zig, and one line says what that costs. $ZIG_PINNED decides alone,
-# and ZIGAME_ZIG=0 turns zigame-zig off.
+# and ZIGAME_OWN_ZIG=0 turns zigame-zig off.
 #
 # The first build of a tree starts from the C libraries tools/warm.sh keeps, when it kept some.
 set -euo pipefail
@@ -54,7 +54,7 @@ wants_own() {
   [[ "${1:-}" == build || ( "${1:-}" == --where && $# -gt 1 ) ]] && ! release_build "$@" || return 0
   for arg in "$@"; do
     case "$arg" in
-      -Dzig-backend=llvm) return 0 ;;
+      -Dzig-backend=llvm | web | web-check | web-test) return 0 ;;
       -Dtarget=*) target="${arg#-Dtarget=}" ;;
       -fincremental) need=incremental ;;
       --) break ;;
@@ -67,7 +67,7 @@ wants_own() {
   echo "$need"
 }
 
-if [[ -z "${ZIG_PINNED:-}" && "${ZIGAME_ZIG:-}" != 0 && -f "$root/tools/zigame_zig.txt" ]]; then
+if [[ -z "${ZIG_PINNED:-}" && "${ZIGAME_OWN_ZIG:-}" != 0 && -f "$root/tools/zigame_zig.txt" ]]; then
   need="$(wants_own "$@")"
   if [[ -n "$need" ]]; then
     own="$(awk '$1 == "version" { print $2 }' "$root/tools/zigame_zig.txt")"

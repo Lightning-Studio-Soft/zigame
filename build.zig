@@ -54,9 +54,9 @@ pub fn build(b: *std.Build) void {
     // What the release workflow builds (docs/PACKAGING.md -> "Engines kept side by side"):
     // a release starts the version a project names, a development build opens everything itself.
     const released = b.option(bool, "release", "This is a released zigame: it starts the version a project names (release.yml passes it; a build without it opens every project itself)") orelse false;
-    // What players get is stock Zig's work alone.
-    if (released and own_zig)
-        std.process.fatal("-Drelease=true is built with the Zig pinned in .zigversion, and this is zigame-zig {s}: run it through tools/zig", .{builtin.zig_version_string});
+    // What players get is stock Zig's work alone, whoever asks: the web step below refuses it too.
+    if (own_zig and (released or optimize != .debug))
+        std.process.fatal("this is zigame-zig {s}, which builds Debug programs for our own work only: run a release build through tools/zig, with ZIG_PINNED unset", .{builtin.zig_version_string});
     // A release is for every PC of its kind, and a build with neither -Dtarget nor -Dcpu is for the
     // CPU it is built on: one made where there is AVX-512 stops at once where there is none.
     if (released and !std.Target.Cpu.baseline(target.result.cpu.arch, target.result.os).features.isSuperSetOf(target.result.cpu.features))
@@ -564,8 +564,12 @@ pub fn build(b: *std.Build) void {
             });
             const install_archive = b.addInstallFileWithDir(web_archive, .{ .custom = "web" }, "libzigame-web.a");
             const web_game_step = b.step("web", "Build the game for the browser: zig-out/web/zigame.wasm and the engine archive libzigame-web.a (wasm32-wasi, D28, D30 (9))");
-            web_game_step.dependOn(&install_host.step);
-            web_game_step.dependOn(&install_archive.step);
+            if (own_zig) {
+                web_game_step.dependOn(&b.addFail("the browser's game goes to players, so stock Zig builds it, not zigame-zig: run it through tools/zig, with ZIG_PINNED unset").step);
+            } else {
+                web_game_step.dependOn(&install_host.step);
+                web_game_step.dependOn(&install_archive.step);
+            }
             web_game_compile = &host_exe.step;
 
             const wasi_test_mod = b.createModule(.{
@@ -750,7 +754,11 @@ pub fn build(b: *std.Build) void {
 fn addForeignCode(compile: *std.Build.Step.Compile, step: *std.Build.Step) void {
     if (compile.root_module.root_source_file == null) step.dependOn(&compile.step);
     for (compile.root_module.getGraph().modules) |module| {
-        if (module.root_source_file) |source| source.addStepDependencies(step);
+        const source = module.root_source_file orelse continue;
+        if (source != .generated) continue;
+        const maker = step.owner.graph.generated_files.items[@backingInt(source.generated.index)];
+        // A module of options is made in no time, and one of the tests' names the program itself (`lane_paths`).
+        if (maker.tag != .options) step.dependOn(maker);
     }
 }
 

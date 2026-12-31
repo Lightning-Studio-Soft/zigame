@@ -29,7 +29,7 @@ failed=0
 expect() { # <name> <exit code> <words its output holds> <command...>
     local name="$1" want="$2" words="$3" out code
     shift 3
-    out="$(env -u ZIG_PINNED -u ZIGAME_ZIG HOME="$repo/home" ZIG_INSTALL_ROOT="$repo/home/.zig" PATH="$repo/system:$PATH" "$@" 2>&1)"
+    out="$(env -u ZIG_PINNED -u ZIGAME_OWN_ZIG HOME="$repo/home" ZIG_INSTALL_ROOT="$repo/home/.zig" PATH="$repo/system:$PATH" "$@" 2>&1)"
     code=$?
     if [ "$code" = "$want" ] && [[ "$out" == *"$words"* ]] && [[ -z "${WITHOUT:-}" || "$out" != *"$WITHOUT"* ]]; then
         passed=$((passed + 1))
@@ -57,10 +57,14 @@ expect "an incremental build" 0 "start this watch again" tools/zig build test:co
 
 # Installing it.
 echo spoiled > spoiled.tar.xz
-expect "an archive that is not the pinned one" 1 "is not the archive" tools/zig_bump.sh own spoiled.tar.xz
+expect "an archive that is not the pinned one" 1 "fetch it again" tools/zig_bump.sh own spoiled.tar.xz
 expect "nothing of it stays" 1 "" test -e "home/.zig/zigame-zig-$own"
 expect "the pinned archive" 0 "installed: " tools/zig_bump.sh own zigame.tar.xz
 expect "a second time" 0 "already installed" tools/zig_bump.sh own zigame.tar.xz
+printf 'not a program' > "home/.zig/zigame-zig-$own/zig"
+expect "a broken one says how to mend it" 0 "tools/zig_bump.sh own" tools/zig build -Dtarget=x86_64-windows-gnu
+expect "and that mends it" 0 "a new one takes its place" tools/zig_bump.sh own zigame.tar.xz
+expect "now it runs" 0 "already installed" tools/zig_bump.sh own zigame.tar.xz
 expect "a system without one" 1 "no zigame-zig for" env SYSTEM=Darwin tools/zig_bump.sh own
 expect "the pin does not move" 0 "$stock" cat .zigversion
 
@@ -79,7 +83,8 @@ for system in Linux MINGW64_NT-10.0; do
     done
 done
 WITHOUT="$own" expect "a Linux build" 0 "$stock: build test:all" tools/zig build test:all
-WITHOUT="$own" expect "turned off" 0 "$stock: build -Dtarget" env ZIGAME_ZIG=0 tools/zig build -Dtarget=x86_64-windows-gnu
+WITHOUT="$own" expect "turned off" 0 "$stock: build -Dtarget" env ZIGAME_OWN_ZIG=0 tools/zig build -Dtarget=x86_64-windows-gnu
+for step in web web-check web-test; do WITHOUT="$own" expect "the browser's build is stock Zig's: $step" 0 "$stock: build $step" env SYSTEM=MINGW64_NT-10.0 tools/zig build $step; done
 WITHOUT="$own" expect "which Zig" 0 "zig-x86_64-linux-$stock/zig" tools/zig --where
 WITHOUT="$own" expect "which Zig, on Windows" 0 "zig-x86_64-linux-$stock/zig" env SYSTEM=MINGW64_NT-10.0 tools/zig --where
 expect "which Zig for a watch" 0 "zigame-zig-$own/zig" tools/zig --where -fincremental

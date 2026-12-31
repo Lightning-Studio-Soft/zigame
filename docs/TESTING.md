@@ -2846,7 +2846,8 @@ one. The pinned compiler can also keep the binary and patch in what an edit chan
 tools/watch.sh start test:engine taa_render_tests culling_render_tests   # in a terminal of its own, or the background
 tools/watch.sh wait       # after saving: waits for that save's result, prints compile errors and failed tests; exit 0, 1 (failed),
                           # 2 (still building after 100 s, or the seconds you give), 3 (no watch runs), 4 (no build after
-                          # the last save: nothing it builds reads that file, a GPU file under test:core, say)
+                          # the last save: nothing it builds reads that file, a GPU file under test:core, say),
+                          # 5 (start the watch again: a file changed that it reads only at the start)
 tools/watch.sh stop
 ```
 
@@ -2859,18 +2860,24 @@ game template built (Debug, in `.zig-cache/watch-program/out/bin`), `start check
 `-Dtarget=x86_64-windows-gnu` as well. `wait` and `stop` then name the one you mean: `tools/watch.sh wait program`.
 
 A watch uses zigame-zig, the pinned compiler with our mends, where `tools/zig_bump.sh own` has installed it. Without it, it
-runs with the pinned one and says so in one line: that one can keep old code after a struct changes its size.
-Two things still need the watch started again: a variable that becomes `threadlocal`, and a change to the compiler's own
-`std.lang`.
+runs with the pinned one, which can keep old code after a struct changes its size: `start` and every `wait` say so.
+
+**What needs the watch started again.** `wait` finds these itself, by their content since the start: `build.zig` and what it
+imports, a `build.zig.zon`, the pins, and any C or C++ file or header in the tree, whose new library the kept program never
+takes in. It names the file and exits 5. A changed document is only named: the program carries a copy of the old docs. Two
+more it can't see: a variable that becomes `threadlocal`, and a change to the compiler's own `std.lang`.
+
+Closing the terminal ends a watch. One that a script or an agent started in the background runs on, with its 1 to 3 GB,
+until `stop`.
 
 A watch never packs its program, so one for Windows takes about four times the memory: 1 GB for the GPU tests of two files.
 Windows loads none over 2 GiB; the linker then says "the image takes ... in memory", and fewer tests help.
 
-**What a watch may be trusted for.** With zigame-zig, the tests near a change need no second run before a
-commit: in sessions of 40 and of 100 edits (structs grown, fields swapped, types, signatures, enum tags and defaults changed,
-files renamed) no test ran old code, and a clean build at the end agreed on every one. With the pinned compiler, run the same
-filters once with `tools/zig build`. A pull request's checks on GitHub always build from the
-start. If a watch and an ordinary build disagree, the ordinary one is right: remove `.zig-cache/watch` and start again.
+**What a watch may be trusted for.** With zigame-zig, the tests near a change to Zig code or shaders need no second run
+before a commit: in sessions of 40 and of 100 edits (structs grown, fields swapped, types, signatures, enum tags and
+defaults changed, files renamed) no test ran old code, and a clean build at the end agreed on every one. With the pinned
+compiler, run the same filters once with `tools/zig build`. A pull request's checks on GitHub always build from the start.
+If a watch and an ordinary build disagree, the ordinary one is right: remove `.zig-cache/watch` and start again.
 
 `bash tools/ci/watch_test.sh` tests the script with a stand-in for the compiler.
 

@@ -7,12 +7,13 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 
 repo="$(mktemp -d)"
-mkdir -p "$repo/tools" "$repo/src"
+mkdir -p "$repo/tools" "$repo/src" "$repo/vendor" "$repo/docs"
 cp tools/watch.sh "$repo/tools/"
 # Builds when src/a.zig changed since the last build, as `zig build --watch` does: the file says how it goes.
 cat > "$repo/tools/zig" <<'ZIG'
 #!/usr/bin/env perl
 $| = 1;
+if ($ARGV[0] eq '--where') { print "./found\n"; exit; }
 open(my $args, '>', 'args'); print $args "@ARGV\n"; close($args);
 my $built = '';
 while (1) {
@@ -30,7 +31,10 @@ while (1) {
     select(undef, undef, undef, 0.2);
 }
 ZIG
-chmod +x "$repo/tools/zig"
+printf '#!/bin/sh\ncat version\n' > "$repo/found"
+chmod +x "$repo/tools/zig" "$repo/found"
+echo 0.99.0-dev.7+abc.zigame.3.0123abcde > "$repo/version"
+echo "the build" > "$repo/build.zig"; echo "int one;" > "$repo/vendor/one.c"; echo "# Testing" > "$repo/docs/TESTING.md"
 trap 'for kind in "" program check; do "$repo/tools/watch.sh" stop $kind 2>/dev/null; done; rm -rf "$repo"' EXIT
 
 passed=0
@@ -76,6 +80,25 @@ expect "and then one it reads" 1 "expected 3, found 2" tools/watch.sh wait 20
 save "passes"
 expect "the filters reach the compiler" 0 "test:core -Dtest-filter=a -Dtest-filter=sum" cat args
 
+# What the compiler reads only at the start: the build script, C code; the docs go into the program as a copy.
+echo "another build" > build.zig
+expect "a changed build script" 5 "start this watch again (stop, then start): what it builds still has the old build.zig" tools/watch.sh wait 20
+save "typo"
+expect "a source file saved with it changes nothing" 5 "the old build.zig" tools/watch.sh wait 20
+echo "the build" > build.zig
+expect "changed back" 1 "src/a.zig:1:1: error" tools/watch.sh wait 20
+save "passes"
+echo "int two;" > vendor/one.c
+expect "a changed C file" 5 "the old vendor/one.c" tools/watch.sh wait 20
+mv vendor/one.c vendor/two.c
+expect "a C file with another name" 5 "the old vendor/" tools/watch.sh wait 20
+mv vendor/two.c vendor/one.c; echo "int one;" > vendor/one.c
+save "passes "
+echo "# Tests" > docs/TESTING.md
+expect "a changed document fails nothing, and is named" 0 "the old docs/TESTING.md" tools/watch.sh wait 20
+echo "# Testing" > docs/TESTING.md
+save "passes"
+
 # The program's watch and the check's, beside the tests'.
 expect "a program takes no filter" 64 "tools/watch.sh start" tools/watch.sh start program a
 expect "no program's watch yet" 3 "tools/watch.sh start program" tools/watch.sh wait program 2
@@ -105,6 +128,26 @@ for pid in "${started[@]}"; do if kill -0 "$pid" 2>/dev/null; then left="$left $
 wait
 if [ "${#started[@]}" -gt 0 ] && [ -z "$left" ]; then passed=$((passed + 1)); else echo "FAIL stop left the compiler running:$left (of ${#started[@]})"; failed=$((failed + 1)); fi
 expect "stopped" 3 "no watch runs" tools/watch.sh wait 2
+
+# With the ordinary compiler, which can keep old code, `start` and every `wait` say so; with ours neither does.
+expect "ours says nothing at the start" 1 "" grep -q "ordinary Zig" start.out
+echo 0.99.0-dev.7+abc > version
+tools/watch.sh start test:core a > start.out 2>&1 &
+sleep 0.5
+expect "the ordinary compiler" 0 "this is the ordinary Zig: after a struct or an enum changes its size" tools/watch.sh wait 20
+expect "it is said at the start too" 0 "" grep -q "this is the ordinary Zig" start.out
+
+# The script killed the hard way: its compiler runs on, until `stop` or the next `start`.
+for next in stop start; do
+    compiler="$(cat .zig-cache/watch/compiler)"
+    kill -9 "$(cat .zig-cache/watch/pid)"; wait 2>/dev/null
+    expect "its compiler runs on" 0 "" kill -0 "$compiler"
+    if [ $next = stop ]; then expect "stop ends it" 0 "ran on: ended" tools/watch.sh stop
+    else tools/watch.sh start test:core a > start.out 2>&1 & sleep 1.5; fi
+    expect "$next ended it" 1 "" kill -0 "$compiler"
+    [ $next = start ] || { tools/watch.sh start test:core a > start.out 2>&1 & sleep 0.5; }
+done
+tools/watch.sh stop; wait
 
 # A build that ends in the same hundredth of a second as the save it answers.
 sleep 30 &

@@ -42,7 +42,9 @@ if [[ "$want" == own ]]; then
   listed="$(awk -v asset="$asset" '$2 == asset { print $1 }' "$pin")"
   [[ -n "$listed" ]] || { echo "there is no zigame-zig for $arch-$os: development builds use stock Zig here" >&2; exit 1; }
   dest="$install_root/zigame-zig-$version"
-  if [[ -e "$dest" ]]; then echo "already installed: $dest"; exit 0; fi
+  runs() { [[ "$("$1/zig.exe" version 2>/dev/null || "$1/zig" version 2>/dev/null)" == "$version" ]]; }
+  if runs "$dest"; then echo "already installed: $dest"; exit 0; fi
+  [[ ! -e "$dest" ]] || echo "$dest is there and does not run: a new one takes its place"
   mkdir -p "$install_root"
   tmp="$(mktemp -d "$install_root/zigame-zig.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
@@ -53,9 +55,11 @@ if [[ "$want" == own ]]; then
     echo "downloading $from"
     curl -fL --retry 3 --connect-timeout 15 -o "$archive" "$from" || { echo "zigame-zig $version could not be downloaded" >&2; exit 1; }
   fi
-  [[ "$(sha256 "$archive")" == "$listed" ]] || { echo "$archive is not the archive tools/zigame_zig.txt names" >&2; exit 1; }
+  [[ "$(sha256 "$archive")" == "$listed" ]] || { echo "$archive is not the archive tools/zigame_zig.txt names, so it is not installed. It may have been cut short: fetch it again. If it stays so, tell us" >&2; exit 1; }
   mkdir "$tmp/unpacked"
   tar -xf "$archive" -C "$tmp/unpacked" --strip-components=1
+  runs "$tmp/unpacked" || { echo "zigame-zig $version does not run on this machine, so it is not installed" >&2; exit 1; }
+  [[ ! -e "$dest" ]] || mv "$dest" "$tmp/broken"
   mv "$tmp/unpacked" "$dest"
   echo "installed: $dest"
   exit 0

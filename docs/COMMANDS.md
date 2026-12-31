@@ -55,8 +55,9 @@ tools/zig build check -Dtarget=x86_64-windows-gnu   # zigame up to the compiler'
 tools/zig build -Dtarget=x86_64-windows-gnu   # a Debug build for Windows, on Windows or from Linux: Zig's own x86_64 backend compiles
                                 # its Zig code (zigame, the game template, the test binaries) when zigame-zig is installed, our patched
                                 # build of the pinned Zig (`tools/zig_bump.sh own`; the zig-toolchain skill). Without it LLVM does, which
-                                # takes longer, and a line says so. `-Dzig-backend=llvm` asks for LLVM; `ZIGAME_ZIG=0` turns zigame-zig
-                                # off. Every release build is stock Zig's and LLVM's: `-Drelease=true` refuses zigame-zig
+                                # takes longer, and a line says so. `-Dzig-backend=llvm` asks for LLVM; `ZIGAME_OWN_ZIG=0` turns zigame-zig
+                                # off. What players get is stock Zig's and LLVM's work: `build.zig` refuses zigame-zig for `web` and for every
+                                # build that is not Debug. `tools/zig.cmd` (cmd, PowerShell) always runs stock Zig
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)
 ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, from elsewhere; ZIGAME_FUZZ_ONLY=<target>,
                                 # ZIGAME_FUZZ_REPRO=<iteration> + ZIGAME_FUZZ_CURRENT=<file> turn a report into a corpus file

@@ -25,10 +25,13 @@ if [[ "${1:-}" == --into ]]; then
   tmp="$(mktemp -d "$cache/warm.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
   # Finished results are never written again, so they are linked, not copied. The manifests in h/ are: a
-  # build writes there when it checked one, so each tree has its own.
-  cp -al "$from/o" "$tmp/o" 2>/dev/null || { rm -rf "$tmp/o"; cp -a "$from/o" "$tmp/o"; }
+  # build writes there when it checked one, so each tree has its own. In c/ are the configurations Zig keeps
+  # when a build script allows it; h/ names them too.
   cp -a "$from/h" "$tmp/h"
+  [[ ! -d "$from/c" ]] || cp -a "$from/c" "$tmp/c"
+  cp -al "$from/o" "$tmp/o" 2>/dev/null || { rm -rf "$tmp/o"; cp -a "$from/o" "$tmp/o"; }
   mkdir -p "$cache/o" "$cache/tmp" # Zig makes tmp only when it compiles the build script, which is here already
+  [[ ! -d "$tmp/c" || -e "$cache/c" ]] || mv "$tmp/c" "$cache/c"
   mv -n "$tmp"/o/* "$cache/o/"
   # Last, for a build looks up everything here: before its results are in place it finds nothing.
   [[ -e "$cache/h" ]] || mv "$tmp/h" "$cache/h"
@@ -37,12 +40,23 @@ fi
 
 for word in "$@"; do case "$word" in -D*) ;; *) sed -n '5,7p' "$0" | sed 's/^# *//' >&2; exit 64 ;; esac; done
 key="$(pins)"
-mkdir -p "$store/$key"
-ZIG_LOCAL_CACHE_DIR="$store/$key" tools/zig build libraries "$@"
+# Filled under a name nobody looks for, and put in its place when it is whole: a tree that starts meanwhile
+# would take manifests that name what isn't there yet, and never build again. It is always the same name, for
+# SDL's objects are kept under the path of the cache they were made in.
+new="$store/.filling"
+mkdir -p "$store"
+find "$new" -maxdepth 0 -mmin +60 -exec rm -rf {} + 2>/dev/null || true # left by one that was killed
+mkdir "$new" 2>/dev/null || { echo "another tools/warm.sh fills the store; if none runs, remove $new" >&2; exit 1; }
+trap 'rm -rf "$new" "$new.old"' EXIT
+[[ ! -d "$store/$key/h" ]] || tools/warm.sh --into "$new"
+export ZIG_LOCAL_CACHE_DIR="$new"
+ZIGAME_WARM=/nowhere tools/zig build libraries "$@"
 # A watch runs with zigame-zig, which takes nothing that stock Zig compiled. Never with -fincremental here: that
 # writes into finished results, and trees share them.
 own="$(tools/zig --where -fincremental "$@" 2>/dev/null)"
-[[ "$own" == "$(tools/zig --where -Doptimize=Debug "$@" 2>/dev/null)" ]] || ZIG_PINNED="$own" ZIG_LOCAL_CACHE_DIR="$store/$key" tools/zig build libraries "$@"
+[[ "$own" == "$(tools/zig --where -Doptimize=Debug "$@" 2>/dev/null)" ]] || ZIG_PINNED="$own" tools/zig build libraries "$@"
+[[ ! -d "$store/$key" ]] || mv "$store/$key" "$new.old"
+mv "$new" "$store/$key"
 touch "$store/$key"
 # The pins move on: the two newest stores stay.
 newest | tail -n +3 | while read -r old; do rm -rf "$old"; done

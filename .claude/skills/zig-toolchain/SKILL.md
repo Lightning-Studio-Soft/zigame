@@ -80,10 +80,12 @@ development build, when it is installed, and stock Zig for all else:
 - **Install:** `tools/zig_bump.sh own`. `tools/zigame_zig.txt` pins its version and the SHA-256 of its
   archives; `tools/zig_bump.sh own <archive>` takes one from the disk, held to the same checksum.
   Without it both builds work with stock Zig, and `tools/zig` says in one line what that costs.
-- **Never in a release:** `tools/zig` gives it no build with a release mode, and `-Drelease=true` fails with it.
+- **Never in what players get:** `tools/zig` gives it no build with a release mode and not `web`, and `build.zig` refuses both with it.
+  But a Debug zigame that it built packages itself, and compiles a game's native code with zigame-zig (that version exactly):
+  package a game with a released zigame.
 - **Its version** is the pinned one and `.zigame.<number of commits>.<commit>`, which is part of every cache key: it
-  shares no cached build with stock Zig, so both work in one tree. `ZIGAME_ZIG=0` turns it off,
-  `ZIG_PINNED=<path>` names one by hand.
+  shares no cached build with stock Zig, so both work in one tree. `ZIGAME_OWN_ZIG=0` turns it off,
+  `ZIG_PINNED=<path>` names one by hand. `tools/zig.cmd` (cmd, PowerShell) always runs stock Zig.
 - **A new one:** commit in its tree and run `zigame/build.sh linux` and `windows` there. Each packs its archive and
   prints the SHA-256: write the version and both sums to `tools/zigame_zig.txt`. After a
   bump of the pin its commits are rebased first; until then empty that file of its archives.
