@@ -145,6 +145,8 @@ pub const Client = struct {
     }
 
     /// Detach scripts and shut down an initialized client exactly once.
+    /// A provider using Steam must leave its match and close its connections
+    /// before calling this, while the service can still send the goodbye.
     pub fn stop(self: *Client, session: *Session) void {
         if (session.scripts) |scripts| scripts.steam_info = null;
         if (self.info.reason == null) self.api.SteamAPI_Shutdown();
