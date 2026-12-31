@@ -201,7 +201,13 @@ pub const Difference = struct {
     /// The two pictures, for a picture: look at them.
     old_path: []const u8 = "",
     new_path: []const u8 = "",
+    /// How far apart they are, when both could be compared and have one size.
+    apart: ?Apart = null,
 };
+
+/// How far apart two pictures are, each from 0 to 1: the share of the pixels that differ, how much the
+/// one that differs the most does, and how much all of them do on average.
+pub const Apart = struct { share: f64, most: f64, average: f64 };
 
 /// How much was put side by side.
 pub const Compared = struct {
@@ -400,7 +406,8 @@ fn comparePictures(found: *Found, io: std.Io, old: []const Picture, new: []const
             try found.say("{d:.1}% of the pixels differ, the most by {d:.0}% at {d},{d}", .{
                 measured.differing_ratio * 100, measured.max_delta * 100, measured.worst_x, measured.worst_y,
             });
-        try found.add(.{ .severity = .looks, .kind = .picture, .name = before.scene, .what = what, .old_path = before.path, .new_path = after.path });
+        const apart: ?Apart = if (measured.size_mismatch) null else .{ .share = measured.differing_ratio, .most = measured.max_delta, .average = measured.mean_delta };
+        try found.add(.{ .severity = .looks, .kind = .picture, .name = before.scene, .what = what, .old_path = before.path, .new_path = after.path, .apart = apart });
     }
     for (new) |after| if (pictureOf(old, after.scene) == null) {
         if (after.problem.len > 0) {
