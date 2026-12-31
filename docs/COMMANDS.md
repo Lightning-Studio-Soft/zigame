@@ -130,7 +130,8 @@ zig-out/bin/zigame editor [dir] --dangerously-skip-permissions   # skip every pe
 zig-out/bin/zigame editor [dir] --turbo <policy>   # Turbo mode from the start: no one at the keyboard, no card; the policy
                                                # (turbo/<policy>.json in your own config folder; safe is built in) answers every
                                                # prompt, questions are left to the agent, the first message starts a run held to
-                                               # its limits; a policy that does not load leaves it off and sends no --say.
+                                               # its limits; a policy that does not load leaves it off and sends no --say, and so
+                                               # does one that names no limit but money under a CLI that reports none (Codex, Antigravity CLI).
                                                # 
 zig-out/bin/zigame editor [dir] --say "text" [--max-turns N]   # dev: submit one turn at startup (costs money; each turn capped at 40 agent steps, or N)
 zig-out/bin/zigame editor [dir] --driver <file>   # ALSO listen for an outside agent: 127.0.0.1, a random port, a bearer token;
