@@ -25,7 +25,7 @@ if [[ "$want" == "master" ]]; then
 fi
 
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) os=windows; ext=zip; install_root="${ZIG_INSTALL_ROOT:-/d/Tools}" ;;
+  MINGW*|MSYS*|CYGWIN*) os=windows; ext=zip; install_root="${ZIG_INSTALL_ROOT:-$([[ -d /d ]] && echo /d/Tools || echo "$HOME/.zig")}" ;;
   Darwin) os=macos; ext=tar.xz; install_root="${ZIG_INSTALL_ROOT:-$HOME/.zig}" ;;
   *) os=linux; ext=tar.xz; install_root="${ZIG_INSTALL_ROOT:-$HOME/.zig}" ;;
 esac

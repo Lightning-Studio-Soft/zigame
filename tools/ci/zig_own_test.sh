@@ -67,6 +67,12 @@ expect "and that mends it" 0 "a new one takes its place" tools/zig_bump.sh own z
 expect "now it runs" 0 "already installed" tools/zig_bump.sh own zigame.tar.xz
 expect "a system without one" 1 "no zigame-zig for" env SYSTEM=Darwin tools/zig_bump.sh own
 expect "the pin does not move" 0 "$stock" cat .zigversion
+if [ ! -e /d ]; then # a computer without that drive, where nobody can make one: here some could
+    printf '#!/bin/sh\nfor a; do case "$a" in /d | /d/*) echo "no such drive: $a" >&2; exit 1 ;; esac; done\nexec "%s" "$@"\n' "$(command -v mkdir)" > system/mkdir
+    chmod +x system/mkdir
+    printf '%s  zigame-zig-x86_64-windows-%s.tar.xz\n' "$sum" "$own" >> tools/zigame_zig.txt
+    expect "Windows without a D: drive" 0 "installed: $repo/other-home/.zig/" env -u ZIG_INSTALL_ROOT HOME="$repo/other-home" SYSTEM=MINGW64_NT-10.0 tools/zig_bump.sh own zigame.tar.xz
+fi
 
 # Installed: the two builds that need it get it, and nothing else does.
 expect "Windows from Linux with it" 0 "$own: build -Dtarget=x86_64-windows-gnu" tools/zig build -Dtarget=x86_64-windows-gnu
