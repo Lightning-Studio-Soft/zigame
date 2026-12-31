@@ -136,6 +136,8 @@ pub const ProjectRuntime = struct {
     codex_lanes: ?*codex_lanes_mod.CodexLanes = null,
     /// The driver (`--driver`), or null: nothing listens for it.
     driver: ?*driver_mod.Driver = null,
+    /// In the recent list.
+    noted: bool = false,
 
     /// Open the project and bring up its whole stack. On any failure nothing is
     /// left running and the caller stays on the welcome sheet.
@@ -312,7 +314,7 @@ pub const ProjectRuntime = struct {
         // The editor's controllers answer the game's rumble and the agent's
         // `rumble` tool (docs/PROJECT_FORMAT.md -> "Rumble").
         session.setHaptics(sdl_keys.hapticsDevice());
-        recent.note(allocator, options.io, session.project.root, session.project.manifest().name);
+        runtime.note(false);
         // `--turbo <policy>` before the first message, so `--say`'s turn is
         // the run's first; a policy that does not load sends nothing.
         const turbo_ready = if (options.turbo) |name| chat_turbo.turnOn(&runtime.shell.chat, name) else true;
@@ -344,6 +346,11 @@ pub const ProjectRuntime = struct {
         };
     }
 
+    /// The project goes into the recent list, unless it is in it: another zigame may have been writing the list until now.
+    fn note(self: *ProjectRuntime, last: bool) void {
+        if (!self.noted) self.noted = recent.note(self.allocator, self.session.io, self.session.project.root, self.session.project.manifest().name, last);
+    }
+
     /// Tear the stack down (see the file header for the order).
     pub fn destroy(self: *ProjectRuntime) void {
         self.destroyIn(.start(self.session.io));
@@ -361,6 +368,7 @@ pub const ProjectRuntime = struct {
         const turn_running = self.shell.chat.isBusy();
         self.shell.chat.keepLast();
         self.session.keepEditTrail();
+        self.note(true);
         // Then all of it at once. None of these waits.
         child_run.endAll();
         if (self.agent) |live| live.askToStop(turn_running);
@@ -405,6 +413,7 @@ pub const ProjectRuntime = struct {
     /// Run what other threads queued (mailbox → watcher) and fold the agent's
     /// events into the chat, before the UI reads any of it.
     pub fn pump(self: *ProjectRuntime) void {
+        self.note(false);
         _ = self.session.pump();
         self.shell.pumpAgent();
         // What the driver queued runs here, on the frame thread, through the

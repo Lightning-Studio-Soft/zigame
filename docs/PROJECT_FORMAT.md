@@ -3034,8 +3034,8 @@ whole, so nobody reads half of one, and whoever changes a file reads it again fi
 turn: what the other one wrote a moment ago stays (`util/whole_file.zig`). `writing.lock`
 beside them is that turn. It is empty and stays there; delete it when you like. A zigame that is
 only slow is waited for. If nothing moves for two seconds, the change is not made, and zigame says so
-or writes it to its log: it never writes over what the other one adds. The editor's settings wait for
-nobody: they are written on a later frame, or when the window closes.
+or writes it to its log: it never writes over what the other one adds. The editor's settings and the
+project it has just opened wait for nobody: they are written on a later frame, or when the window closes.
 
 | File | Windows | elsewhere | Written by |
 | --- | --- | --- | --- |

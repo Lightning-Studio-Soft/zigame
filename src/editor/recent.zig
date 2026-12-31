@@ -281,23 +281,38 @@ pub fn load(allocator: Allocator, io: std.Io) List {
 }
 
 /// Record a project open: move `path` to the front of this user's list with the
-/// current wall-clock time and save it. Failures are logged, never returned —
-/// the list is a convenience and must not break opening a project.
-pub fn note(allocator: Allocator, io: std.Io, path: []const u8, name: []const u8) void {
+/// current wall-clock time and save it. False when another zigame is writing the
+/// list: ask again on a later frame, for only the `last` time waits. Any other
+/// failure is logged, never returned — the list is a convenience and must not
+/// break opening a project.
+pub fn note(allocator: Allocator, io: std.Io, path: []const u8, name: []const u8, last: bool) bool {
     const file = filePath(allocator) orelse {
         log.info("no per-user config directory; the recent list is not kept", .{});
-        return;
+        return true;
     };
     defer allocator.free(file);
-    noteIn(allocator, io, file, path, name) catch |err| {
-        log.warn("{s} not written ({s})", .{ file, @errorName(err) });
-    };
+    return noteOnce(allocator, io, file, path, name, last);
 }
 
 /// `note` in the list at `file`.
+pub fn noteOnce(allocator: Allocator, io: std.Io, file: []const u8, path: []const u8, name: []const u8, last: bool) bool {
+    var turn = (if (last) whole_file.Turn.take(io, file) else whole_file.Turn.takeNow(io, file)) catch |err| {
+        if (last) log.warn("{s} not written ({s})", .{ file, @errorName(err) });
+        return false;
+    };
+    defer turn.end(io);
+    noteInTurn(allocator, io, file, path, name) catch |err| log.warn("{s} not written ({s})", .{ file, @errorName(err) });
+    return true;
+}
+
+/// `note` in the list at `file`, after waiting for the turn.
 pub fn noteIn(allocator: Allocator, io: std.Io, file: []const u8, path: []const u8, name: []const u8) !void {
     var turn: whole_file.Turn = try .take(io, file);
     defer turn.end(io);
+    try noteInTurn(allocator, io, file, path, name);
+}
+
+fn noteInTurn(allocator: Allocator, io: std.Io, file: []const u8, path: []const u8, name: []const u8) !void {
     var list = try loadToChange(allocator, io, file);
     defer list.deinit();
     try list.touch(.{ .path = path, .name = name, .opened_at = nowSeconds(io) });

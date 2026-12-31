@@ -247,23 +247,15 @@ pub fn remember(allocator: Allocator, io: std.Io, file: ?[]const u8, root: []con
     return true;
 }
 
-/// Forget `root` in the list at `file`; whether it was there.
-pub fn forget(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8) bool {
-    var turn = whole_file.Turn.take(io, file) catch |err| {
-        log.warn("{s} not written ({s}); {s} is still trusted", .{ file, @errorName(err), root });
-        return false;
-    };
+/// Forget `root` in the list at `file`; whether it was there. After an error it is
+/// still trusted, which whoever took it back has to hear.
+pub fn forget(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8) !bool {
+    var turn: whole_file.Turn = try .take(io, file);
     defer turn.end(io);
-    var list = loadToChange(allocator, io, file) catch |err| {
-        log.warn("{s} not read ({s}); {s} is still trusted", .{ file, @errorName(err), root });
-        return false;
-    };
+    var list = try loadToChange(allocator, io, file);
     defer list.deinit();
     if (!list.remove(root)) return false;
-    saveFile(&list, allocator, io, file) catch |err| {
-        log.warn("{s} not written ({s})", .{ file, @errorName(err) });
-        return false;
-    };
+    try saveFile(&list, allocator, io, file);
     return true;
 }
 

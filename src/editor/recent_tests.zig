@@ -114,7 +114,7 @@ test "projects that several windows open at the same moment are all in the list"
     try testing.expectEqual(@as(usize, windows.len * Window.projects), list.items().len);
 }
 
-test "a project opened while another window hangs with the list is told, and writes over nothing" {
+test "a project opened while another window hangs with the list writes over nothing, and is in the list on a later frame" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
     const file = try sandbox.sub(testing.allocator, "cfg/recent.json");
@@ -127,10 +127,15 @@ test "a project opened while another window hangs with the list is told, and wri
         defer hung.end(testing.io);
         try testing.expectError(error.AnotherZigameIsWriting, recent.noteIn(testing.allocator, testing.io, file, "/games/two", ""));
         try testing.expectError(error.AnotherZigameIsWriting, recent.change(testing.allocator, testing.io, file, &.{.{ .path = "/games/one" }}));
+        for ([_]bool{ false, true }) |last| try testing.expect(!recent.noteOnce(testing.allocator, testing.io, file, "/games/two", "", last));
     }
     const after = try std.Io.Dir.cwd().readFileAlloc(testing.io, file, testing.allocator, .unlimited);
     defer testing.allocator.free(after);
     try testing.expectEqualStrings(before, after);
+    try testing.expect(recent.noteOnce(testing.allocator, testing.io, file, "/games/two", "", false));
+    var list = recent.loadFile(testing.allocator, testing.io, file);
+    defer list.deinit();
+    try testing.expectEqual(2, list.items().len);
 }
 
 test "a row that is removed or found again leaves what another window opened meanwhile" {
