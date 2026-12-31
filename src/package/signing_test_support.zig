@@ -326,6 +326,10 @@ const powershell_fake =
     \\  [Console]::Error.WriteLine($last + ': code object is not signed at all')
     \\  exit 1
     \\}
+    \\if ($tool -eq 'codesign' -and $rest.Count -gt 0 -and $rest[0] -eq '-dv') {
+    \\  [Console]::Error.WriteLine([IO.File]::ReadAllText($last))
+    \\  exit 0
+    \\}
     \\if ($tool -eq 'untrusted') { $tool = 'signtool' }
     \\switch ($tool) {
     \\  'signtool' {
@@ -356,6 +360,7 @@ const powershell_fake =
     \\    [Console]::Out.WriteLine('Successfully signed: ' + $last)
     \\  }
     \\  'codesign' {
+    \\    if (Test-Path -LiteralPath $last -PathType Leaf) { [IO.File]::AppendAllText($last, 'sealed'); exit 0 }
     \\    $seal = Join-Path $last 'Contents\_CodeSignature'
     \\    New-Item -ItemType Directory -Force -Path $seal | Out-Null
     \\    [IO.File]::WriteAllText((Join-Path $seal 'CodeResources'), 'sealed')
@@ -410,6 +415,10 @@ const shell_fake =
     \\  fi
     \\  echo "$last: code object is not signed at all" >&2
     \\  exit 1
+    \\fi
+    \\if [ "$tool" = codesign ] && [ "$1" = -dv ]; then
+    \\  cat "$last" >&2
+    \\  exit 0
     \\fi
     \\if [ "$tool" = untrusted ]; then tool=signtool; fi
     \\case "$tool" in
