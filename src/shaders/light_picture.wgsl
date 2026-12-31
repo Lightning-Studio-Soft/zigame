@@ -307,16 +307,23 @@ fn probe_flat(pick: ProbePick, half: vec2<i32>, metres: f32, rough: vec2<f32>) -
 // places it may in others, strewn about, for the boards of a shelf stand as far apart as the three. What stands up to
 // `PROBE_WIDE_BEFORE` metres before a wall has the wall's light, a ladder's rail or a post: there all that is behind it
 // is so by as much.
+// Where something that stands so far before a wall hides it in one quarter and none shows it, as in a corner of a room beside somebody, it goes
+// on all the same unless an edge of it is in sight. ⚠ Taken for something small the corner was believed to be seen by probes outdoors, which look
+// past the edge of a wall twenty centimetres thick, and it had the light of the day until a finer grid took over.
+const PROBE_WIDE_HIDES: vec2<f32> = vec2<f32>(0.5, 1.0);
 const PROBE_STREWN: i32 = 12;
 const PROBE_WIDE_BEFORE: f32 = 0.4;
 // So much of that metre has to be in the picture, both ways. What runs out of it goes on as far as one sees: else a corner at
 // the edge of the screen, or in a rifle's scope, would have what the same one hasn't in the middle.
 const PROBE_WIDE_SEEN: f32 = 0.4;
-fn probe_goes_on(pick: ProbePick, half: vec2<i32>, metres: f32) -> f32 {
+fn probe_goes_on(pick: ProbePick, half: vec2<i32>, metres: f32, towards: vec3<f32>) -> f32 {
     let parallel = contact.eye.w > 0.5;
     let metre = select(metres * metres, 1.0, parallel);
     let last = vec2<i32>(contact.screen.xy) - 1;
     var off = 1.0e20;
+    // How far behind it something shows past an edge of it, in all four, and how far before it what hides it stands.
+    var ends = 0.0;
+    var hides = 0.0;
     for (var quarter = 0; quarter < 4; quarter++) {
         let to = half * (vec2<i32>(quarter & 1, quarter >> 1u) * 2 - 1);
         let inside = clamp(pick.pixel + to * 2, vec2<i32>(0), last) - pick.pixel;
@@ -347,13 +354,28 @@ fn probe_goes_on(pick: ProbePick, half: vec2<i32>, metres: f32) -> f32 {
             behind = max(behind, select(max(from_wall, past), 0.0, turn > 5));
             nearest = min(nearest, select(vec2<f32>(1.0e20), vec2<f32>(abs(from_wall)), steps >= vec2<f32>(2.0)));
         }
+        ends = max(ends, behind);
+        hides = max(hides, max(nearest.x, nearest.y));
         off = min(off, max(behind, max(nearest.x, nearest.y)));
         // The flattest says it, and flatter than flat it needn't be.
         if (off <= PROBE_WIDE_ROUGH.x) {
             break;
         }
     }
-    return 1.0 - smoothstep(PROBE_WIDE_ROUGH.x, PROBE_WIDE_ROUGH.y, off);
+    // Straight off the wall: along a glance the next side of a round tunnel is metres nearer as well.
+    let hidden = smoothstep(PROBE_WIDE_HIDES.x, PROBE_WIDE_HIDES.y, hides * abs(dot(pick.face, towards)));
+    let flat = 1.0 - smoothstep(vec2<f32>(PROBE_WIDE_ROUGH.x), vec2<f32>(PROBE_WIDE_ROUGH.y), vec2<f32>(off, ends));
+    if (hidden * flat.y <= flat.x) {
+        return flat.x;
+    }
+    // An edge may be nearer than all of these: of a window's side far down a hall a strip a hand wide is in sight, and half a metre on is what
+    // stands before it. So it is looked for close by as well.
+    for (var look = 0; look < 16; look++) {
+        let far = max(vec2<i32>(vec2<f32>(half) * 0.125 * f32(1u << (u32(look) >> 2u))), vec2<i32>(1)) * (1 - (look & 2));
+        let by = clamp(pick.pixel + select(vec2<i32>(far.x, 0), vec2<i32>(0, far.y), (look & 1) == 1), vec2<i32>(0), last) - pick.pixel;
+        ends = max(ends, (pick.line + dot(pick.slope, vec2<f32>(by)) - probe_open_line_at(pick.pixel + by)) * select(metre, -1.0, parallel));
+    }
+    return max(flat.x, hidden * (1.0 - smoothstep(PROBE_WIDE_ROUGH.x, PROBE_WIDE_ROUGH.y, ends)));
 }
 
 // The texels still to be asked for: how many there are, and then of each where it is, 14 bits each way, and what of it
@@ -439,7 +461,7 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
         let goes = PROBE_WIDE * clamp(contact_metres(depth) / PROBE_WIDE_FROM, 0.5, 1.0);
         // Along the surface: a wall seen from low down goes on for metres from one pixel to the next.
         let half = clamp(0.5 * goes / max(vec2<f32>(length(right), length(down)), vec2<f32>(1.0e-4)), vec2<f32>(1.0), vec2<f32>(128.0));
-        wide = probe_goes_on(pick, vec2<i32>(half), contact_metres(depth));
+        wide = probe_goes_on(pick, vec2<i32>(half), contact_metres(depth), towards);
     }
     let leans_by = (probe_ask_turn(texel).xy - 0.5) * select(PROBE_LEANS_WIDE, 0.0, whole);
     probe_tilts_at = normalize(free.xyz + frame.one * leans_by.x + frame.other * leans_by.y);

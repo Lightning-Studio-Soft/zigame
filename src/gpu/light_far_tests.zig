@@ -1311,6 +1311,128 @@ test "light_far: the ceiling around a slim lamp isn't white after a turn" {
     try testing.expect(good);
 }
 
+/// A passage two metres wide and twenty long with neither a window nor a door, by day. Its walls and its ceiling are twenty centimetres thick.
+fn shutPassage(now: *Live, quality: Quality) !void {
+    const plaster = live_tests.painted(.{ 0.72, 0.7, 0.66 }, 0.95);
+    _ = try now.build(.{ -40, -0.4, -50 }, .{ 40, -0.2, 30 }, live_tests.painted(.{ 0.35, 0.45, 0.25 }, 0.95));
+    _ = try now.build(.{ -0.05, -0.2, -20.2 }, .{ 2.35, 0, 0.2 }, live_tests.painted(.{ 0.5, 0.42, 0.33 }, 0.95));
+    _ = try now.build(.{ -0.05, 2.6, -20.2 }, .{ 2.35, 2.8, 0.2 }, plaster);
+    _ = try now.build(.{ -0.05, 0, -20 }, .{ 0.15, 2.6, 0 }, plaster);
+    _ = try now.build(.{ 2.15, 0, -20 }, .{ 2.35, 2.6, 0 }, plaster);
+    _ = try now.build(.{ -0.05, 0, -20.2 }, .{ 2.35, 2.6, -20 }, plaster);
+    _ = try now.build(.{ -0.05, 0, 0 }, .{ 2.35, 2.6, 0.2 }, plaster);
+    const sun = try now.world.createEntity();
+    try now.world.setComponent(sun, Transform, .{ .position = .{ 0, 20, 0, 1 }, .rotation = .{ -0.2126, -0.6744, -0.2126, 0.6744 } });
+    try now.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 4 });
+    const sky = try now.world.createEntity();
+    try now.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.3, 0.5, 0.85, 1 }, .horizon_color = .{ 0.75, 0.85, 0.95, 1 }, .ground_color = .{ 0.3, 0.28, 0.24, 1 }, .bounced_light = quality });
+}
+
+test "light_far: the end of a shut passage stays dark while somebody walks towards it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Beside somebody who goes between who looks and the end of the passage no metre of that wall was in sight. So it was taken for something
+    // small, and probes outdoors that look past the edge of a thin wall were believed to see the corner: it was white for a moment.
+    const size = [2]u32{ 640, 360 };
+    const from = struct {
+        fn from(number: usize) world_renderer.EntityCamera {
+            const z = -6 - 0.05 * @as(f32, @floatFromInt(number));
+            var camera: world_renderer.EntityCamera = .lookingAt(math.vec3(1.15, 1.6, z), math.vec3(1.15, 1.35, z - 5));
+            camera.fov_y = math.toRadians(62.0);
+            return camera;
+        }
+    }.from;
+    var good = true;
+    for ([_]Quality{ .low, .medium }) |quality| {
+        const now = try Both.view(shutPassage, quality, size, from(0));
+        defer now.deinit();
+        // Somebody goes three metres ahead of who looks.
+        const who = try now.build(.{ 0.78, 0, -9.15 }, .{ 1.22, 1.72, -8.85 }, live_tests.painted(.{ 0.6, 0.6, 0.62 }, 0.95));
+        try now.rest();
+        var most: f64 = 0;
+        var worst: usize = 0;
+        for (1..61) |number| {
+            now.from = from(number);
+            now.world.getComponentMut(who, Transform).?.position = math.vec3(1, 0.86, -9 - 0.05 * @as(f32, @floatFromInt(number)));
+            try now.frames(1);
+            const picture = try now.shown();
+            defer allocator.free(picture);
+            for (0..size[1] / 8) |down| for (0..size[0] / 8) |along| {
+                var bright: f64 = 0;
+                for (0..64) |pixel| bright += Both.grey(picture, (down * 8 + pixel / 8) * size[0] + along * 8 + pixel % 8) / 64;
+                if (bright <= most) continue;
+                most = bright;
+                worst = number;
+            };
+            if (worst == number) try lab.showPictures("passage", size[0], size[1], &.{picture});
+        }
+        const said = "passage {t}: a square is {d:.1} of 255 light at most, in picture {d}\n";
+        const told = .{ quality, most, worst };
+        lab.say(said, told);
+        if (most <= 9) continue;
+        std.debug.print(said, told);
+        good = false;
+    }
+    try testing.expect(good);
+}
+
+/// A hall by day with thin walls and two windows on its left. Somebody stands near who looks, and a cupboard farther off, so little is in sight of
+/// the far window's side.
+fn windowedHall(now: *Live, quality: Quality) !void {
+    const plaster = live_tests.painted(.{ 0.378, 0.326, 0.368 }, 0.95);
+    const grey = live_tests.painted(.{ 0.5, 0.5, 0.52 }, 0.95);
+    _ = try now.build(.{ -50, -0.5, -60 }, .{ 50, -0.2, 40 }, live_tests.painted(.{ 0.35, 0.45, 0.25 }, 0.95));
+    _ = try now.build(.{ -0.3, -0.2, -10.3 }, .{ 4.4, 0, 0.3 }, plaster);
+    _ = try now.build(.{ -0.3, 2.8, -10.3 }, .{ 4.4, 3.1, 0.3 }, plaster);
+    _ = try now.build(.{ -0.3, 0, 0 }, .{ 4.4, 2.8, 0.3 }, plaster);
+    _ = try now.build(.{ -0.3, 0, -10.3 }, .{ 4.4, 2.8, -10 }, plaster);
+    _ = try now.build(.{ -0.3, 0, -6.16 }, .{ 0, 2.8, 0 }, plaster);
+    _ = try now.build(.{ -0.3, 0, -6.82 }, .{ 0, 0.9, -6.16 }, plaster);
+    _ = try now.build(.{ -0.3, 2.48, -6.82 }, .{ 0, 2.8, -6.16 }, plaster);
+    _ = try now.build(.{ -0.3, 0, -8.2 }, .{ 0, 2.8, -6.82 }, plaster);
+    _ = try now.build(.{ -0.3, 0, -9.23 }, .{ 0, 0.9, -8.2 }, plaster);
+    _ = try now.build(.{ -0.3, 2.67, -9.23 }, .{ 0, 2.8, -8.2 }, plaster);
+    _ = try now.build(.{ -0.3, 0, -10 }, .{ 0, 2.8, -9.23 }, plaster);
+    // On the right is a wide opening.
+    _ = try now.build(.{ 4.1, 0, -4.4 }, .{ 4.4, 2.8, 0 }, plaster);
+    _ = try now.build(.{ 4.1, 2.4, -6.2 }, .{ 4.4, 2.8, -4.4 }, plaster);
+    _ = try now.build(.{ 4.1, 0, -10 }, .{ 4.4, 2.8, -6.2 }, plaster);
+    _ = try now.build(.{ 0.56, 0, -7.43 }, .{ 1.29, 2.04, -6.44 }, grey);
+    _ = try now.build(.{ 1.13, 0, -2.6 }, .{ 1.57, 1.72, -2.3 }, grey);
+    const sun = try now.world.createEntity();
+    try now.world.setComponent(sun, Transform, .{ .position = .{ 0, 20, 0, 1 }, .rotation = .{ 0.0741, 0.8952, 0.4084, -0.1624 } });
+    try now.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 4 });
+    const sky = try now.world.createEntity();
+    try now.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.3, 0.5, 0.85, 1 }, .horizon_color = .{ 0.75, 0.85, 0.95, 1 }, .bounced_light = quality });
+}
+
+test "light_far: the side of a window far down a hall has the light of the day" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Half a metre on from it, all there is to see is what stands before it. Taken for a wall that something hides, it lost the light
+    // of the probes outdoors, which do see it: it was a third as light as rays alone show it.
+    const size = [2]u32{ 480, 270 };
+    var from: world_renderer.EntityCamera = .lookingAt(math.vec3(1.855, 1.6, -0.517), math.vec3(1.983, 1.6305, -5.5155));
+    from.fov_y = math.toRadians(62.0);
+    var good = true;
+    for ([_]Quality{ .low, .medium }) |quality| {
+        const now = try Both.view(windowedHall, quality, size, from);
+        defer now.deinit();
+        const picture = try now.shown();
+        defer allocator.free(picture);
+        try lab.showPictures("window's side", size[0], size[1], &.{picture});
+        var light: f64 = 0;
+        for (108..120) |down| for (180..184) |along| {
+            light += Both.grey(picture, down * size[0] + along) / (12 * 4);
+        };
+        const said = "window's side {t}: {d:.1} of 255\n";
+        lab.say(said, .{ quality, light });
+        // As rays alone show it, it is 95.
+        if (light > @as(f64, if (quality == .low) 52 else 78)) continue;
+        std.debug.print(said, .{ quality, light });
+        good = false;
+    }
+    try testing.expect(good);
+}
+
 test "light_far: the light of a garage isn't on the end of the next house" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // Where the probes stood two metres apart, one in the street saw into the garage past its corner. The end of the next house
