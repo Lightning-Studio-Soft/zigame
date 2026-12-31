@@ -1386,6 +1386,48 @@ test "light_far: what a post has just uncovered of a wall at night is no dark pa
     try testing.expect(good);
 }
 
+test "light_far: what a post uncovers of a lit garage's ceiling has no dark smudge" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // What has just come into view sends eight rays, and all eight were held back like one lucky find, though every ray finds as
+    // much there: beside the post the bright ceiling was 68 of 255 too dark, for 40 pictures.
+    const size = [2]u32{ 1920, 1080 };
+    const starts: f32 = 168;
+    const now = try Both.view(atNight, .low, size, goes(3, starts));
+    defer now.deinit();
+    for (1..101) |number| {
+        now.from = goes(3, starts + @as(f32, @floatFromInt(number)));
+        try now.frames(1);
+    }
+    const walking = try now.shown();
+    defer allocator.free(walking);
+    try now.frames(300);
+    const settled = try now.shown();
+    defer allocator.free(settled);
+    var most: f64 = 0;
+    var where = [2]usize{ 0, 0 };
+    var bright: usize = 0;
+    for (0..size[1] / 8) |row| for (0..size[0] / 8) |column| {
+        var light: f64 = 0;
+        var under: f64 = 0;
+        for (0..64) |pixel| {
+            const at = (row * 8 + pixel / 8) * size[0] + column * 8 + pixel % 8;
+            light += Both.grey(settled, at) / 64;
+            under += (Both.grey(settled, at) - Both.grey(walking, at)) / 64;
+        }
+        if (light < 150) continue;
+        bright += 1;
+        if (under <= most) continue;
+        most = under;
+        where = .{ column * 8, row * 8 };
+    };
+    // The strip of ceiling right over the lamp's edge is up to 25 darker at a walk, as it was before.
+    const said = "a walk past a lit garage: of {d} bright squares one is {d:.1} of 255 darker than for who stands there, at {any}, 40 may be\n";
+    lab.say(said, .{ bright, most, where });
+    if (most <= 40 and bright > 2000) return;
+    std.debug.print(said, .{ bright, most, where });
+    return error.TestUnexpectedResult;
+}
+
 test "light_far: no twig has a dot for a picture while somebody walks" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // A twig a texel wide has nobody beside it in the probes' picture: it was shown with a part of a mean that weighed next

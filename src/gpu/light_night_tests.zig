@@ -977,9 +977,10 @@ test "light_night: a wall close to a flame or a sign at rest has the light a tra
     try testing.expect(!bad);
 }
 
-/// How light the wall at `x` is around `z` in a picture of the hall by torches, from 1.1 to 2.3 metres up. Null where a pillar stands before it or
-/// the picture ends.
-fn hallWall(camera: world_renderer.EntityCamera, picture: []const u8, across: usize, down: usize, x: f32, z: f32) ?f64 {
+/// How light a wall of the hall by torches is in a picture, from `place` up, by `rows` of four centimetres and an eighth of a metre wide. Null where a
+/// pillar stands before it or the picture ends.
+fn hallWall(camera: world_renderer.EntityCamera, picture: []const u8, across: usize, down: usize, place: [3]f32, rows: usize) ?f64 {
+    const x, const low, const z = place;
     for (0..41) |step| {
         const part = @as(f32, @floatFromInt(step)) / 40;
         const aside = @abs(x * part);
@@ -990,14 +991,14 @@ fn hallWall(camera: world_renderer.EntityCamera, picture: []const u8, across: us
     const high: f32 = @floatFromInt(down);
     const seen = zm.mul(camera.viewMatrix(), camera.projectionMatrix(wide / high));
     var light: f64 = 0;
-    for (0..31) |up| for ([_]f32{ -0.06, 0, 0.06 }) |beside| {
-        const at = zm.mul(math.vec4(x, 1.1 + 0.04 * @as(f32, @floatFromInt(up)), z + beside, 1), seen);
+    for (0..rows) |up| for ([_]f32{ -0.06, 0, 0.06 }) |beside| {
+        const at = zm.mul(math.vec4(x, low + 0.04 * @as(f32, @floatFromInt(up)), z + beside, 1), seen);
         const column = (at[0] / at[3] * 0.5 + 0.5) * wide;
         const row = (0.5 - at[1] / at[3] * 0.5) * high;
         if (at[3] <= 0 or column < 0 or column >= wide or row < 0 or row >= high) return null;
         for (picture[(@as(usize, @intFromFloat(row)) * across + @as(usize, @intFromFloat(column))) * 4 ..][0..3]) |lane| light += @floatFromInt(lane);
     };
-    return light / (31 * 3 * 3);
+    return light / @as(f64, @floatFromInt(rows * 3 * 3));
 }
 
 test "light_night: stands: the walls beside the torches of a hall are as light as traced for who stops there, without a dark strip" {
@@ -1049,8 +1050,8 @@ test "light_night: stands: the walls beside the torches of a hall are as light a
                 const off = 0.125 * @as(f32, @floatFromInt(step));
                 const z = torch[1] + side * off;
                 if (z < -11.7) continue;
-                const is = hallWall(live.from, picture, across, down, torch[0], z) orelse continue;
-                const should = hallWall(live.from, right, across / 2, down / 2, torch[0], z) orelse continue;
+                const is = hallWall(live.from, picture, across, down, .{ torch[0], 1.1, z }, 31) orelse continue;
+                const should = hallWall(live.from, right, across / 2, down / 2, .{ torch[0], 1.1, z }, 31) orelse continue;
                 places += 1;
                 lighter = @max(lighter, is - should);
                 if (should - is <= darker) continue;
@@ -1064,6 +1065,60 @@ test "light_night: stands: the walls beside the torches of a hall are as light a
             std.debug.print(said, told);
             bad = true;
         }
+    }
+    try testing.expect(!bad);
+}
+
+test "light_night: stray: nobody who runs through a hall by torches sees a bright dot come and go on a wall" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Close to a torch a place at a run knows ten rays, and one that met the bright stone beside the flame made a dot, 40 of 255
+    // lighter than before, and gone after a third of a second.
+    const across, const down = .{ 1280, 720 };
+    // Every third picture of two seconds, and what lasts for less than two times six of them.
+    const lasts = 6;
+    const eye = math.vec3(0.6, 1.65, 5.5);
+    const way = zm.normalize3(math.vec3(-1.1, 0.05, -11.5));
+    var bad = false;
+    for ([_]Quality{ .low, .medium, .high }) |quality| {
+        const hall: Night = try .hall(quality);
+        defer hall.live.deinit();
+        const live = hall.live;
+        const device = try headless.sharedDevice();
+        live.target.deinit();
+        live.target = try .create(device.device, across, down);
+        var lights: [40][2][88][15]?f64 = undefined;
+        for (0..121) |number| {
+            const at = eye + way * zm.f32x4s(hall.speed * @as(f32, @floatFromInt(number)) / 60);
+            live.from = .lookingAt(at, at + way);
+            live.from.fov_y = math.toRadians(50);
+            try live.frames(if (number == 0) 320 else 1);
+            if (number == 0 or number % 3 != 0) continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            for (&lights[number / 3 - 1], [_]f32{ -3, 3 }) |*wall, x| for (wall, 0..) |*column, along| for (column, 0..) |*light, up| {
+                const place = [3]f32{ x, 0.5 + 0.2 * @as(f32, @floatFromInt(up)), 6 - 0.2 * @as(f32, @floatFromInt(along)) };
+                light.* = hallWall(live.from, picture, across, down, place, 4);
+            };
+        }
+        var most: f64 = 0;
+        var where: [4]f32 = @splat(0);
+        var places: usize = 0;
+        for (lasts..lights.len - lasts) |picture| for (0..2) |wall| for (0..88) |along| for (0..15) |up| {
+            const now = lights[picture][wall][along][up] orelse continue;
+            const before = lights[picture - lasts][wall][along][up] orelse continue;
+            const after = lights[picture + lasts][wall][along][up] orelse continue;
+            places += 1;
+            const dot = now - @max(before, after);
+            if (dot <= most) continue;
+            most = dot;
+            where = .{ if (wall == 0) -3 else 3, 0.5 + 0.2 * @as(f32, @floatFromInt(up)), 6 - 0.2 * @as(f32, @floatFromInt(along)), @floatFromInt(3 * picture + 3) };
+        };
+        const said = "a run through a hall by torches, `{t}`: a dot of {d:.1} of 255 at {d:.1}, {d:.1}, {d:.1} in picture {d} ({d} places)\n";
+        const told = .{ quality, most, where[0], where[1], where[2], where[3], places };
+        lab.say(said, told);
+        if (most < 30 and places > 1000) continue;
+        std.debug.print(said, told);
+        bad = true;
     }
     try testing.expect(!bad);
 }

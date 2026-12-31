@@ -5532,6 +5532,9 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
     walked up to it, 15 of 255 within a tenth of a second.
     ⚠ How much each grid counts in the picture is only estimated here, so the light never goes below what the rays found: a wall two to three
     metres from a torch had a dark strip 16 of 255 deep, also for who stood there.
+    Where nearly every ray finds the flame, a single bright one counts for little, also while only a few are known: at a run it made a bright dot that
+    stayed for a third of a second. ⚠ Not where few of them find any light: a dark wall near a lit garage lives on one ray in a hundred. Nor what
+    a texel that has just come into view finds with its eight rays at once, where all of them find the same: a bright ceiling had a dark smudge beside a post.
   - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
     chose, a hall's ceiling had an edge.
   - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand
