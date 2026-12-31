@@ -69,6 +69,13 @@ pub const Visit = struct {
         world.getComponentMut(environment.owner(world).?, components.Environment).?.bounced_light = quality;
     }
 
+    /// Which of the probes' rays the next pictures begin with.
+    fn startFrom(self: *Visit, start: u16) void {
+        const light = &self.renderer.world.bounced;
+        light.turned = start;
+        if (light.still) |field| field.probes.turned = start;
+    }
+
     /// The game's own view, path traced with so many samples a pixel if any.
     /// The caller owns the pixels.
     pub fn picture(self: *Visit, width: u32, height: u32, samples: u32) ![]u8 {
@@ -821,11 +828,15 @@ const AtWindow = struct {
     const steps = 8;
 
     /// One of the window's two ends: where the first bar of its curtain hangs, the way to the
-    /// next one, and from where on the board and the floor are looked at, a metre along z.
-    const End = struct { name: []const u8, looks: [3]f32, first: f32, next: f32, wall: f32 };
+    /// next one, and from where on the board and the floor are looked at, a metre along z. Its dabs at `medium`
+    /// are the middle of what so many starts of the probes' rays have.
+    /// ⚠ One start tells nothing there: with nothing wrong the near end has 0.15 to 0.79 from twelve of them, on a
+    /// Radeon and on an Apple M5, for a patch at a fold's edge is just under 8 off or just over. The middle of any
+    /// five of those is at most 0.54. If a fold asks the probes by its own normal, one of the places has 0.68 or more.
+    const End = struct { name: []const u8, looks: [3]f32, first: f32, next: f32, wall: f32, starts: []const u16 };
     const ends = [2]End{
-        .{ .name = "near", .looks = .{ 0.1, 0.95, 3.85 }, .first = 4.2, .next = 0.075, .wall = 3.1 },
-        .{ .name = "far", .looks = .{ 0.1, 0.95, 1.5 }, .first = 1.2, .next = -0.075, .wall = 1.35 },
+        .{ .name = "near", .looks = .{ 0.1, 0.95, 3.85 }, .first = 4.2, .next = 0.075, .wall = 3.1, .starts = &.{ 0, 83, 166, 249, 332 } },
+        .{ .name = "far", .looks = .{ 0.1, 0.95, 1.5 }, .first = 1.2, .next = -0.075, .wall = 1.35, .starts = &.{0} },
     };
 
     fn of(picture: []const u8, traced: []const u8, camera: *const EntityCamera, end: End) !AtWindow {
@@ -923,6 +934,8 @@ test "light_gate: a curtain, a ledge and the floor at a window have their light 
             visit.setQuality(quality);
             var pictures: [AtWindow.steps + 1][]const u8 = @splat(traced);
             defer for (pictures[0..AtWindow.steps]) |picture| if (picture.ptr != traced.ptr) allocator.free(picture);
+            // Kept of a red one too.
+            defer lab.showPictures(std.fmt.bufPrint(&name, "window {s} {s}", .{ end.name, @tagName(quality) }) catch unreachable, AtWindow.sides[0], AtWindow.sides[1], &pictures) catch {};
             for (pictures[0..AtWindow.steps], 0..) |*picture, step| {
                 // The wall is where a finer grid of probes ends, or not quite: these three tell most.
                 if (step != 0 and step != 2 and step != 5 and !lab.wants("gates")) continue;
@@ -931,16 +944,27 @@ test "light_gate: a curtain, a ledge and the floor at a window have their light 
                     if (world.getParent(entity) == null) world.getComponentMut(entity, Transform).?.position[0] += goes - moved;
                 }
                 moved = goes;
+                const starts = end.starts[0..if (quality == .medium) end.starts.len else 1];
+                var dabs: [5]f64 = undefined;
+                for (starts[1..], 1..) |start, number| {
+                    visit.startFrom(start);
+                    const other = try visit.picture(AtWindow.sides[0], AtWindow.sides[1], 0);
+                    defer allocator.free(other);
+                    dabs[number] = (try AtWindow.of(other, traced, &camera, end)).dabs;
+                }
+                visit.startFrom(starts[0]);
                 picture.* = try visit.picture(AtWindow.sides[0], AtWindow.sides[1], 0);
-                const at = try AtWindow.of(picture.*, traced, &camera, end);
-                lab.say("window {s} {s} {d}: dabs {d:.2} curtain {d:.1} across {d:.1} top {d:.1} floor red {d:.1} blue {d:.1}\n", .{ end.name, @tagName(quality), step, at.dabs, at.curtain, at.across, at.top, at.red, at.blue });
+                var at = try AtWindow.of(picture.*, traced, &camera, end);
+                dabs[0] = at.dabs;
+                std.mem.sort(f64, dabs[0..starts.len], {}, std.sort.asc(f64));
+                at.dabs = dabs[starts.len / 2];
+                lab.say("window {s} {s} {d}: dabs {d:.2} ({d:.2} to {d:.2}) curtain {d:.1} across {d:.1} top {d:.1} floor red {d:.1} blue {d:.1}\n", .{ end.name, @tagName(quality), step, at.dabs, dabs[0], dabs[starts.len - 1], at.curtain, at.across, at.top, at.red, at.blue });
                 errdefer std.debug.print("the window's {s} end, {s}, {d:.2} m on: dabs in {d:.2} of 100 places of the curtain, across its folds {d:.1}, the board's edge {d:.1}, the floor {d:.1} more blue\n", .{ end.name, @tagName(quality), goes, at.dabs, at.across, at.top, at.blue });
                 try testing.expect(at.dabs < 0.6);
                 try testing.expect(at.across < 56);
                 try testing.expect(at.top < 3);
                 try testing.expect(at.blue < 60);
             }
-            try lab.showPictures(try std.fmt.bufPrint(&name, "window {s} {s}", .{ end.name, @tagName(quality) }), AtWindow.sides[0], AtWindow.sides[1], &pictures);
         }
     }
 }
