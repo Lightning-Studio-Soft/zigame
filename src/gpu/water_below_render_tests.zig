@@ -246,6 +246,19 @@ test "water, below: a shadow on the surface has an edge without teeth, seen from
     try std.testing.expect(most < 1.25);
 }
 
+/// How far a square of 16 by 16 pixels is from the same one in the other picture, where that is most.
+fn worstSquare(one: []const u8, other: []const u8) f64 {
+    var most: f64 = 0;
+    var y: u32 = 0;
+    while (y + 16 <= height) : (y += 8) {
+        var x: u32 = 0;
+        while (x + 16 <= width) : (x += 8) {
+            most = @max(most, @abs(stage_fixture.brightness(one, x, y, 16, 16) - stage_fixture.brightness(other, x, y, 16, 16)));
+        }
+    }
+    return most;
+}
+
 /// Planks for 150 m over deep, clear water, and others across them: one who looks along them has shade and light on all of the way.
 fn longPlanks(stage: *stage_fixture.Stage) !void {
     try stage.thing("cube", .{ 0, -8.5, 0 }, .{ 400, 1, 400 }, fixture.rock);
@@ -257,7 +270,8 @@ fn longPlanks(stage: *stage_fixture.Stage) !void {
 
 test "water, below: walking and turning, the shade lies where it is, whichever of the sun's kept maps it is asked for in" {
     for ([_]rendering_settings.Resolution.Quality{ .standard, .low }) |quality| {
-        // Three maps that are kept and go round, one behind the other along the way, and a single one that is drawn anew.
+        // Three maps that are kept and go round, one behind the other along the way, and a single one that is drawn anew. They end 5, 12
+        // and 30 m ahead: this water shows next to nothing of what a map farther off holds.
         var pictures: [2][3][]u8 = undefined;
         var drawn: usize = 0;
         defer for (0..drawn) |index| allocator.free(pictures[index / 3][index % 3]);
@@ -268,7 +282,8 @@ test "water, below: walking and turning, the shade lies where it is, whichever o
             for (stage.world.entitiesWith(components.LightComponent)) |entity| {
                 const sun = stage.world.getComponentMut(entity, components.LightComponent).?;
                 sun.shadow_cascades = if (which == 0) 3 else 1;
-                sun.shadow_distance = 80;
+                sun.shadow_distance = 30;
+                sun.cascade_blend = 0;
             }
             var sea = still;
             sea.size = .{ 400, 400, 0, 0 };
@@ -289,10 +304,11 @@ test "water, below: walking and turning, the shade lies where it is, whichever o
             if (which == 0) for (stage.renderer.shadow_maps.windows[0..3]) |window| try std.testing.expect(window.x0 != 0 or window.y0 != 0);
         }
         for (pictures[0], pictures[1], 1..) |three, one, place| {
-            const apart = stage_fixture.apart(three, one);
-            errdefer std.debug.print("\n[below] at {t}, place {d}: three kept maps {d:.2} of 255 from a single one\n", .{ quality, place, apart });
-            if (support.printMode()) std.debug.print("\n[below] at {t}, place {d}: three kept maps {d:.2} of 255 from a single one\n", .{ quality, place, apart });
-            try std.testing.expect(apart < 0.5);
+            const apart = [2]f64{ stage_fixture.apart(three, one), worstSquare(three, one) };
+            errdefer std.debug.print("\n[below] at {t}, place {d}: three kept maps {d:.2} of 255 from a single one, a square by {d:.2}\n", .{ quality, place, apart[0], apart[1] });
+            if (support.printMode()) std.debug.print("\n[below] at {t}, place {d}: three kept maps {d:.2} of 255 from a single one, a square by {d:.2}\n", .{ quality, place, apart[0], apart[1] });
+            // A place looked up in the wrong map moves all of it by 0.65, or one square by 3.8 and more.
+            try std.testing.expect(apart[0] < 0.5 and apart[1] < 3.2);
         }
     }
 }
