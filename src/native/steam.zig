@@ -142,7 +142,7 @@ pub const Client = struct {
 // then verify the actual app through ISteamUtils before exposing any identity.
 fn initForApp(api: Api, app_id: u32, message: *[1024]u8) !c_int {
     var buffer: [11]u8 = undefined;
-    const number = try std.fmt.bufPrintZ(&buffer, "{d}", .{app_id});
+    const number = try std.fmt.bufPrintSentinel(&buffer, "{d}", .{app_id}, 0);
     const added = try hint("SteamAppId", number);
     defer if (added) clear("SteamAppId");
     const game = try hint("SteamGameId", number);
