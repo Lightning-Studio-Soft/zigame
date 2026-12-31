@@ -118,6 +118,21 @@ test "Steam loader: an old interface is refused before initialization" {
     try equal(0, counts());
 }
 
+test "Steam loader: a runtime offering only Utils 011 starts" {
+    if (comptime !service.enabled) return error.SkipZigTest;
+    var project = try game.create();
+    defer project.deinit();
+    const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false });
+    defer session.deinit();
+    try session.project.setManifestKey(allocator, "steam", valid);
+    try session.project.writeFile(relative, @embedFile("next_fixture"));
+    session.interactive_play = true;
+    var client = service.Client{};
+    defer client.stop(session);
+    client.start(session);
+    try expect(client.info.reason == null);
+}
+
 test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch and shutdown" {
     if (comptime !service.enabled) return error.SkipZigTest;
     var project = try game.create();

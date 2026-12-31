@@ -28,17 +28,29 @@ const Api = struct {
     SteamAPI_InitFlat: *const fn (*[1024]u8) callconv(.c) c_int,
     SteamAPI_Shutdown: Action,
     SteamAPI_RunCallbacks: Action,
-    SteamAPI_SteamUser_v023: Access,
-    SteamAPI_SteamFriends_v018: Access,
-    SteamAPI_SteamUtils_v010: Access,
+    SteamAPI_SteamUser: Access,
+    SteamAPI_SteamFriends: Access,
+    SteamAPI_SteamUtils: Access,
     SteamAPI_ISteamUtils_GetAppID: *const fn (Interface) callconv(.c) u32,
     SteamAPI_ISteamUser_GetSteamID: *const fn (Interface) callconv(.c) u64,
     SteamAPI_ISteamFriends_GetPersonaName: *const fn (Interface) callconv(.c) ?[*:0]const u8,
 
+    // Newest compatible accessor first. Only GetAppID is used on Utils.
+    const Versions = struct {
+        const SteamAPI_SteamUser = .{"023"};
+        const SteamAPI_SteamFriends = .{"018"};
+        const SteamAPI_SteamUtils = .{ "011", "010" };
+    };
+
     fn load(lib: *Library) !Api {
         var api: Api = undefined;
         inline for (@typeInfo(Api).@"struct".field_names) |name| {
-            @field(api, name) = lib.lookup(@FieldType(Api, name), name) orelse return error.Incompatible;
+            @field(api, name) = if (@FieldType(Api, name) == Access) access: {
+                inline for (@field(Versions, name)) |version| {
+                    if (lib.lookup(Access, name ++ "_v" ++ version)) |found| break :access found;
+                }
+                return error.Incompatible;
+            } else lib.lookup(@FieldType(Api, name), name) orelse return error.Incompatible;
         }
         return api;
     }
@@ -103,10 +115,10 @@ pub const Client = struct {
             else => return error.InitFailed,
         }
         errdefer api.SteamAPI_Shutdown();
-        const utils = api.SteamAPI_SteamUtils_v010() orelse return error.Incompatible;
+        const utils = api.SteamAPI_SteamUtils() orelse return error.Incompatible;
         if (api.SteamAPI_ISteamUtils_GetAppID(utils) != app_id) return error.WrongApp;
-        const user = api.SteamAPI_SteamUser_v023() orelse return error.Incompatible;
-        const friends = api.SteamAPI_SteamFriends_v018() orelse return error.Incompatible;
+        const user = api.SteamAPI_SteamUser() orelse return error.Incompatible;
+        const friends = api.SteamAPI_SteamFriends() orelse return error.Incompatible;
         const id = api.SteamAPI_ISteamUser_GetSteamID(user);
         if (id == 0) return error.NoUser;
         const name = api.SteamAPI_ISteamFriends_GetPersonaName(friends) orelse return error.NoUser;

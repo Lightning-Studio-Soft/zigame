@@ -759,7 +759,7 @@ fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
 // Only test modules can see the fixture. Embed it so a cross-built test can
 // run on another machine without access to the build tree.
 fn steamFixture(b: *std.Build, tests: *std.Build.Module, target: std.Build.ResolvedTarget) void {
-    for ([_][]const u8{ "steam_fixture", "old_fixture" }, 0..) |name, index| {
+    for ([_][]const u8{ "steam_fixture", "old_fixture", "next_fixture" }, 0..) |name, index| {
         const fake = b.addLibrary(.{
             .name = name,
             .linkage = .dynamic,
@@ -770,7 +770,8 @@ fn steamFixture(b: *std.Build, tests: *std.Build.Module, target: std.Build.Resol
             }),
         });
         const options = b.addOptions();
-        options.addOption(bool, "old", index != 0);
+        options.addOption(bool, "old", index == 1);
+        options.addOption(bool, "next", index == 2);
         fake.root_module.addOptions("fixture", options);
         tests.addAnonymousImport(name, .{ .root_source_file = fake.getEmittedBin() });
     }

@@ -187,8 +187,9 @@ and the local player's identity. Invites and relayed matches are separate featur
 2. Supply only the matching runtime from `redistributable_bin` with your game.
    Use `steam_api64.dll` (32-bit Windows uses `steam_api.dll`), `libsteam_api.so`
    or `libsteam_api.dylib`. The loader needs InitFlat and User 023, Friends 018
-   and Utils 010. It checks their exports before starting and checks the App ID
-   afterwards. No SDK file is in zigame or downloaded by the build.
+   and either Utils 011 (SDK 1.65) or Utils 010 (SDKs 1.63 and 1.64).
+   It looks for those exports, newest first, before starting and checks the
+   App ID afterwards. No SDK file is in zigame or downloaded by the build.
 3. Add `"steam": {"app_id": 12345}` to `project.json`, replacing 12345 with
    your App ID. Put the runtime beside the game executable or add
    `"directory": "runtime"` inside `steam` to use that project folder instead.
