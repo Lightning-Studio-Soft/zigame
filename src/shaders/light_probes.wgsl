@@ -88,8 +88,9 @@ const PROBE_KNOWN: f32 = 0.95;
 // What the probes of a level have to count for in all for it to have its whole part in the light
 // of a picture. With less it has less, or one probe far off in the sun would bring the day into a
 // shed, but never less than the second of these of what the surest level so far has, or it would be
-// gone from one picture to the next. One that counts for less than the third sees next to nothing of
-// the place and has no claim to that: it would bring the day under a low stage.
+// gone from one picture to the next. Where the finest only ends it has as much as that one (`ends`).
+// One that counts for less than the third sees next to nothing of the place and has no claim to that:
+// it would bring the day under a low stage.
 const PROBE_LEVEL_HEARD: vec3<f32> = vec3<f32>(0.3, 0.2, 0.001);
 // How bright something is there is fifty times its light, more than a half float has room for.
 const PROBE_HALVED: vec2<f32> = vec2<f32>(0.005, 1.0);

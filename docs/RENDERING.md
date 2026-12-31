@@ -4998,8 +4998,8 @@ the camera's side of it. It takes the eight probes around the point, each by how
 - **Where two grids meet each has as large a part in the light as in the place.** In one sum the finer one,
   which alone knows of a recess in a wall, has all the say as soon as it begins there, and the recess is dark
   from one picture to the next as one walks up to it. A grid whose probes count for little has less, or one of
-  them far off in the sun brings the day into a shed, but at least a fifth of what the surest has
-  (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
+  them far off in the sun brings the day into a shed, but at least a fifth of what the surest has, and as much as that
+  where the finest only ends (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
   claim, or the day comes under a low stage. So it is in the picture; a ray takes all grids in one sum.
 - **The finest grid takes over at the pace somebody walks.** On each side it has an end of its own (`probe_ends_low`, `probe_ends_high`), and
   its share grows from there inward, across a tenth of its width. Across one step, half of all that changes had changed within a hand's
@@ -5034,6 +5034,11 @@ the camera's side of it. It takes the eight probes around the point, each by how
     for a second found a bookshelf 41 of 255 lighter, and its shadow took six seconds to come back. Who has just come doesn't wait: after a run
     that shadow still wasn't there ten seconds later. And only the end comes in there, never all of the finer light with it. It gets as steep
     as four tenths of a step for that (`steep_end`): with twice as much, half a metre of all of it went and came again.
+    ⚠ Where it lies too far off behind their back it doesn't wait (`finestSteps`): who ran, stopped and turned right round had the floor
+    before them up to 32 of 255 too dark at `low`. It goes to where somebody who comes from nowhere has it, once, however often they look
+    to and fro, and its ends go out as the view turns (`sweeps`).
+    ⚠ And who goes one way and looks another leaves it where it lies, up to a stride ahead: else every look over the shoulder at a run
+    fetched it back.
     ⚠ At rest no end goes out farther than who walks away from there has it: who went backwards, stood and went on came out of the grid behind.
   - ⚠ The grid moves a whole step at once, and only once nobody asks for what it gives up there, unless that lies behind who looks. When it
     moved sooner its end jumped by up to four metres for who went backwards slowly, aside or down on their knees.
@@ -5581,6 +5586,8 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
     holds half of it: as somebody walked up to a window the finest grid took over the wall under its sill, the steps halved,
     the lamp in the ceiling was too many of them away at once, and at `low` the wall was 40 of 255 lighter from one picture to
     the next.
+    ⚠ Of two wider grids the finer one counts only where it holds more than half: the other one learns later of a light that comes on, and with
+    fewer rays the upper part of a wall across a street was up to 13 of 255 too dark for two seconds after a sign had come on.
   - ⚠ Where two grids share a place each loses its own part of the light to the rays (`probe_far_beside_keeps`), the coarse one all of it where
     it is a step of its own from the flame: it has a flame's light much too strong there. While both lost as much, a pillar beside its
     torch was 29 of 255 too light for a moment for who ran through a hall, whenever the finest grid came to it.
@@ -5588,6 +5595,9 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
     walked up to it, 15 of 255 within a tenth of a second.
     ⚠ How much each grid counts in the picture is only estimated here, so the light never goes below what the rays found: a wall two to three
     metres from a torch had a dark strip 16 of 255 deep, also for who stood there.
+    ⚠ And only as far as the finer one surely sees the place. Where next to none of its probes does, the picture looks farther for one, and
+    here the place seems dark: the end wall of a corridor, with a lamp in the room beside it, stayed so for a second after somebody had turned
+    round, and then it was a third lighter at a stroke.
   - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
     chose, a hall's ceiling had an edge.
   - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand

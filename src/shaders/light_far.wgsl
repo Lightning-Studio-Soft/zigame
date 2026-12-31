@@ -284,6 +284,9 @@ fn probe_far_beside_keeps(place: vec3<f32>, normal: vec3<f32>, nearest: vec2<f32
     var all = 0.0;
     var stays = 0.0;
     // And of what the rays should take and don't the finest that holds the place has the light.
+    // ⚠ And how surely it sees the place: where next to none of its probes does, what it says is darker than the picture, which looks farther for one. The
+    // end wall of a corridor was dark for a second after somebody had turned round, and then a third lighter at a stroke.
+    var surely = 0.0;
     var finest = -1.0;
     var should = 0.0;
     for (var level = 0.0; level <= last && left > 0.01; level += 1.0) {
@@ -295,20 +298,22 @@ fn probe_far_beside_keeps(place: vec3<f32>, normal: vec3<f32>, nearest: vec2<f32
         left -= share;
         let spacing = env.probe_levels[0].w * exp2(level);
         let at = (place - env.probe_origin.xyz) / spacing - PROBE_SHIFT + normal * PROBE_LIFT;
-        var sum = vec2<f32>(0.0);
+        var sum = vec3<f32>(0.0);
         for (var corner = 0u; corner < 8u; corner++) {
             let probe = probe_far_corner(at, normal, level, spacing, corner);
             let own_at = vec2<f32>(probe.slot.x + env.probe_size.x * probe.slot.y, probe.slot.z + env.probe_size.z * level) * PROBE_LIGHT_TEXELS * texel;
-            sum += vec2<f32>(probe_far_bright(probe_lit(at_normal + own_at).rgb), 1.0) * (probe.says * max(probe.sees * probe.sees * probe.sees * probe.surely, 1.0e-6));
+            let sees = max(probe.sees * probe.sees * probe.sees * probe.surely, 1.0e-6);
+            sum += vec3<f32>(vec2<f32>(probe_far_bright(probe_lit(at_normal + own_at).rgb), 1.0) * sees, 1.0) * probe.says;
         }
         let light = sum.x / max(sum.y, 1.0e-20);
         let near = probe_far_beside_near(nearest, level).x;
         all += share * light;
         stays += share * light * (1.0 - near);
         should += share * near;
+        surely = select(surely, min(sum.y / max(PROBE_LEVEL_HEARD.x * sum.z, 1.0e-20), 1.0), finest < 0.0);
         finest = select(finest, light, finest < 0.0);
     }
-    return clamp((stays + (should - close) * finest) / max(all * (1.0 - close), 1.0e-20), 0.0, 1.0);
+    return mix(1.0, clamp((stays + (should - close) * finest) / max(all * (1.0 - close), 1.0e-20), 0.0, 1.0), surely);
 }
 
 // How close a place is to something that glows, against the steps of the probes that know it, 0 to 1. A probe beside a flame has
@@ -338,7 +343,10 @@ fn probe_far_beside(place: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         var between = false;
         for (var level = last - 1.0; level >= 0.0; level -= 1.0) {
             let within = probe_within(level, place);
-            step = mix(step, env.probe_levels[0].w * exp2(level), within);
+            // ⚠ A wider one than the finest counts only where it holds more than half: the next one learns later of a light that comes on, and with fewer rays
+            // the upper part of a wall across a street was too dark for two seconds after a sign had come on.
+            let counts = select(max(2.0 * within - 1.0, 0.0), within, level < 1.0);
+            step = mix(step, env.probe_levels[0].w * exp2(level), counts);
             between = between || (within > 0.002 && within < 0.998);
         }
         let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / step);

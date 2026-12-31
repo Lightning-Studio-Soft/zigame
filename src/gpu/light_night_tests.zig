@@ -282,7 +282,13 @@ const Night = struct {
 
     /// Who runs, so many metres along the way.
     fn from(at: f32) world_renderer.EntityCamera {
-        var view: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.65, at), math.vec3(0, 1.5, at - 64));
+        return turned(at, 0);
+    }
+
+    /// The same, turned to the right by so many degrees.
+    fn turned(at: f32, degrees: f32) world_renderer.EntityCamera {
+        const way = math.toRadians(degrees);
+        var view: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.65, at), math.vec3(64 * @sin(way), 1.5, at - 64 * @cos(way)));
         view.fov_y = math.toRadians(50);
         view.far = 200;
         return view;
@@ -329,12 +335,14 @@ const Night = struct {
         return result;
     }
 
-    /// How light the corridor's floor is around a place, of 255: 30 by 40 centimetres of it, seen from `at` as `from` looks.
-    fn floorAt(at: f32, picture: []const u8, spot: [2]f32) f64 {
-        const seen = zm.mul(from(at).viewMatrix(), from(at).projectionMatrix(@as(f32, width) / height));
+    /// How light a patch of 30 by 40 centimetres around `spot` is: of the floor, or higher up of the wall across the corridor.
+    fn patchOf(view: world_renderer.EntityCamera, picture: []const u8, spot: [3]f32) f64 {
+        const seen = zm.mul(view.viewMatrix(), view.projectionMatrix(@as(f32, width) / height));
         var light: f64 = 0;
         for (0..5) |along| for (0..7) |beside| {
-            const place_there = math.vec4(spot[0] + 0.05 * (@as(f32, @floatFromInt(beside)) - 3), 0, spot[1] + 0.1 * (@as(f32, @floatFromInt(along)) - 2), 1);
+            const by = 0.1 * (@as(f32, @floatFromInt(along)) - 2);
+            const stands_up = spot[1] > 0;
+            const place_there = math.vec4(spot[0] + 0.05 * (@as(f32, @floatFromInt(beside)) - 3), spot[1] + if (stands_up) by else 0, spot[2] + if (stands_up) 0 else by, 1);
             const there = zm.mul(place_there, seen);
             const column: usize = @trunc((there[0] / there[3] * 0.5 + 0.5) * width);
             const row: usize = @trunc((0.5 - there[1] / there[3] * 0.5) * height);
@@ -484,45 +492,52 @@ test "light_night: where nothing moves the light doesn't either, in a hall by to
 
 test "light_night: moves_on: who stands in a dark corridor sees nothing jump when the finest probes move on" {
     if (!try support.tracesFast()) return error.SkipZigTest;
-    const corridor: Night = try .corridor(.low);
-    defer corridor.live.deinit();
-    const live = corridor.live;
-    // Seven to eight metres before them, where the finest end, lies the light of a door. In a room lit all over nobody would see them end.
+    // Seven to eight metres before them at `low`, where the finest end, lies the light of a door. In a room lit all over nobody would see them end.
     const stands = -3;
-    live.from = Night.from(stands);
-    try live.frames(300);
-    const probes = &live.renderer.bounced.live.?.probes;
-    const low = probes.levels[0].low;
-    // Where they lie as far behind as they may for who goes where they look: a step ahead, and half a millimetre later they move.
-    const line = stands + (@as(f32, @floatFromInt(low[2])) - light_probes.behind * light_probes.sway[2] - probes.wantedLow(0)[2]) * probes.shape.spacing;
-    try testing.expect(line < stands - 0.1);
-    live.from = Night.from(line + 0.0005);
-    try live.frames(12);
-    try testing.expectEqual(low, probes.levels[0].low);
-    live.from = Night.from(line - 0.0005);
-    var before = try live.shown();
-    defer allocator.free(before);
-    var most: f64 = 0;
-    var where: [2]usize = .{ 0, 0 };
-    for (0..30) |_| {
-        try live.frames(1);
-        const now = try live.shown();
-        // The ground alone: at the far end the rays' own grain comes and goes.
-        for (height / 8..height / 4 - 1) |row| for (0..width / 4 - 1) |column| {
-            const by = @abs(Night.square(now, column, row, 8) - Night.square(before, column, row, 8));
-            if (by <= most) continue;
-            most = by;
-            where = .{ column * 4, row * 4 };
-        };
-        allocator.free(before);
-        before = now;
+    var good = true;
+    for ([_]Quality{ .low, .low, .low, .medium }, [_]u16{ 0, 83, 166, 0 }) |quality, turned| {
+        const corridor: Night = try .corridor(quality);
+        defer corridor.live.deinit();
+        const live = corridor.live;
+        live.renderer.bounced.turned = turned;
+        live.from = Night.from(stands);
+        try live.frames(300);
+        const probes = &live.renderer.bounced.live.?.probes;
+        const low = probes.levels[0].low;
+        // Where they lie as far behind as they may for who goes where they look: a step ahead, and half a millimetre later they move.
+        const line = stands + (@as(f32, @floatFromInt(low[2])) - light_probes.behind * light_probes.sway[2] - probes.wantedLow(0)[2]) * probes.shape.spacing;
+        try testing.expect(line < stands - 0.1);
+        live.from = Night.from(line + 0.0005);
+        try live.frames(12);
+        try testing.expectEqual(low, probes.levels[0].low);
+        live.from = Night.from(line - 0.0005);
+        var before = try live.shown();
+        defer allocator.free(before);
+        var most: f64 = 0;
+        var where: [2]usize = .{ 0, 0 };
+        for (0..30) |_| {
+            try live.frames(1);
+            const now = try live.shown();
+            // The ground alone: at the far end the rays' own grain comes and goes.
+            for (height / 8..height / 4 - 1) |row| for (0..width / 4 - 1) |column| {
+                const by = @abs(Night.square(now, column, row, 8) - Night.square(before, column, row, 8));
+                if (by <= most) continue;
+                most = by;
+                where = .{ column * 4, row * 4 };
+            };
+            allocator.free(before);
+            before = now;
+        }
+        const said = "who stands in a dark corridor while the finest probes move on, {t}, turned {d}: {d:.1} of 255 from one picture to the next at {d}, {d}\n";
+        const values = .{ quality, turned, most, where[0], where[1] };
+        lab.say(said, values);
+        try testing.expect(!std.meta.eql(low, probes.levels[0].low));
+        // It is 4 with the rays' own grain, and 13 where their end goes along with them.
+        if (most < 6) continue;
+        std.debug.print(said, values);
+        good = false;
     }
-    const said = "who stands in a dark corridor while the finest probes move on: {d:.1} of 255 from one picture to the next at {d}, {d}\n";
-    lab.say(said, .{ most, where[0], where[1] });
-    errdefer std.debug.print(said, .{ most, where[0], where[1] });
-    try testing.expect(!std.meta.eql(low, probes.levels[0].low));
-    // It is 3 with the rays' own grain, and 12 where their end goes along with them.
-    try testing.expect(most < 6);
+    try testing.expect(good);
 }
 
 test "light_night: stops: who runs up to a lit door and stops has the light of who stands there" {
@@ -551,7 +566,7 @@ test "light_night: stops: who runs up to a lit door and stops has the light of w
         // Before two lit doors, and at the edge of the light of one.
         for ([_][2]f32{ .{ -0.8, -13.3 }, .{ 0.3, -14 } }) |spot| {
             const at = corridor.place(starts, ran);
-            const has, const should = .{ Night.floorAt(at, stopped, spot), Night.floorAt(at, right, spot) };
+            const has, const should = .{ Night.patchOf(live.from, stopped, .{ spot[0], 0, spot[1] }), Night.patchOf(live.from, right, .{ spot[0], 0, spot[1] }) };
             const said = "who ran up to a lit door from {d:.1}, {t}, turned {d}: a fifth of a second after they stop the floor {d:.1} m ahead has {d:.0} of 255, and {d:.0} for who stands there\n";
             const values = .{ starts, quality, turned, at - spot[1], has, should };
             lab.say(said, values);
@@ -561,6 +576,57 @@ test "light_night: stops: who runs up to a lit door and stops has the light of w
             good = false;
         }
     };
+    try testing.expect(good);
+}
+
+test "light_night: turns: who runs, stops and turns right round has the light of who stands there" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // The finest probes lay ahead of the run and waited three seconds before they came along: the floor before a lit door stayed 23 to 32 too dark. And
+    // beside a flame the light of the wide grids was held down until they had no say any more: the end wall was dark for a second, and then a
+    // third lighter at a stroke.
+    const ran = 90;
+    const turns = 12;
+    const after = 12;
+    var good = true;
+    for ([_]Quality{ .low, .low, .medium, .medium, .high }, [_]f32{ 0, -0.4, 0, -0.4, 0 }) |quality, starts| {
+        const corridor: Night = try .corridor(quality);
+        defer corridor.live.deinit();
+        const live = corridor.live;
+        live.from = Night.from(starts);
+        try live.frames(400);
+        const stands = corridor.place(starts, ran);
+        const wall = [3]f32{ -0.8, 2.4, 4 };
+        var walls: [60 - after]f64 = undefined;
+        var soon: ?[]u8 = null;
+        defer if (soon) |picture| allocator.free(picture);
+        for (1..ran + turns + 60 + 1) |number| {
+            const turned: f32 = 180 * @as(f32, @floatFromInt(std.math.clamp(number, ran, ran + turns) - ran)) / turns;
+            live.from = Night.turned(corridor.place(starts, @min(number, ran)), turned);
+            try live.frames(1);
+            if (number == ran + turns + after) soon = try live.shown();
+            if (number <= ran + turns + after) continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            walls[number - (ran + turns + after + 1)] = Night.patchOf(live.from, picture, wall);
+        }
+        const right = try live.right();
+        defer allocator.free(right);
+        // The floor from four metres before them on, where the picture begins.
+        var off: [2]f64 = .{ 0, 0 };
+        for (0..13) |step| for ([_]f32{ -0.6, 0, 0.6 }) |x| {
+            const spot = [3]f32{ x, 0, stands + 4 + 0.25 * @as(f32, @floatFromInt(step)) };
+            const by = Night.patchOf(live.from, soon.?, spot) - Night.patchOf(live.from, right, spot);
+            off = .{ @min(off[0], by), @max(off[1], by) };
+        };
+        var leaps: f64 = 0;
+        for (walls[0 .. walls.len - 6], walls[6..]) |was, is| leaps = @max(leaps, @abs(is - was));
+        const said = "who ran, stopped at {d:.1} and turned right round, {t}: a fifth of a second later the floor is {d:.0} to {d:.0} of 255 off, and then the end wall changes by {d:.1} in a tenth of a second at most\n";
+        const values = .{ stands, quality, off[0], off[1], leaps };
+        lab.say(said, values);
+        if (off[0] > -12 and off[1] < 12 and leaps < 10) continue;
+        std.debug.print(said, values);
+        good = false;
+    }
     try testing.expect(good);
 }
 
