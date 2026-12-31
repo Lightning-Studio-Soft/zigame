@@ -176,6 +176,8 @@ pub const Screen = struct {
     }
 
     fn prepare(self: *Screen) void {
+        // (Given back with the sheets, unlike the rest.)
+        _ = self.veils.ensure(self.device, 0, null);
         if (self.bend_layout != null) return;
         const vertex = wgpu.WGPUShaderStage_Vertex;
         const fragment = wgpu.WGPUShaderStage_Fragment;
@@ -200,7 +202,6 @@ pub const Screen = struct {
             binding(4, fragment, .depth),
             binding(5, fragment, .linear),
         });
-        _ = self.veils.ensure(self.device, 0, null);
         const sum: wgpu.WGPUBlendState = .{
             .color = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_One, .operation = wgpu.WGPUBlendOperation_Add },
             .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_One, .operation = wgpu.WGPUBlendOperation_Add },

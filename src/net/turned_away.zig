@@ -40,7 +40,7 @@ pub const Told = struct {
 fn withoutPort(address: Address) Address {
     var from = address;
     switch (from) {
-        .hub => {},
+        .hub, .provider => {},
         .ip, .ws => |*ip| switch (ip.*) {
             .ip4 => |*four| four.port = 0,
             .ip6 => |*six| {

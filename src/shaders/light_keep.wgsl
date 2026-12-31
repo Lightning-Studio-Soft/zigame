@@ -12,10 +12,13 @@ struct ProbeKeepView {
     // The picture before, and what is added to a place seen from here to have it from there. .w 1 where there is one.
     before: ContactFrame,
     moved: vec4<f32>,
-    // .x after how many pictures a texel asks again, and .y how many levels of `anew` there are.
+    // .x after how many pictures a texel asks again, .y how many levels of `anew` there are, and .z how many `movers`.
     now: vec4<u32>,
     // Where probes of each level have just gone to another place: the lowest corner of that, and the highest one.
     anew: array<vec4<f32>, 10>,
+    // Who is on their way (light_movers.wgsl).
+    movers: array<ProbeMover, 16>,
+    limbs: array<ProbeLimb, 192>,
 };
 
 @group(1) @binding(41) var<uniform> probe_keep: ProbeKeepView;

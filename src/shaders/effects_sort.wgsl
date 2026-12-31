@@ -93,7 +93,7 @@ fn cs_sum(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
 // The stretches' sums: at most 512 of them, by one core each 256.
 @compute @workgroup_size(1)
 fn cs_sums() {
-    let stretches = (DIGITS * round.tiles + TILE - 1u) / TILE;
+    let stretches = min((DIGITS * round.tiles + TILE - 1u) / TILE, arrayLength(&sums));
     var before = 0u;
     for (var index = 0u; index < stretches; index = index + 1u) {
         let own = sums[index];

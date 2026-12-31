@@ -183,6 +183,7 @@ pub fn describeError(err: api.PublishError) []const u8 {
         error.IoFailed => "IoFailed: file system failure (see logs)",
         error.NotSupported => "NotSupported: this engine cannot publish",
         error.RenderFailed => "RenderFailed",
+        error.CardRefused => "CardRefused",
         error.GitFailed => "GitFailed: git is missing or the command failed (see logs)",
         error.OutOfMemory => "OutOfMemory",
     };

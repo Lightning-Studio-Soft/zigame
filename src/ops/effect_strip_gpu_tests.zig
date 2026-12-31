@@ -3,6 +3,8 @@
 //! `gpu/headless.zig`, which the core tier cannot compile. Without a graphics
 //! card every test here skips.
 const std = @import("std");
+const api = @import("api.zig");
+const gpu_errors = @import("../gpu/gpu_errors.zig");
 const headless = @import("../gpu/headless.zig");
 const png = @import("../image/png.zig");
 const Fixture = @import("effect_file_ops_tests.zig").Fixture;
@@ -239,6 +241,30 @@ test "effects: a baked fire is as wide and as bright as the live one it was made
     try testing.expect(wide[0] > 0.02);
     try testing.expectApproxEqRel(wide[0], wide[1], 0.15);
     try testing.expectApproxEqRel(bright[0], bright[1], 0.15);
+}
+
+test "effects: a sheet that the graphics card refused a step of is an answer that says so, and no file" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    defer gpu_errors.resetForTest();
+    const ops = rig.fixture.session.ops();
+    try rig.fixture.write("effects/burn.effect.json",
+        \\{"length": 0.2, "fluids": [{"name": "flames", "size": [1.6, 2.4, 1.6], "cells": 16, "pours": [{"radius": 0.3, "fuel": 14}]}]}
+    );
+    const request: api.BakeEffectRequest = .{ .name = "burn", .columns = 2, .rows = 1, .side = 16, .out = "assets/textures/burn.six.png", .checkpoint = false };
+    // A step of the air, and what is read back of it.
+    for (0..2) |piece| {
+        gpu_errors.refuseForTest(@intCast(piece), 1);
+        const refused = try ops.bakeEffect(allocator, request);
+        defer refused.deinit();
+        try testing.expect(std.mem.indexOf(u8, refused.refused, "the graphics card refused") != null);
+        try testing.expect(!rig.fixture.session.project.exists(request.out));
+    }
+    gpu_errors.refuseForTest(0, 0);
+    const baked = try ops.bakeEffect(allocator, request);
+    defer baked.deinit();
+    try testing.expectEqualStrings("", baked.refused);
 }
 
 test "effects: no frame of a sheet shows the one beside it, however large or small it is drawn" {

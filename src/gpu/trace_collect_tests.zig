@@ -22,6 +22,7 @@ const BodyPose = @import("../animation/body_pose.zig").BodyPose;
 const animation = @import("../animation/animation.zig");
 const face_fixture = @import("../assets/face_fixture.zig");
 const morph_pass = @import("morph_pass.zig");
+const Movers = @import("light_movers.zig");
 const math = @import("../math/vec.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const steady_memory = @import("../util/steady_memory.zig");
@@ -331,6 +332,107 @@ test "trace_collect: light meets a running character as boxes around its joints"
     try testing.expectEqual(1, collector.bodies.count());
     var bodies = collector.bodies.valueIterator();
     try testing.expectEqual(renderer.assets.mesh("assets/fox.glb").?.load, bodies.next().?.load);
+}
+
+/// Another fox that runs on the spot, behind the first one.
+fn runBeside(world: *World, number: usize) !void {
+    const other = try foxIn(world, "Run", 0.2);
+    world.getComponentMut(other, Transform).?.position = math.vec3(@as(f32, @floatFromInt(number % 6)) * 3 - 7, 0, -4 - 3 * @as(f32, @floatFromInt(number / 6)));
+}
+
+test "trace_collect: a character that sets off goes the way it went, and one that is put there or painted goes nowhere" {
+    const device = try headless.sharedDevice();
+    var project = try Project.init();
+    defer project.tmp.cleanup();
+    // In a crowd not everybody comes into their pose in every picture: more of them come at once here, and are painted, than do.
+    for ([_]usize{ 0, 40 }) |others| {
+        var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.setAssetRoot(project.root());
+        var world = World.init(allocator);
+        defer world.deinit();
+        const fox = try foxIn(&world, "Run", 0.2);
+        for (0..others / 2) |number| try runBeside(&world, number);
+        var collector = try collectorWith(.{ .background = true });
+        defer collector.deinit();
+        var movers = Movers{};
+        const eye = [3]f32{ 0, 1, 3 };
+        for (0..16) |picture| {
+            if (picture == 5) for (others / 2..others + 1) |number| try runBeside(&world, number);
+            if (picture == 10) for (world.entitiesWith(components.MeshRenderer)) |one| try world.setComponent(one, components.MaterialComponent, flat(.{ 1, 0.2, 0.2 }));
+            try look(&collector, &renderer, &world, eye, picture < 3);
+            movers.follow(&collector.scene, eye);
+            if (movers.all().len == 0) continue;
+            std.debug.print("in picture {d}, with {d} others, somebody goes {any}\n", .{ picture, others, movers.all()[0].way });
+            return error.TestUnexpectedResult;
+        }
+        // Five centimetres in a picture, while it runs: they go from where each limb was in the picture before, and not from where one
+        // was that had come along and wasn't in its pose yet.
+        const parts = collector.renderers.items[fox].parts.items;
+        var were: [32][4]f32 = undefined;
+        for (parts, were[0..parts.len]) |*part, *was| was.* = collector.scene.instances.items[part.id].matrix[3];
+        world.getComponentMut(fox, Transform).?.position[2] += 0.05;
+        world.getComponentMut(fox, components.Animator).?.time += 0.016;
+        try look(&collector, &renderer, &world, eye, false);
+        movers.follow(&collector.scene, eye);
+        try testing.expect(movers.all().len > 0);
+        for (parts, were[0..parts.len]) |*part, was| {
+            for (collector.scene.bodyOf(part.id).?.from, was[0..3]) |from, lane| try testing.expectApproxEqAbs(lane, from, 1.0e-4);
+        }
+    }
+}
+
+test "trace_collect: a character that wears glass has its other parts in their pose" {
+    const device = try headless.sharedDevice();
+    var whole: [16]math.Mat = undefined;
+    var count: usize = 0;
+    // A head, whose limbs come first, and a band around it. Light goes by the one that is glass.
+    for ([_]?usize{ null, 0, 1 }) |glass| {
+        var folder = testing.tmpDir(.{});
+        defer folder.cleanup();
+        try folder.dir.createDirPath(testing.io, "assets");
+        const model = try face_fixture.glb(allocator, .{ .shapes = 2, .band = true });
+        defer allocator.free(model);
+        try folder.dir.writeFile(testing.io, .{ .sub_path = "assets/face.glb", .data = model });
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.setAssetRoot(buffer[0..try folder.dir.realPath(testing.io, &buffer)]);
+        var world = World.init(allocator);
+        defer world.deinit();
+        const face = try world.createEntity();
+        try world.setComponent(face, Transform, .{});
+        var wears = components.MeshRenderer{};
+        wears.setMesh("assets/face.glb");
+        try world.setComponent(face, components.MeshRenderer, wears);
+        var animator = components.Animator{ .playing = false, .loop = true, .time = 0.5 };
+        animator.setClip("Turn");
+        try world.setComponent(face, components.Animator, animator);
+        var collector = try collectorWith(.{ .background = true });
+        defer collector.deinit();
+        const asset = for (0..500) |_| {
+            renderer.assets.pump();
+            if (renderer.assets.mesh("assets/face.glb")) |loaded| break loaded;
+            std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+        } else return error.NeverLoaded;
+        if (glass) |number| @constCast(&asset.model.materials[number]).layers.transmission = 1;
+        for (0..5) |picture| try look(&collector, &renderer, &world, .{ 0, 1, 3 }, picture < 3);
+        const group = &collector.renderers.items[face];
+        const parts = group.parts.items;
+        errdefer std.debug.print("part {any} is glass, {d} of {d} limbs are there\n", .{ glass, parts.len, count });
+        // It isn't put into its pose in every picture past those whose turn it is.
+        try testing.expect(!group.rests);
+        if (glass == null) {
+            count = parts.len;
+            for (parts, whole[0..count]) |*part, *place| place.* = part.local;
+            continue;
+        }
+        try testing.expect(parts.len > 0 and parts.len < count);
+        const same = if (glass.? == 0) whole[count - parts.len .. count] else whole[0..parts.len];
+        for (parts, same) |*part, place| {
+            for (part.local, place) |row, other| for (@as([4]f32, row), @as([4]f32, other)) |lane, wanted| try testing.expectApproxEqAbs(wanted, lane, 1.0e-4);
+        }
+    }
 }
 
 test "trace_collect: a character that glows throws the light of all of it, not of each limb by itself" {

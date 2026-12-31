@@ -78,6 +78,8 @@ pub const Error = error{
     NotSupported,
     /// GPU render or readback failed.
     RenderFailed,
+    /// The graphics card refused a picture's work, twice (`picture_errors.zig`).
+    CardRefused,
     /// `git` is missing or the command failed.
     GitFailed,
     OutOfMemory,

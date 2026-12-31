@@ -214,6 +214,65 @@ test "a probe one of whose pictures a GPU error drops is captured again" {
     try std.testing.expectEqual(@as(u32, 2), renderer.probe_captures_total);
 }
 
+test "a probe's step to its new capture that a GPU error drops is taken by the next picture" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    const device = try headless.sharedDevice();
+    var world = World.init(allocator);
+    defer world.deinit();
+    _ = try room(&world);
+    const entity = try addProbe(&world);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var view = camera;
+    allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, view.camera(), width, height, 0, null));
+    const capture = renderer.probes.getPtr(entity) orelse return error.NoCapture;
+    const prefilter = &renderer.probe_prefilter;
+    capture.goOver(prefilter, 1);
+    for ([_]f32{ 0.6, 1 }, 2..) |shows, second| {
+        const before = .{ capture.shows, capture.shown_at };
+        const time: f32 = @floatFromInt(second);
+        gpu_errors.refuseForTest(0, 1);
+        capture.goOn(prefilter, 1, 0, time, 0.6);
+        try std.testing.expectEqual(before, .{ capture.shows, capture.shown_at });
+        // What it goes over from is still there.
+        try std.testing.expect(capture.before != null);
+        capture.goOn(prefilter, 1, 0, time, 0.6);
+        try std.testing.expectEqual(.{ shows, time }, .{ capture.shows, capture.shown_at });
+    }
+    try std.testing.expect(capture.before == null);
+}
+
+test "a probe whose old capture a GPU error keeps from being copied shows it on, and never goes over from black" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    const device = try headless.sharedDevice();
+    var world = World.init(allocator);
+    defer world.deinit();
+    _ = try room(&world);
+    const entity = try addProbe(&world);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var view = camera;
+    allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, view.camera(), width, height, 0, null));
+    const capture = renderer.probes.getPtr(entity) orelse return error.NoCapture;
+    const prefilter = &renderer.probe_prefilter;
+    // One it goes over from already, and one it doesn't.
+    for ([_]bool{ false, true }) |on_its_way| {
+        if (on_its_way) capture.goOver(prefilter, 1);
+        gpu_errors.refuseForTest(0, 1);
+        capture.goOver(prefilter, 2);
+        try std.testing.expect(capture.before == null);
+        try std.testing.expectEqual(1, capture.shows);
+    }
+    const after = try headless.renderToPixels(allocator, &renderer, device.instance, &world, view.camera(), width, height, 3, null);
+    defer allocator.free(after);
+    try expectRoomReflected(read(after));
+    // The next one asks the card anew.
+    capture.goOver(prefilter, 4);
+    try std.testing.expect(capture.before != null and capture.shows == 0);
+}
+
 test "a probe is captured once, again when it moves, and every frame only when realtime" {
     const device = try headless.sharedDevice();
     var world = World.init(allocator);

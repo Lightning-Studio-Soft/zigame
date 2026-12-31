@@ -51,9 +51,11 @@ pub fn writeCheck(out: *Writer, allocator: Allocator, io: std.Io, dir: ?[]const 
     try out.writeAll("\n  code that runs as you: ");
     try writeNames(out, policy.code_as_you, "none");
     try out.print("\n  limits: {d} min", .{policy.max_minutes});
-    if (policy.max_cost_usd) |cost| try out.print(", ${d:.2} (Claude Code's own figure; Codex reports none)", .{cost});
+    if (policy.max_cost_usd) |cost| try out.print(", ${d:.2}", .{cost});
     if (policy.max_tokens) |tokens| try out.print(", {d} tokens", .{tokens});
     try out.print(", {d} turns\n", .{policy.max_turns});
+    var money_buffer: [turbo.money_text_bytes]u8 = undefined;
+    if (policy.moneyElsewhere(&money_buffer)) |text| try out.print("  money: {s}\n", .{text});
     try out.writeAll("  questions: the agent decides and writes why in DESIGN.md under \"Decisions\"\n");
     try out.print("  never, whatever a policy says: {s}\n", .{never_text});
     return true;

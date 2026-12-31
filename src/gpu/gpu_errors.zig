@@ -59,6 +59,7 @@ var errors = std.atomic.Value(u32).init(0);
 var suspect = std.atomic.Value(bool).init(false);
 var lost = std.atomic.Value(bool).init(false);
 var dropped = std.atomic.Value(u32).init(0);
+var made_again = std.atomic.Value(u32).init(0);
 var notes = std.atomic.Value(u32).init(0);
 
 var message_lock = std.atomic.Value(bool).init(false);
@@ -85,6 +86,17 @@ pub fn droppedSubmits() u32 {
     return dropped.load(.acquire);
 }
 
+/// The same without those whose work was submitted again at once (`madeAgain`): what
+/// is missing somewhere. A still in which this grew is drawn once more (`headless.zig`).
+pub fn unmadeSubmits() u32 {
+    return dropped.load(.acquire) -% made_again.load(.acquire);
+}
+
+/// The caller recorded the work of `buffers` dropped command buffers again, and it was submitted.
+pub fn madeAgain(buffers: u32) void {
+    _ = made_again.fetchAdd(buffers, .acq_rel);
+}
+
 /// Whether a device was lost. Nothing is submitted after that.
 pub fn deviceLost() bool {
     return lost.load(.acquire);
@@ -107,6 +119,7 @@ pub fn lastMessage(buffer: []u8) []const u8 {
 /// wgpu-native — and counts it (`droppedSubmits`). Conservative: an error
 /// from an unrelated encoder also drops this one, which costs one frame.
 pub fn takeSuspect() bool {
+    if (builtin.is_test and refusedByTest()) report("out-of-memory", "a test's: no memory");
     const was = suspect.swap(false, .acq_rel);
     if (was or deviceLost()) {
         _ = dropped.fetchAdd(1, .acq_rel);
@@ -174,13 +187,38 @@ pub const Aside = struct {
 /// they are logged as warnings instead of failing it. Test-only.
 pub var test_expects_errors = false;
 
+/// Submits since `refuseForTest`, and which of them it refuses.
+var test_submits = std.atomic.Value(u32).init(0);
+var test_first: u32 = 0;
+var test_count: u32 = 0;
+
+/// From now on the graphics card refuses `most` submits, after `first` that it takes:
+/// each is dropped as if the driver had no memory for it. Test-only.
+pub fn refuseForTest(first: u32, most: u32) void {
+    test_expects_errors = true;
+    test_first = first;
+    test_count = most;
+    test_submits.store(0, .release);
+}
+
+/// Submits since `refuseForTest`. Test-only.
+pub fn submitsForTest() u32 {
+    return test_submits.load(.acquire);
+}
+
+fn refusedByTest() bool {
+    return test_submits.fetchAdd(1, .acq_rel) -% test_first < test_count;
+}
+
 /// Put the module back to the state a fresh process starts in. Test-only.
 pub fn resetForTest() void {
+    refuseForTest(0, 0);
     test_expects_errors = false;
     errors.store(0, .release);
     suspect.store(false, .release);
     lost.store(false, .release);
     dropped.store(0, .release);
+    made_again.store(0, .release);
     notes.store(0, .release);
     lock();
     message_len = 0;

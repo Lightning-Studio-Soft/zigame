@@ -224,7 +224,12 @@ test "path_trace_background: what goes wrong at any point is answered, and the n
         var agent: Agent = .{ .ops = editor.session.threadSafeOps() };
         try agent.screenshot();
         editor.framesUntil("the picture to be answered", &agent, Agent.done);
-        if (fails == .nothing) try agent.answer() else try expectError(error.RenderFailed, agent.answer());
+        switch (fails) {
+            .nothing => try agent.answer(),
+            // Which is the graphics card's doing, and is said so.
+            .paths => try expectError(error.CardRefused, agent.answer()),
+            .start, .end => try expectError(error.RenderFailed, agent.answer()),
+        }
         try expectEqual(@as(usize, if (fails == .start or fails == .paths) 1 else 2), slow.count);
         try expect(editor.session.path_pictures.running == null);
     }

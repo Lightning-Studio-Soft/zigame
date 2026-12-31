@@ -66,7 +66,7 @@ pub fn isTiming() bool {
 /// `wgpuCommandEncoderBeginRenderPass`, timed under the descriptor's label.
 /// End it with `endRender`.
 pub fn beginRender(encoder: wgpu.WGPUCommandEncoder, desc: *const wgpu.WGPURenderPassDescriptor) wgpu.WGPURenderPassEncoder {
-    if (comptime native) if (current) |timers| if (timers.take(desc.label)) |slot| {
+    if (comptime native) if (current) |timers| if (timers.take(encoder, desc.label)) |slot| {
         const writes = timers.writesAt(slot);
         var timed = desc.*;
         timed.timestampWrites = &writes;
@@ -95,13 +95,21 @@ pub fn endRender(pass: wgpu.WGPURenderPassEncoder) void {
 /// `wgpuCommandEncoderBeginComputePass`, timed under the descriptor's label.
 /// End it as ever.
 pub fn beginCompute(encoder: wgpu.WGPUCommandEncoder, desc: *const wgpu.WGPUComputePassDescriptor) wgpu.WGPUComputePassEncoder {
-    if (comptime native) if (current) |timers| if (timers.take(desc.label)) |slot| {
+    if (comptime native) if (current) |timers| if (timers.take(encoder, desc.label)) |slot| {
         const writes = timers.writesAt(slot);
         var timed = desc.*;
         timed.timestampWrites = &writes;
         return wgpu.wgpuCommandEncoderBeginComputePass(encoder, &timed);
     };
     return wgpu.wgpuCommandEncoderBeginComputePass(encoder, desc);
+}
+
+/// What was recorded in `encoder` is with the graphics card (`submit.zig`): its passes will
+/// write their stamps.
+pub fn arrived(encoder: wgpu.WGPUCommandEncoder) void {
+    if (comptime !native) return;
+    const timers = current orelse return;
+    for (timers.encoders[0..timers.held], 0..) |one, slot| if (one == encoder) timers.sent.set(slot);
 }
 
 /// A stretch of an encoder between two passes, for work whose passes
@@ -129,7 +137,7 @@ pub const Scope = struct {
 pub fn beginScope(encoder: wgpu.WGPUCommandEncoder, name: []const u8) ?Scope {
     if (comptime !native) return null;
     const timers = current orelse return null;
-    const slot = timers.take(.{ .data = name.ptr, .length = name.len }) orelse return null;
+    const slot = timers.take(encoder, .{ .data = name.ptr, .length = name.len }) orelse return null;
     if (!timers.scopes) return .{ .slot = slot, .writes = timers.writesAt(slot) };
     wgpu.wgpuCommandEncoderWriteTimestamp(encoder, timers.recording.set, slot * 2);
     return .{ .slot = slot };
@@ -272,6 +280,11 @@ pub const PassTimers = struct {
     readbacks: *[readback_count]Readback,
     /// The one whose queries the frame being recorded writes.
     recording: *Readback,
+    /// What each of its passes was recorded in, held until the frame ends: another encoder made
+    /// in the meantime would have the same address. And which of them reached the card (`arrived`).
+    encoders: [max_slots]wgpu.WGPUCommandEncoder = undefined,
+    held: u32 = 0,
+    sent: std.StaticBitSet(max_slots) = .empty,
     /// The frame being recorded.
     frame: Recorded = .{},
     counting: wgpu.WGPURenderPassEncoder = null,
@@ -321,6 +334,7 @@ pub const PassTimers = struct {
     pub fn deinit(self: *PassTimers) void {
         if (comptime !native) return;
         if (current == self) current = null;
+        self.letGo();
         // A callback still on its way holds a pointer into `readbacks`: the
         // destroy cancels a mapping, and they are waited for before the free.
         for (self.readbacks) |*readback| {
@@ -354,6 +368,7 @@ pub const PassTimers = struct {
         self.frame.used = 0;
         self.frame.counted = 0;
         self.frame.partial = .empty;
+        self.letGo();
         self.frame.number += 1;
         self.frame.mark = 0;
         self.counting = null;
@@ -375,7 +390,12 @@ pub const PassTimers = struct {
         if (comptime !native) return;
         if (current != self) return;
         current = null;
+        defer self.letGo();
         if (self.frame.used == 0) return;
+        // The card waits for every stamp it is asked for (Vulkan). That of a pass whose work was
+        // refused, or broke off, is never written, and the card would stand still until its driver
+        // resets it: such a frame goes unmeasured.
+        if (self.sent.count() != self.frame.used) return;
         const readback = self.recording;
         readback.frame = self.frame;
         if (self.resolve_waits) return self.fetch(readback);
@@ -387,6 +407,12 @@ pub const PassTimers = struct {
             .userdata1 = @ptrCast(readback),
             .userdata2 = null,
         });
+    }
+
+    fn letGo(self: *PassTimers) void {
+        for (self.encoders[0..self.held]) |encoder| wgpu.wgpuCommandEncoderRelease(encoder);
+        self.held = 0;
+        self.sent = .empty;
     }
 
     /// Resolve a frame's queries and map the answers.
@@ -499,7 +525,7 @@ pub const PassTimers = struct {
         return std.math.lossyCast(u64, @as(f64, @floatFromInt(ticks)) * period);
     }
 
-    fn take(self: *PassTimers, label: wgpu.WGPUStringView) ?u32 {
+    fn take(self: *PassTimers, encoder: wgpu.WGPUCommandEncoder, label: wgpu.WGPUStringView) ?u32 {
         const frame = &self.frame;
         if (frame.used == max_slots) return null;
         const slot = frame.used;
@@ -507,6 +533,9 @@ pub const PassTimers = struct {
         frame.names[slot] = .of(self.within orelse if (label.data == null or label.length == 0) "unnamed" else label.data[0..label.length]);
         frame.fragments[slot] = no_fragments;
         frame.owners[slot] = self.owner;
+        wgpu.wgpuCommandEncoderAddRef(encoder);
+        self.encoders[slot] = encoder;
+        self.held = frame.used;
         return slot;
     }
 

@@ -1272,7 +1272,13 @@ pub const AgentSession = struct {
         self.configureHost();
         // A policy decides on exact arguments, so it does not go with the
         // person to a CLI that gives none (`startTurbo`'s rule).
-        if (!self.capabilities().exact_calls) _ = self.stopTurbo();
+        // Nor does one whose only limit is money go to one that reports none.
+        const caps = self.capabilities();
+        if (self.turbo) |mode| {
+            if (caps.exact_calls and mode.policy.holdsUnder(caps.reports_cost)) {
+                mode.setCli(providerName(provider), caps.reports_cost);
+            } else _ = self.stopTurbo();
+        }
         if (self.model) |old| self.allocator.free(old);
         self.model = null;
         if (!goes_on) self.takeConversation();
@@ -1813,6 +1819,8 @@ pub const AgentSession = struct {
         InexactCalls,
         /// The policy's `projects` do not name this project.
         NotCovered,
+        /// Money is its only limit and the CLI reports none (`Policy.holdsUnder`).
+        MoneyOnly,
         OutOfMemory,
     };
 
@@ -1831,6 +1839,7 @@ pub const AgentSession = struct {
         if (!self.capabilities().exact_calls) return error.InexactCalls;
         if (!owned.coversProject(self.project.root)) return error.NotCovered;
         const caps = self.capabilities();
+        if (!owned.holdsUnder(caps.reports_cost)) return error.MoneyOnly;
         const mode = try agent.turbo_run.Mode.create(self.allocator, self.storeIo(), owned, self.project.root, providerName(self.provider), caps.reports_cost, logs_dir);
         const old = self.swapTurbo(mode);
         if (old) |previous| {

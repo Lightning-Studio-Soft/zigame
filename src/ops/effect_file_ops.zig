@@ -8,6 +8,7 @@
 //! that is open is not touched and what plays in it goes on.
 const std = @import("std");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const ops_mod = @import("ops.zig");
 const effects = @import("../effects/effects.zig");
 const words_mod = @import("../effects/words.zig");
@@ -256,7 +257,7 @@ pub fn opEffectStrip(ctx: *anyopaque, allocator: Allocator, request: api.EffectS
     const rows = try arena.alloc(api.EffectStripFrame, frames);
     for (tiles, rows, measured, moments) |*tile, *row, *numbers, at| {
         stage.run(at);
-        const pixels = renderer.render(arena, &stage.world, .game, request.width, request.height, stage.time) catch |err| return refuse(&result, "the picture could not be drawn ({s})", .{@errorName(err)});
+        const pixels = renderer.render(arena, &stage.world, .game, request.width, request.height, stage.time) catch |err| return refuse(&result, "the picture could not be drawn ({s})", .{picture_errors.words(err)});
         tile.* = .{ .pixels = pixels, .label = try std.fmt.allocPrint(arena, "{d:.2}s", .{at}) };
         row.* = .{ .seconds = at, .covered = numbers.covered, .strong = numbers.strong, .blown = numbers.blown };
     }
@@ -297,18 +298,23 @@ fn momentOf(index: u32, frames: u32, seconds: f32, goes_on: bool) f32 {
     return first + (seconds - first) * if (goes_on) share else std.math.pow(f32, share, 1.6);
 }
 
+fn notLookedAt(err: anyerror) api.Error {
+    const told = picture_errors.of(err);
+    return if (told == error.RenderFailed) error.NotSupported else told;
+}
+
 /// Small pictures of what `stage` plays from now on, measured; the box round
 /// all of it.
 fn measure(session: *Session, renderer: ops_mod.Renderer, stage: *Stage, out: []look_over.Frame, moments: []const f32) api.Error!?[4]f32 {
     const gpa = session.allocator;
     const playing = stage.world.effects;
     stage.world.effects = null;
-    const empty = renderer.render(gpa, &stage.world, .game, look_width, look_height, 0) catch return error.NotSupported;
+    const empty = renderer.render(gpa, &stage.world, .game, look_width, look_height, 0) catch |err| return notLookedAt(err);
     defer gpa.free(empty);
     stage.world.effects = playing;
     for (out, 0..) |*frame, index| {
         stage.run(moments[index]);
-        const pixels = renderer.render(gpa, &stage.world, .game, look_width, look_height, stage.time) catch return error.NotSupported;
+        const pixels = renderer.render(gpa, &stage.world, .game, look_width, look_height, stage.time) catch |err| return notLookedAt(err);
         defer gpa.free(pixels);
         frame.* = try look_over.measure(gpa, empty, pixels, look_width, look_height);
         frame.seconds = stage.time;
@@ -525,7 +531,10 @@ pub fn opBakeEffect(ctx: *anyopaque, allocator: Allocator, request: api.BakeEffe
     const six_file = effects.six_file;
     const out = if (request.out.len > 0) request.out else try std.fmt.allocPrint(arena, "{s}/{s}-{s}{s}", .{ sheets_folder, try flat(arena, name), part.name.slice(), six_file.small_ending });
     if (!six_file.isSheet(out) or asset_path.escapesProject(out)) return refuse(&result, "a sheet's file ends in `{s}` (or `{s}`, exact and larger) and lies in the project, not {s}", .{ six_file.small_ending, six_file.exact_ending, out });
-    const sheet = run(renderer.ctx, arena, &flow, &how) catch |err| return refuse(&result, "the sheet could not be baked ({s})", .{@errorName(err)});
+    const sheet = run(renderer.ctx, arena, &flow, &how) catch |err| return switch (err) {
+        error.CardRefused => refuse(&result, "the sheet could not be baked, and no file was written: the graphics card refused a part of the work. Most often its memory is full: close other programs that use it, and bake again", .{}),
+        else => refuse(&result, "the sheet could not be baked ({s})", .{@errorName(err)}),
+    };
     const file = six_file.encode(arena, out, &sheet) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.BadSize => return refuse(&result, "a picture of {d}x{d} cannot be written", .{ sheet.width, sheet.height }),

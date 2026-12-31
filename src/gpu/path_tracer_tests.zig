@@ -256,11 +256,16 @@ test "path_tracer: a GPU error leaves no hole in a picture, and a lost graphics 
 
     gpu_errors.test_expects_errors = true;
     defer gpu_errors.resetForTest();
+    const dropped = gpu_errors.droppedSubmits();
+    const missing = gpu_errors.unmadeSubmits();
     // It has the next work dropped, whoever's that is.
     gpu_errors.report("validation", "one a test makes");
     const after = try stage.sumsOf(.{ 2, 2, 3 }, .{ 0, 0.3, 0 }, 0.8, 32, options);
     defer allocator.free(after);
     try expectSameSums(whole, after);
+    // Nothing is missing that anybody would begin the picture again for.
+    try testing.expectEqual(dropped + 1, gpu_errors.droppedSubmits());
+    try testing.expectEqual(missing, gpu_errors.unmadeSubmits());
 
     gpu_errors.reportLost(wgpu.WGPUDeviceLostReason_Unknown, "one a test stands in for");
     try testing.expectError(error.DeviceLost, stage.sumsOf(.{ 2, 2, 3 }, .{ 0, 0.3, 0 }, 0.8, 32, options));

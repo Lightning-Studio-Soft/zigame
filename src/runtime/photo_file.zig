@@ -95,6 +95,7 @@ pub fn write(io: std.Io, location: Location, width: u32, height: u32, pixels: []
 /// A short reason without the path to the player's home.
 pub fn reason(err: anyerror) []const u8 {
     return switch (err) {
+        error.CardRefused => "The graphics card refused the photo, its memory may be full",
         error.NoSpaceLeft, error.DiskQuota => "The disk is full",
         error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => "Cannot write to the photo folder",
         error.FileNotFound, error.NotDir => "The Pictures folder is missing",

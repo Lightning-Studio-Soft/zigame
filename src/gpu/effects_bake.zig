@@ -40,7 +40,8 @@ pub fn bake(allocator: Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue
                 air.step(&solver, encoder, flow, 1.0 / 60.0, &.{});
                 at += 1;
             }
-            submit.submitEncoder(queue, encoder, "effects bake");
+            // A step that is missing is a hole in the sheet, and what is written to a file stays.
+            if (!submit.submitEncoderChecked(queue, encoder, "effects bake")) return error.CardRefused;
             air.submitted();
         }
         const stuff = try air.read(allocator, instance, .stuff);

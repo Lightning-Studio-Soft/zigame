@@ -31,6 +31,10 @@ tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release  # the one to pl
 zig-out-release/bin/zigame
 ```
 
+A Debug build for Windows compiles several times faster with our patched build of that Zig:
+`tools/zig_bump.sh own` installs it beside the other, and `tools/zig` uses it for that build alone. If you
+work in several worktrees, run `tools/warm.sh` once: new ones then start with the C libraries compiled.
+
 On Linux, `nix develop` gives you a shell with everything else it needs. A Debug editor is 6 to 8
 times slower, so judge speed only on the ReleaseFast build.
 

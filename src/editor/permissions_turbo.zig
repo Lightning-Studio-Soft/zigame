@@ -30,6 +30,7 @@ const settings_rows = @import("settings_rows.zig");
 const fitText = @import("chat_mentions.zig").fitText;
 const page_mod = @import("permissions_settings_page.zig");
 const turbo = @import("../agent/turbo.zig");
+const grouped = turbo.grouped;
 const turbo_report = @import("../agent/turbo_report.zig");
 const turbo_run = @import("../agent/turbo_run.zig");
 
@@ -279,25 +280,23 @@ pub const Section = struct {
             return std.fmt.bufPrint(buffer, "On under '{s}': no one is asked, and the next message you send starts a run.{s}", .{ now.policyName(), ended }) catch "On.";
         }
         const minutes_left = @divFloor(status.ms_left + 59_999, 60_000);
-        var spent_buffer: [48]u8 = undefined;
-        var tokens_buffer: [32]u8 = undefined;
-        const spent = if (now.reports_cost)
-            std.fmt.bufPrint(&spent_buffer, "${d:.2} spent", .{status.cost_usd}) catch ""
-        else
-            std.fmt.bufPrint(&spent_buffer, "{s} tokens", .{grouped(&tokens_buffer, status.tokens)}) catch "";
-        return std.fmt.bufPrint(buffer, "A run is going under '{s}': {d} min left, {s}, {d} turns, {d} refused.", .{ now.policyName(), minutes_left, spent, status.turns, status.refused }) catch "A run is going.";
+        var spent_buffer: [64]u8 = undefined;
+        const spent = turbo.spentText(&spent_buffer, status.cost_usd, status.tokens, now.reports_cost, status.counted_both_ways);
+        return std.fmt.bufPrint(buffer, "A run is going under '{s}': {d} min left, {s} spent, {d} turns, {d} refused.", .{ now.policyName(), minutes_left, spent, status.turns, status.refused }) catch "A run is going.";
     }
 
     /// **Why row `index` cannot be turned on**, or null when it can: no
     /// agent or no bridge (the state line says so), a policy that does not
-    /// load (`zigame turbo check`'s words), or one whose `projects` leave
-    /// `project_root` out.
+    /// load (`zigame turbo check`'s words), one whose `projects` leave
+    /// `project_root` out, or one with no limit but money under a CLI that
+    /// reports none.
     pub fn blockedText(self: *const Section, buffer: []u8, index: usize, project_root: []const u8) ?[]const u8 {
         const entry = &self.listed[index];
         if (entry.problem) |problem| return problem;
         const policy = if (entry.policy) |*found| found else return "It does not load.";
         if (!policy.coversProject(project_root)) return std.fmt.bufPrint(buffer, "Not for this project: its \"projects\" do not name {s}.", .{project_root}) catch "Not for this project: its \"projects\" do not name it.";
         if (!self.now.agent or !self.now.bridge or !self.now.exact_calls) return "";
+        if (!policy.holdsUnder(self.now.reports_cost)) return policy.moneyText(buffer, self.now.cliName());
         return null;
     }
 
@@ -341,22 +340,15 @@ pub const Section = struct {
         return writer.buffered();
     }
 
-    /// **Next to a money limit: what Codex does with it.** It reports no
-    /// money, so the limit cannot apply: the run goes on, held to its time
-    /// and tokens. Null for a policy with no money limit.
+    /// **Next to a money limit: what a CLI that reports no money does with it**
+    /// (`Policy.moneyText`). Null for a policy with no money limit, and where
+    /// `blockedText` says it.
     pub fn moneyNote(self: *const Section, buffer: []u8, index: usize) ?[]const u8 {
         const policy = if (self.listed[index].policy) |*found| found else return null;
-        const cost = policy.max_cost_usd orelse return null;
-        var tokens_buffer: [32]u8 = undefined;
-        var held_buffer: [64]u8 = undefined;
-        const held = if (policy.max_tokens) |tokens|
-            std.fmt.bufPrint(&held_buffer, "its {d} min and {s} tokens", .{ policy.max_minutes, grouped(&tokens_buffer, tokens) }) catch "its time and tokens"
-        else
-            std.fmt.bufPrint(&held_buffer, "its {d} min alone (it sets no token limit)", .{policy.max_minutes}) catch "its time";
-        if (self.now.agent and self.now.bridge and !self.now.reports_cost) {
-            return std.fmt.bufPrint(buffer, "{s} reports no money, so ${d:.2} cannot apply here: a run goes on, held to {s}.", .{ self.now.cliName(), cost, held }) catch null;
-        }
-        return std.fmt.bufPrint(buffer, "${d:.2} is Claude Code's own count. Under Codex, which reports no money, it cannot apply: a run goes on, held to {s}.", .{ cost, held }) catch null;
+        // Under a CLI no run can use, what it would do there is no news.
+        if (!self.now.agent or !self.now.bridge or !self.now.exact_calls or self.now.reports_cost) return policy.moneyElsewhere(buffer);
+        if (!policy.holdsUnder(false)) return null;
+        return policy.moneyText(buffer, self.now.cliName());
     }
 
     /// **Where the person's policies are**, and what to do with one.
@@ -408,8 +400,8 @@ pub const Section = struct {
         return clicked;
     }
 
-    /// One policy: its name and its button, then its rules, limits and the
-    /// Codex money note, or why it cannot be turned on.
+    /// One policy: its name and its button, then its rules, its limits and what
+    /// becomes of a money limit, and why it cannot be turned on.
     fn drawPolicy(self: *Section, card: *settings_rows.Card, index: usize, project_root: []const u8) ?Click {
         const theme = ds.tokens.current;
         const entry = &self.listed[index];
@@ -456,7 +448,7 @@ pub const Section = struct {
             page_mod.words(@src(), 60 + index, self.rulesText(&rules_buffer, index), chrome.onGlass(.primary));
             var limits_buffer: [160]u8 = undefined;
             page_mod.words(@src(), 70 + index, self.limitsText(&limits_buffer, index), chrome.onGlass(.weak));
-            var money_buffer: [256]u8 = undefined;
+            var money_buffer: [turbo.money_text_bytes]u8 = undefined;
             if (self.moneyNote(&money_buffer, index)) |note| tagged(@src(), 80 + index, note, chrome.onGlass(.weak), money_tags[index]);
             if (blocked) |why| if (why.len > 0) tagged(@src(), 90 + index, why, theme.destructive, blocked_tags[index]);
         }
@@ -590,29 +582,9 @@ fn names(writer: *std.Io.Writer, list: []const []const u8) void {
     for (list, 0..) |name, index| writer.print("{s}{s}", .{ if (index == 0) "" else ", ", name }) catch {};
 }
 
-/// `20000000` as `20,000,000`.
-pub fn grouped(buffer: []u8, value: u64) []const u8 {
-    var digits_buffer: [24]u8 = undefined;
-    const digits = std.fmt.bufPrint(&digits_buffer, "{d}", .{value}) catch return "";
-    var writer: std.Io.Writer = .fixed(buffer);
-    for (digits, 0..) |digit, index| {
-        if (index > 0 and (digits.len - index) % 3 == 0) writer.writeByte(',') catch {};
-        writer.writeByte(digit) catch {};
-    }
-    return writer.buffered();
-}
-
 /// Words that wrap, tagged so a dump and a test can find them.
 fn tagged(src: std.builtin.SourceLocation, id_extra: usize, value: []const u8, color: dvui.Color, tag: []const u8) void {
     settings_rows.words(src, id_extra, value, color, tag);
-}
-
-test "grouped puts a comma every three digits" {
-    var buffer: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("20,000,000", grouped(&buffer, 20_000_000));
-    try std.testing.expectEqualStrings("999", grouped(&buffer, 999));
-    try std.testing.expectEqualStrings("1,000", grouped(&buffer, 1000));
-    try std.testing.expectEqualStrings("0", grouped(&buffer, 0));
 }
 
 test {

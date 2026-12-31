@@ -11,6 +11,7 @@ const zm = @import("zmath");
 const headless = @import("headless.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const reference_picture = @import("reference_picture.zig");
+const refused_stills = @import("refused_stills.zig");
 const small_copies = @import("small_copies_render_tests.zig");
 const support = @import("render_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -373,6 +374,27 @@ test "height_ground: a picture repeated every 4 m repeats on the ground drawn pl
     try expect(period > 6);
     try expect(plain_like > 0.7);
     try expect(ground_like < 0.35);
+}
+
+test "height_ground: a still has the ground's pictures, whichever piece of its work is refused" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
+    try tmp.dir.createDirPath(std.testing.io, "assets");
+    const picture = try blotchesPng();
+    defer allocator.free(picture);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/blotches.png", .data = picture });
+    const flat = try allocator.alloc(u16, flat_side * flat_side);
+    @memset(flat, 0);
+    var map = try HeightMap.init(allocator, flat_side, flat);
+    defer map.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try flatWorld(&world, &map, true);
+    const stills: refused_stills.Scene = .{ .device = device, .world = &world, .camera = flatCamera(), .root = root };
+    try stills.expectWhole();
 }
 
 // ─── A picture's bumps ──────────────────────────────────────────────────────

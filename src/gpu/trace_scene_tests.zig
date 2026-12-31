@@ -614,6 +614,9 @@ test "trace_scene: an origin that moves takes everything along, and nothing chan
     try testing.expectEqual(trees, scene.still_version);
     try testing.expectEqual(@as(u32, 119), scene.still.count);
     try testing.expectEqual(@as(u32, 1), scene.moving.count);
+    // Where a body was before it moved came along as well.
+    const body = scene.bodyOf(ids[7]).?;
+    for (body.at, body.from, [3]f32{ 0, 0.5, 0 }) |now, before, step| try testing.expectApproxEqAbs(step, now - before, 1.0e-3);
     var rays: [600]support.Ray = undefined;
     randomRays(random, 6, &rays);
     for (&rays) |*ray| for (&ray.origin, out, [3]f32{ -1024, 0, 512 }) |*lane, there, by| {

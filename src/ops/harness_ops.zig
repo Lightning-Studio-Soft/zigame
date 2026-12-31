@@ -4,6 +4,7 @@
 //! wires them into its vtable.
 const std = @import("std");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const ops_mod = @import("ops.zig");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
@@ -350,7 +351,7 @@ pub fn opProbePixels(ctx: *anyopaque, request: api.ProbeRequest) api.Error!api.P
     }
     const pixels = renderer.renderSession(self.allocator, self, request.camera, width, height) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return fail("probe_pixels: render", @errorName(err), error.RenderFailed),
+        else => return fail("probe_pixels: render", picture_errors.words(err), picture_errors.of(err)),
     };
     defer self.allocator.free(pixels);
     const measured = golden_mod.stats(pixels, width, height, .{

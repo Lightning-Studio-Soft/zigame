@@ -16,6 +16,9 @@ struct Heat {
     keeps: f32,
 };
 
+// The most cells a box has along one side (`most_side`, `effects/flow.zig`).
+const MOST_CELLS: f32 = 160.0;
+
 @group(0) @binding(0) var<storage, read_write> hottest: Heat;
 @group(0) @binding(1) var smoothly: sampler;
 @group(0) @binding(2) var stuff: texture_3d<f32>;
@@ -33,10 +36,11 @@ fn cs_hottest(@builtin(global_invocation_id) column: vec3<u32>) {
     if (any(low >= hottest.cells.xy)) {
         return;
     }
-    let long = min(2.0, hottest.cells.z);
+    let cells_deep = min(hottest.cells.z, MOST_CELLS);
+    let long = min(2.0, cells_deep);
     var through = 1.0;
     var seen = 0.0;
-    for (var deep = 0.0; deep < hottest.cells.z; deep = deep + long) {
+    for (var deep = 0.0; deep < cells_deep; deep = deep + long) {
         var both = vec2<f32>(0.0);
         for (var corner = 0u; corner < 4u; corner = corner + 1u) {
             let off = 1.0 + 2.0 * vec2<f32>(f32(corner & 1u), f32(corner >> 1u));

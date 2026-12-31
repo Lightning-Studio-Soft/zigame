@@ -365,6 +365,15 @@ pub const Clouds = struct {
         if (view.frames > 1 << 20) view.frames = 4 + view.frames % 4;
     }
 
+    /// A GPU error dropped the frame, and what was made in it: the shapes, and what a view
+    /// goes on from.
+    pub fn lost(self: *Clouds) void {
+        if (self.pipelines) |*pipelines| pipelines.shaped = false;
+        for (&self.views) |*slot| if (slot.*) |*view| {
+            view.frames = 0;
+        };
+    }
+
     /// The slot of the view the frame is of, made when it is new or another
     /// size. A slot left null could not be made.
     fn viewFor(self: *Clouds, frame: *const Frame, picture: Picture) usize {

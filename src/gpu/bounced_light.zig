@@ -605,6 +605,7 @@ pub const Field = struct {
         self.probes.a_picture = rounds;
         self.collector.scene.passes = self.probes.passes * rounds;
         self.probes.pace = @max(self.sky_pace.now(), self.sun_pace.now()) / @as(f32, @floatFromInt(rounds));
+        self.probes.movers.follow(&self.collector.scene, self.eye);
         for (0..rounds) |_| try self.probes.update(inputs);
     }
 
@@ -1057,6 +1058,8 @@ pub fn preparePicture(renderer: *WorldRenderer, view: *const shadow_contact.Cont
     };
     // A reflection probe's faces take no time.
     const photo = !renderer.capturing and renderer.bounced.photo != null;
+    // A picture that takes no time knows of nobody on their way.
+    const alone = photo or renderer.capturing or field.use == .still;
     const passed = if (renderer.capturing or photo) 0 else passedSince(field.pictured, renderer.frame_time);
     if (!renderer.capturing and !photo) {
         field.pictured = renderer.frame_time;
@@ -1086,7 +1089,7 @@ pub fn preparePicture(renderer: *WorldRenderer, view: *const shadow_contact.Cont
         .seconds = renderer.frame_time,
         .leaps = if (photo) @splat(@splat(0)) else field.leaps.next(passed),
         .stirs = if (photo) @splat(@splat(0)) else field.stirs.next(passed),
-        .memory = .{ .of = field.anew, .origin = field.origin, .pictures = if (field.use.waits() or renderer.capturing or photo) 1 else renderer.bounced.kept_pictures, .anew = field.probes.placedAnew() },
+        .memory = .{ .of = field.anew, .origin = field.origin, .pictures = if (field.use.waits() or renderer.capturing or photo) 1 else renderer.bounced.kept_pictures, .anew = field.probes.placedAnew(), .movers = if (alone) &.{} else field.probes.movers.all(), .limbs = if (alone) &.{} else field.probes.movers.limbs() },
         .captured = renderer.capturing,
     });
     renderer.pipeline.light_step = .{ .context = picture, .record = light_picture.LightPicture.record };

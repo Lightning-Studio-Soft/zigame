@@ -13,6 +13,7 @@ const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const crowd = @import("crowd.zig");
 const reference_picture = @import("../gpu/reference_picture.zig");
+const refused_stills = @import("../gpu/refused_stills.zig");
 const render_support = @import("../gpu/render_test_support.zig");
 const crowd_draw_mod = @import("../gpu/crowd_draw.zig");
 const gpu_errors = @import("../gpu/gpu_errors.zig");
@@ -134,6 +135,26 @@ test "a crowd's units are drawn where their rows are, in the crowd's material; n
     defer allocator.free(blue);
     const blue_west = patchRgb(blue, west_x, west_y);
     try std.testing.expect(blue_west[2] > blue_west[0] + 40);
+}
+
+test "in a still picture a crowd stands on the hill it is on, not at its own height inside it, drawn either way" {
+    const device = try headless.sharedDevice();
+    var scene = try Scene.init(2000, "orange");
+    defer scene.deinit();
+    const ground = scene.world.entitiesWith(components.MeshRenderer)[0];
+    scene.world.removeComponent(ground, components.MeshRenderer);
+    try scene.world.setComponent(ground, components.Terrain, .{ .size = 40, .resolution = 32, .height = 2, .frequency = 0.05, .octaves = 2, .seed = 4 });
+    // The lowest of the ground is three metres above the crowd's own height.
+    try scene.world.setComponent(ground, Transform, .{ .position = math.vec3(0, 4, 0) });
+    try scene.crowds.sync(&scene.world);
+    for ([_]bool{ true, false }) |gpu_driven| {
+        const pixels = try renderWith(device, &scene.world, topCamera(), gpu_driven, true);
+        defer allocator.free(pixels);
+        // Three metres west, seen from eight metres above instead of twelve.
+        const west = patchRgb(pixels, width / 2 - 50, height / 2);
+        errdefer std.debug.print("drawn by the graphics card {}: {d:.0}/{d:.0}/{d:.0}\n", .{ gpu_driven, west[0], west[1], west[2] });
+        try std.testing.expect(west[0] > west[2] + 40);
+    }
 }
 
 test "a crowd is drawn GPU-driven: not one of its rows reaches the CPU's instance list" {
@@ -445,23 +466,24 @@ test "occlusion: the picture after one that a GPU error spoiled has the crowd an
     renderers[0].hiding.mode = .always;
     renderers[1].keep_draws = false;
     renderers[1].hiding.mode = .never;
-    var last = try allocator.alloc(u8, 0);
-    defer allocator.free(last);
+    var target = try world_renderer.ColorTarget.create(device.device, 320, 240);
+    defer target.deinit();
     for (0..4) |step| {
-        // The wall moves once, in the picture that is spoiled.
-        if (step == 2) scene.world.getComponentMut(wall, Transform).?.position[1] += 0.6;
+        // The wall moves once, in a window's frame that is spoiled: nobody draws that one again.
+        if (step == 2) {
+            scene.world.getComponentMut(wall, Transform).?.position[1] += 0.6;
+            for (&renderers) |*renderer| {
+                gpu_errors.report("validation", "one a test makes");
+                try renderer.renderWithSettings(&scene.world, camera.camera(), &target, 0, .{});
+            }
+            continue;
+        }
         var pictures: [2][]u8 = undefined;
         for (&renderers, &pictures) |*renderer, *picture| {
-            if (step == 2) gpu_errors.report("validation", "one a test makes");
             picture.* = try headless.renderToPixels(allocator, renderer, device.instance, &scene.world, camera.camera(), 320, 240, 0, null);
         }
-        defer allocator.free(pictures[1]);
-        defer {
-            allocator.free(last);
-            last = pictures[0];
-        }
-        // The spoiled one is the last again: nothing of it had come.
-        try reference_picture.expectSame(if (step == 2) last else pictures[1], pictures[0]);
+        defer for (pictures) |picture| allocator.free(picture);
+        try reference_picture.expectSame(pictures[1], pictures[0]);
     }
     try std.testing.expect(renderers[0].kept.gather != null);
     try std.testing.expectEqual(2, gpu_errors.droppedSubmits());
@@ -539,6 +561,16 @@ test "impostors: the far half of a crowd is cards, baked once, and the picture s
     const near_meshes = bandMean(meshes, wide, tall * 7 / 8, tall);
     const near_cards = bandMean(carded, wide, tall * 7 / 8, tall);
     for (near_meshes, near_cards) |mesh_channel, card_channel| try std.testing.expect(@abs(mesh_channel - card_channel) < 0.5);
+}
+
+test "impostors: a still has the far half, whichever piece of its work is refused" {
+    const device = try headless.sharedDevice();
+    var scene = try Scene.initSpread(400, 18, "orange");
+    defer scene.deinit();
+    scene.world.getComponentMut(scene.swarm, components.Crowd).?.impostor_distance = 24;
+    for (0..30) |_| try scene.crowds.tick(&scene.world, 1.0 / 30.0);
+    const stills: refused_stills.Scene = .{ .device = device, .world = &scene.world, .camera = .lookingAt(math.vec3(-3, 4, 22), math.vec3(-3, 0, 0)) };
+    try stills.expectWhole();
 }
 
 /// The row phase a vertex-animated unit needs to draw walk phase `drawn`:
@@ -732,6 +764,162 @@ test "impostors: a card casts its unit's shadow, about the mesh's size, under a 
         try std.testing.expect(card_shadow * 2 > mesh_shadow);
         try std.testing.expect(card_shadow < mesh_shadow * 2);
     }
+}
+
+/// How much of a picture the sun's shadows take: of the pixels that show a figure,
+/// and of the ground between them; and how light the figures are without.
+const InShadow = struct {
+    figures: f64,
+    ground: f64,
+    light: f64,
+
+    /// Of `cast` against `lit`, the same without shadows; `empty` has nobody in it.
+    fn of(empty: []const u8, lit: []const u8, cast: []const u8) InShadow {
+        var seen = [2]f64{ 0, 0 };
+        var dark = [2]f64{ 0, 0 };
+        var light: f64 = 0;
+        var index: usize = 0;
+        while (index < lit.len) : (index += 4) {
+            var apart: u32 = 0;
+            for (0..3) |channel| apart += @abs(@as(i32, lit[index + channel]) - empty[index + channel]);
+            const what: usize = if (apart > 24) 0 else 1;
+            seen[what] += 1;
+            if (what == 0) light += lumaAt(lit, index);
+            if (lumaAt(cast, index) < 0.7 * lumaAt(lit, index)) dark[what] += 1;
+        }
+        return .{ .figures = dark[0] / @max(seen[0], 1), .ground = dark[1] / @max(seen[1], 1), .light = light / @max(seen[0], 1) };
+    }
+
+    fn lumaAt(pixels: []const u8, index: usize) f32 {
+        return lumaOf(.{ @floatFromInt(pixels[index]), @floatFromInt(pixels[index + 1]), @floatFromInt(pixels[index + 2]) });
+    }
+};
+
+test "impostors: a crowd of figures seen from above throws the figures' shadows from its cards and its mid level, past the limit too, and its cards are no darker than its models" {
+    // Each threw its whole box: past the distance the cards begin at, the ground
+    // under a crowd turned dark, and a quarter of the cards stood in the boxes of
+    // their neighbours. A shape that fills its box, as in the test above, shows
+    // nothing of it.
+    const device = try headless.sharedDevice();
+    var dir = try AssetDir.init("fox.glb", @embedFile("../assets/fixtures/Fox.glb"));
+    defer dir.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(dir.root());
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(-3, 12, 12), math.vec3(-3, 0, 0));
+    const wide: u32 = 480;
+    const tall: u32 = 360;
+
+    // The last two as a crowd past `cut_shadow_cap` throws them.
+    const Drawn = enum { models, cards, mid_level, cards_of_many, mid_level_of_many };
+    var shares: [5]InShadow = undefined;
+    for (std.enums.values(Drawn), &shares) |drawn, *share| {
+        renderer.crowd_draw.cuts_shadows_to = if (drawn == .cards_of_many or drawn == .mid_level_of_many) 0 else crowd_draw.cut_shadow_cap;
+        var pictures: [3][]u8 = undefined;
+        var made: usize = 0;
+        defer for (pictures[0..made]) |picture| allocator.free(picture);
+        // Nobody; the crowd with a sun that casts nothing; the crowd and its shadows.
+        for ([_]u32{ 0, 90, 90 }, [_]bool{ false, false, true }) |count, casting| {
+            var scene = try Scene.initSpread(count, 6, "orange");
+            defer scene.deinit();
+            const ground = scene.world.entitiesWith(components.MeshRenderer)[0];
+            scene.world.getComponentMut(ground, components.MeshRenderer).?.setMaterial("white");
+            scene.world.getComponentMut(ground, Transform).?.scale = math.vec3(3, 1, 3);
+            const sun = scene.world.entitiesWith(components.LightComponent)[0];
+            scene.world.getComponentMut(sun, components.LightComponent).?.cast_shadows = casting;
+            // From the side and 45 degrees up.
+            scene.world.getComponentMut(sun, Transform).?.rotation = math.qmul(math.quatFromNormAxisAngle(math.vec3(1, 0, 0), -0.8), math.quatFromNormAxisAngle(math.vec3(0, 1, 0), 1.1));
+            const settings = scene.world.getComponentMut(scene.swarm, components.Crowd).?;
+            settings.setModel("assets/fox.glb");
+            settings.setWalkClip("Walk");
+            settings.setIdleClip("Walk");
+            switch (drawn) {
+                .models => {},
+                .cards, .cards_of_many => settings.impostor_distance = 1,
+                // The model itself as its mid level: all that changes are its shadows, past twice this.
+                .mid_level, .mid_level_of_many => {
+                    settings.setLodModel("assets/fox.glb");
+                    settings.lod_distance = 1;
+                },
+            }
+            pictures[made] = try headless.renderToPixels(allocator, &renderer, device.instance, &scene.world, camera.camera(), wide, tall, 0, null);
+            made += 1;
+            if (casting) {
+                var name: [32]u8 = undefined;
+                try dumpPng(try std.fmt.bufPrint(&name, "from-above-{t}", .{drawn}), pictures[made - 1], wide, tall);
+                const counts = try renderer.crowd_draw.readCountsNow(device.instance, scene.swarm);
+                try std.testing.expectEqual(drawn != .models, counts.card_shadow[0] > 0);
+            }
+        }
+        share.* = .of(pictures[0], pictures[1], pictures[2]);
+        std.debug.print("crowd from above, {t}: {d:.1} % of the figures and {d:.1} % of the ground in shadow, {d:.1} levels light without\n", .{ drawn, share.figures * 100, share.ground * 100, share.light });
+    }
+    const models = shares[0];
+    try std.testing.expect(models.ground > 0.02);
+    for (shares[1..], [_]f64{ 1.3, 1.3, 1.4, 1.4 }) |far, most| {
+        // A rectangle is as wide at a tail as at a body, so it shows a little more.
+        try std.testing.expect(far.ground < models.ground * most);
+        try std.testing.expect(far.ground > models.ground * 0.7);
+        try std.testing.expect(far.figures < models.figures + 0.02);
+        try std.testing.expect(@abs(far.light - models.light) < models.light * 0.04);
+    }
+}
+
+test "impostors: a far unit doesn't stand in the shadow it throws, with the light behind who looks" {
+    // The low part of what it throws lies above its feet, towards the light: a card,
+    // or a mid level, lit lower than that had a dark foot.
+    const device = try headless.sharedDevice();
+    var dir = try AssetDir.init("post.glb", @embedFile("../assets/fixtures/RiggedSimple.glb"));
+    defer dir.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(dir.root());
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(-3, 2.5, 4), math.vec3(-3, 0.4, 0));
+    var most: f64 = 0;
+    for ([_][]const u8{ "cube", "post as a model", "post as a card", "post as a mid level" }, 0..) |what, kind| for ([_]f32{ -0.5, -0.9 }) |down| for ([_]u32{ crowd_draw.cut_shadow_cap, 0 }) |cut_to| {
+        renderer.crowd_draw.cuts_shadows_to = cut_to;
+        var pictures: [3][]u8 = undefined;
+        var made: usize = 0;
+        defer for (pictures[0..made]) |picture| allocator.free(picture);
+        for ([_]u32{ 0, 1, 1 }, [_]bool{ false, false, true }) |count, casting| {
+            var scene = try Scene.initSpread(count, 0, "orange");
+            defer scene.deinit();
+            scene.world.getComponentMut(scene.world.entitiesWith(components.MeshRenderer)[0], components.MeshRenderer).?.setMaterial("white");
+            const sun = scene.world.entitiesWith(components.LightComponent)[0];
+            scene.world.getComponentMut(sun, components.LightComponent).?.cast_shadows = casting;
+            scene.world.getComponentMut(sun, Transform).?.rotation = math.quatFromNormAxisAngle(math.vec3(1, 0, 0), down);
+            const settings = scene.world.getComponentMut(scene.swarm, components.Crowd).?;
+            if (kind > 0) settings.setModel("assets/post.glb");
+            if (kind == 0 or kind == 2) settings.impostor_distance = 1;
+            if (kind == 3) {
+                settings.setLodModel("assets/post.glb");
+                settings.lod_distance = 1;
+            }
+            pictures[made] = try headless.renderToPixels(allocator, &renderer, device.instance, &scene.world, camera.camera(), 240, 180, 0, null);
+            made += 1;
+        }
+        const share: InShadow = .of(pictures[0], pictures[1], pictures[2]);
+        std.debug.print("crowd in its own shadow, {s}, sun {d} rad, cut up to {d}: {d:.1} %\n", .{ what, down, cut_to, share.figures * 100 });
+        var name: [64]u8 = undefined;
+        try dumpPng(try std.fmt.bufPrint(&name, "own-foot-{d}-{d}-{d}", .{ kind, @abs(down), cut_to }), pictures[2], 240, 180);
+        if (kind != 1) most = @max(most, share.figures);
+    };
+    try std.testing.expect(most < 0.01);
+}
+
+test "impostors: a crowd that grows past the limit throws plain rectangles only a good bit past it, and is back in shape under it" {
+    const cap = crowd_draw.cut_shadow_cap;
+    var cuts = true;
+    // Up and down around the limit: always the same shadows.
+    for ([_]u32{ 1, cap, cap + 1, cap - 1, cap + cap / 8, cap - cap / 8, cap + cap / 4 }) |drawn| {
+        cuts = crowd_draw.cutsShadows(cuts, drawn, cap);
+        try std.testing.expect(cuts);
+    }
+    for ([_]u32{ cap + cap / 4 + 1, cap + cap / 8, cap + 1, cap * 20 }) |drawn| {
+        cuts = crowd_draw.cutsShadows(cuts, drawn, cap);
+        try std.testing.expect(!cuts);
+    }
+    try std.testing.expect(crowd_draw.cutsShadows(cuts, cap, cap));
 }
 
 /// What a crowd of twelve units does to the frame under a casting point or

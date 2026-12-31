@@ -54,6 +54,25 @@ const Pair = struct {
     }
 };
 
+test "provider: blocked sends discard transient input without losing a reliable message" {
+    var pair = try Pair.init(.{}, 5);
+    defer pair.deinit();
+    pair.alice.remote = .{ .hub = 2 };
+    try pair.alice.sendReliable(1, "once");
+    for (0..400) |ms| {
+        try pair.alice.sendUnreliable(2, "old");
+        try expectError(error.NoSuchPeer, pair.alice.flush(ms));
+        try expectEqual(0, pair.alice.unreliable_pending.items.len);
+    }
+    pair.alice.remote = .{ .hub = 1 };
+    pair.now_ms = 2000;
+    try pair.alice.sendUnreliable(2, "fresh");
+    try pair.tick();
+    try std.testing.expectEqualStrings("fresh", pair.bob.next().?.bytes);
+    try std.testing.expectEqualStrings("once", pair.bob.next().?.bytes);
+    try expect(pair.bob.next() == null);
+}
+
 test "unreliable messages arrive in the order sent, on the channel named" {
     var pair = try Pair.init(.{}, 1);
     defer pair.deinit();

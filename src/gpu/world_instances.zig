@@ -816,7 +816,8 @@ pub fn meshTriangles(mesh: forward.MeshBuffer) u64 {
 /// **A crowd's units** (docs/SCALE.md → "Drawing"): every `Crowd`'s rows,
 /// read through the hidden `crowd.Handle` its side table put on the
 /// entity, drawn GPU-driven (`gpu/crowd_draw.zig`): the rows copied up, a
-/// cull pass on the GPU, indirect draws — the CPU never walks them. Each
+/// cull pass on the GPU, indirect draws — the CPU walks them only until
+/// their first step (`Simulation.drawnUnits`). Each
 /// unit is the crowd's primitive, `radius` wide, `unit_height` tall,
 /// standing on the row's y, facing its `hx/hz`, wearing `material`.
 /// Opaque, shadow-casting; the GPU keeps where each stood for the motion
@@ -840,7 +841,7 @@ pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
     for (world.entitiesWith(components.Crowd)) |entity| {
         const settings = world.getComponent(entity, components.Crowd) orelse continue;
         const handle = world.getComponent(entity, crowd_mod.Handle) orelse continue;
-        const rows = &handle.instance.sim.units;
+        const rows = try handle.instance.sim.drawnUnits(self.allocator, &self.crowd_draw.heights);
         if (rows.count == 0) continue;
         const primitive = Primitive.fromName(settings.getMesh()) orelse .cube;
         const buffer = try self.meshBuffer(primitive);
@@ -872,7 +873,7 @@ pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
         // counts it (read, never written): a unit in reach shows the attack.
         const sim = &handle.instance.sim;
         const attacking = sim.settings.attack_damage > 0 and clips.attack.len > 0;
-        const prepared = try self.crowd_draw.prepare(entity, rows, .{
+        const prepared = try self.crowd_draw.prepare(entity, &rows, .{
             .mesh = buffer,
             .bounds = self.mesh_bounds[@backingInt(primitive)] orelse .{ .min = .{ -0.5, -0.5, -0.5 }, .max = .{ 0.5, 0.5, 0.5 } },
             .material = materialFor(settings.getMaterial()),
@@ -924,7 +925,7 @@ pub fn collectCrowdsOnCpu(self: *WorldRenderer, world: *const World) !void {
     for (world.entitiesWith(components.Crowd)) |entity| {
         const settings = world.getComponent(entity, components.Crowd) orelse continue;
         const handle = world.getComponent(entity, crowd_mod.Handle) orelse continue;
-        const rows = &handle.instance.sim.units;
+        const rows = try handle.instance.sim.drawnUnits(self.allocator, &self.crowd_draw.heights);
         const count: usize = rows.count;
         if (count == 0) continue;
         const primitive = Primitive.fromName(settings.getMesh()) orelse .cube;

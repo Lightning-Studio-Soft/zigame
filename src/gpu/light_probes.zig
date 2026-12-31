@@ -30,6 +30,7 @@ const gpu_types = @import("gpu_types.zig");
 const environment_maps = @import("environment_maps.zig");
 const LampNumbers = @import("lamp_numbers.zig").LampNumbers;
 const light_picture = @import("light_picture.zig");
+const Movers = @import("light_movers.zig");
 const ProbeLight = @import("probe_light.zig").ProbeLight;
 const env_uniforms = @import("../environment/uniforms.zig");
 const ibl = @import("../environment/ibl.zig");
@@ -292,6 +293,8 @@ const passing_updates = 60;
 /// How far beyond a surface a point asks for light, in steps (`PROBE_LIFT`), and
 /// a little more for one level's rounding.
 const reach_out = 0.3;
+/// And how much farther who is on their way does, before a surface and behind it (`PROBE_LIFT_GOING`).
+const mover_reach = 0.25;
 /// Where probe 0 stands, in steps (`PROBE_SHIFT`).
 pub const shift = [3]f32{ 0.38, 0.4, 0.38 };
 /// Strides the levels may be ahead of the camera, and from how many steps of the
@@ -614,6 +617,8 @@ pub const LightProbes = struct {
     /// What began to move with the last news of that kind, and the update in which the light
     /// began to wait.
     swing: ?Swing = null,
+    /// Who is on their way, for the picture of the light and for which probes learn.
+    movers: Movers = .{},
     stalled: u32 = 0,
     /// Updates since then, and which of the first ones the next is, or 0 (`shown_rise`).
     since: u32 = settled_updates,
@@ -1419,6 +1424,17 @@ pub const LightProbes = struct {
             }
             self.probes.cover(self.level, self.rows, first, end);
         }
+
+        /// Who is on their way asks for light farther off along it.
+        fn meetMover(self: *Marker, mover: *const Movers.Mover) void {
+            var box = mover.boxOf();
+            const spacing = self.probes.spacingOf(self.level);
+            for (&box.min, &box.max, mover.way[0..3]) |*least, *greatest, way| {
+                least.* -= mover_reach * spacing * @abs(way);
+                greatest.* += mover_reach * spacing * @abs(way);
+            }
+            self.meet(box);
+        }
     };
 
     fn look(self: *LightProbes, scene: *const trace_scene.TraceScene, which: trace_visit.Which, level: usize, low: [3]i32, last: [3]i32, until: u32) void {
@@ -1431,6 +1447,7 @@ pub const LightProbes = struct {
         @memset(rows, 0);
         var marker = Marker{ .probes = self, .level = level, .rows = rows };
         trace_visit.visit(scene, which, region, self.spacingOf(level) / 2, &marker);
+        if (which == .loose) for (self.movers.all()) |*mover| marker.meetMover(mover);
         const kept = self.keptOf(level);
         for (rows, 0..) |row, index| {
             var left = row;
@@ -1767,6 +1784,7 @@ pub const LightProbes = struct {
 
     /// Start over: nobody knows anything, and nothing that happened counts.
     pub fn forget(self: *LightProbes) void {
+        self.movers.forget();
         @memset(self.pairs, .{});
         self.levels = @splat(.{});
         self.fresh.clearRetainingCapacity();
@@ -2345,5 +2363,6 @@ pub const LightProbes = struct {
 
 test {
     _ = @import("light_probes_tests.zig");
+    _ = @import("light_movers.zig");
     _ = @import("lamp_numbers.zig");
 }

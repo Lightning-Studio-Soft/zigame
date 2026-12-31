@@ -3581,12 +3581,13 @@ material's (`shaders/crowd_vs.wgsl` + `pbr.wgsl`, so a unit is lit by the very `
   `crowd_gpu_driven = false` as the reference). A closed primitive's shadow culls back faces (same map, half the triangles).
 - **Impostors**: past `impostor_distance` a unit is a camera-facing card blending the four
   cells of an 8 × 4 atlas (yaw × pitch, 64 texels a cell) baked once from its mesh — normals and
-  coverage, lit at draw time — and it casts a quad into the sun's cascades and every point or
-  spot map alike, turned to the light and stepped back just past its own card so it never
-  shadows itself (`shaders/crowd_shadow.wgsl`).
+  coverage, lit at draw time — and it casts its outline from the same atlas into the sun's
+  cascades and every point or spot map alike, on a quad turned to the light and stepped back
+  just past its own card so it never shadows itself; past 50,000 units the quad is whole
+  (`shaders/crowd_shadow.wgsl`, docs/SCALE.md → "Impostors").
 - **The mid-distance mesh**: between the two, past `lod_distance`, a unit is `lod_model` — a
   lower-poly glTF with the model's rig and clips, drawn from the model's frame numbers at the
-  model's scale; it casts its own mesh's shadow to twice that distance and its card's quad past
+  model's scale; it casts its own mesh's shadow to twice that distance and its card's past
   it (docs/SCALE.md → "A mid-distance mesh").
 - **Attack and climb**: the cull pass picks, per mesh instance, the attack clip in reach of
   what the crowd attacks, the climb clip high on the pile, or the walk and idle, and every pass
@@ -4801,6 +4802,27 @@ bounced_light.learn, once a picture, before anything is drawn
   can be off by a small part of what they say. Indoors, between lit walls, its rays soon agree, and the rooms
   ahead of a runner have their light. One that met a lit room once isn't sure of it. And while light that is
   new all of a sudden is held back and comes in, none is: it would show that light before the others do.
+- **And it begins with the light that the next grid knows there** (`probe_lends`), from every direction. Who walks
+  through the middle of a room is met by probes that had nothing to light before: at `high` a chest can hang on a row
+  of them after two or three rounds. The rule above holds how bright they are, but not from where and in what colour
+  their light comes, and the third round is two thirds of all that a probe knows. One that saw out into the garden
+  made a chest teal from one picture to the next, by 36 of 255, and it faded over ten. So a new probe takes over
+  the light of the next grid's eight probes around it, of those that surely see its place, and that counts as many
+  rounds as they have had, 40 at most (`PROBE_BORROWS`), and fewer where only some of them see it. Its own rounds go
+  on from there. Of light behind a wall it hears nothing, and where none of the eight sees it, it begins with
+  nothing. While light that is new all of a sudden comes in, it counts for one round: the next grid may still have
+  what was there before. One that has long been there and gets out of somebody's way keeps its own light.
+- **Who is on their way is lit by the probes behind a surface as well** (`PROBE_LIFT_GOING`, `gpu/light_movers.zig`).
+  A surface asks for its light a quarter of a step before itself (`PROBE_LIFT`), and the probes behind it count for
+  nothing. So for three quarters of the way to the next row the nearest one lights it alone, and nearly all of the
+  change to the next comes in the last tenth of a step. On what stands nobody sees that. Who walked past a pier
+  between two windows went from the light of one row to that of the other in a picture: by 52 of 255, where a traced
+  picture has 8. Lit by the rows on both sides of them, half a step to each, they have one give way to the other evenly,
+  where a traced picture has it. That a probe has to see the place is as it was, so nothing comes from behind a wall. It
+  sets in with their first 7.5 centimetres, and goes evenly over the three seconds after they stop: who stands has the
+  light that a still picture has. A picture is told of the 16 nearest within 24 m that go faster than 0.2 m a second, and
+  of their limbs, each a box that turns with it. What is in one of those or right on it is theirs (`probe_limb_has`). Who
+  stands beside them, a wall they brush, or what a pole on their shoulder goes over keeps the light it has.
 - **A new place has more rays for its first 60 updates** (`opening_updates`): as many as there is room for,
   2 to 4 times a frame's, and what they say is shown at once. After those less than a hundredth of the
   picture still changes by more than 8 of 255.
@@ -8531,6 +8553,35 @@ changes nothing. A readback after a loss fails at once with `error.DeviceLost`
 run, and one whose copy was dropped fails with `error.CopyDropped` instead of reading a buffer the
 copy never filled.
 
+**A still has no next frame.** When a GPU error takes work out of a screenshot, a capture, a picture of
+a sequence or a checkpoint's (`headless.renderWithScreens`), it is drawn once more, of the same moment:
+no tick runs, no digest changes, and a sequence has as many pictures as before. The second one doesn't
+go on from the frames before it, so in a film it has no motion blur. When work is dropped again there
+is no picture but `error.CardRefused`, and the log, the CLI and a tool's result say what to do about it
+(`ops/picture_errors.zig`): close what fills the graphics card's memory, or ask for a smaller picture. A
+checkpoint is then made without its picture, and the log says so. Work that is submitted again at once
+by whoever recorded it, a piece of a path-traced picture, doesn't count (`gpu_errors.madeAgain`): a long
+picture never begins again for one piece.
+
+A photo that a game takes of itself is drawn in up to 32 samples, each onto those before it, so one that
+lacks something spoils the rest. It ends there and begins again from the first, with a time of its own to
+draw in. Refused again there is no photo, and the game's `photo` event has the reason in `error`. The
+window's own past stays as it was either way.
+
+**Nothing is kept whose work was dropped**, in a still or in a window's frame. What is made once and
+used from then on is made again by the next frame: the cards of a far crowd, the pictures of a ground's
+materials, the shapes the clouds are cut from, a model on a game's screen, the small waves
+of water, all that the effects keep. A GPU emitter takes the step it missed, and a reflection probe that
+goes over to its new capture does too.
+What a frame hands on to the next one is no different: after one that lacks something the next starts as a
+renderer's first does, without the past that TAA, the motion vectors, the picture rebuilt over time, the fog and the
+light of what is far away go on from (`frame_past.lost`). So a still that follows such a frame of the window is
+right, and so is the window. Only the first frame without the effects the card has no room for counts here: the
+ones after it lack nothing the frame before had, though the card refuses them again.
+A sheet that is baked is a file of its own, which nothing makes again: it is an error, and no file.
+Effects the card has no room for wait 30 pictures before they ask again, but never in a still, nor in a
+photo that a game takes of itself while its window goes without them: it has them, or it is an error.
+
 Every submit in `src/` goes through `submit.submitEncoder`, or `submitEncoderChecked` when the
 caller reads the work back; `submit_scan_tests.zig` fails on any other `wgpuQueueSubmit`
 (`src/web/` is left out: in the browser neither case is fatal). wgpu-native's poll, mapped-range
@@ -8824,6 +8875,13 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   right, a landscape with light that bounces and a shader that asks twice, in a `Weather` too. The one graphics card that has been tried,
   an NVIDIA RTX 4080 SUPER, drew them right as well, and water, with an earlier state of these shaders and a limit on every loop.
   Only a picture tells: after a change to how the sun's map is read run `sun_meets_render_tests` on Windows; WARP will do.
+- ⚠ **A loop in a shader has a most of its own.** A shader that doesn't end stops everything the card draws until
+  its driver restarts it, and a count out of a buffer is only as good as what filled it. So bound it where it is used:
+  `min(u32(veils.count.x), MOST_VEILS)`, or by `arrayLength` of what it runs over. `gpu/shader_loop_scan_tests.zig`
+  fails on a loop of the effects without one.
+- ⚠ **Vulkan waits for a time stamp that nobody wrote, for ever.** A pass whose work was dropped has none, and asking
+  for them hangs the card until its driver restarts it. A frame's stamps are only asked for when all its timed passes
+  were submitted (`passes.arrived`).
 
 ## Runtime camera, animation, particles, and tilemap APIs
 
