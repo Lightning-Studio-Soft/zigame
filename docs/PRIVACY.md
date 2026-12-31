@@ -320,9 +320,12 @@ and with the switch off too; writes the report when the editor's switch is on; t
 was there before and lets the process die of the same signal, with the same exit status and core
 dump. The thread may have crashed inside the allocator or holding a lock, so the handler allocates
 nothing, takes no lock and looks nothing up: each line of its stack is an address, "0x10693d0 in
-zigame", which `addr2line` names (docs/PACKAGING.md → "What a crash loses"). One in a library of
+zigame", which `addr2line` names, or `atos -o zigame 0x100914ee7` on a Mac (docs/PACKAGING.md →
+"What a crash loses"). One in a library of
 the system says the library's file name on Linux and "outside zigame" elsewhere; one in the
-project's own native code says "the project's own code", never its name. `fatal_signal_tests.zig` crashes a forked child that
+project's own native code says "the project's own code", never its name. Calls the frame pointers
+do not lead to follow under "also on the stack": on a Mac that is who called the function that
+crashed, where it has no stack frame of its own. `fatal_signal_tests.zig` crashes a forked child that
 holds the print lock and reads both back (Linux; a Mac runs the same handler on a signal that kills
 nobody, because it shows "quit unexpectedly" for a crash).
 
