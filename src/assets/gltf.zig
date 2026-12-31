@@ -132,19 +132,7 @@ pub fn convertedExtension(name: []const u8) ?[]const u8 {
 }
 
 /// The message behind an `Error`, for `zigame check` and the log.
-pub const Diag = struct {
-    buffer: [256]u8 = undefined,
-    len: usize = 0,
-
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const text = std.fmt.bufPrint(&self.buffer, fmt, args) catch &self.buffer;
-        self.len = text.len;
-    }
-
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.len];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(256);
 
 /// What a file asks for that this loader leaves out, one line each, for the
 /// person importing it and the log. Bounded and held inline: a stranger's file

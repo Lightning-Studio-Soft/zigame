@@ -7,7 +7,6 @@
 //! fight's live values, written by the system each frame so a HUD `Bar` can
 //! bind `health`, a script can read `action`, and the state digest covers
 //! them; the whole simulation state (`state`, `input`) is runtime only.
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const match = @import("../fighting/match.zig");
 const motion = @import("../fighting/motion.zig");

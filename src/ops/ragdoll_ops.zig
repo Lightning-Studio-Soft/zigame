@@ -2,7 +2,6 @@
 //! `Ragdoll` of the open scene — what carries it, the body it falls with, how
 //! it gets up, how it lies now — and why one can't fall.
 const std = @import("std");
-const math = @import("../math/vec.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");

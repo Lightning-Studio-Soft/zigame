@@ -125,7 +125,7 @@ fn openModel(session: *Session, arena: Allocator, report: *Report, asked: []cons
     const model = gltf.loadFile(arena, absolute, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            report.refused = try std.fmt.allocPrint(arena, "{s} is not a model this engine reads ({s}{s}{s})", .{ path, @errorName(err), if (diag.len > 0) ": " else "", diag.message() });
+            report.refused = try std.fmt.allocPrint(arena, "{s} is not a model this engine reads ({s}{s}{s})", .{ path, @errorName(err), if (diag.length > 0) ": " else "", diag.message() });
             return null;
         },
     };

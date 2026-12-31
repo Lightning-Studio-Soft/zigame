@@ -7,7 +7,6 @@
 const std = @import("std");
 const window = @import("../package/update_engine_window.zig");
 const swap = @import("../package/update_engine_swap.zig");
-const engine = @import("../package/update_engine.zig");
 const engine_release = @import("../package/engine_release.zig");
 const handover = @import("../package/update_engine_handover.zig");
 

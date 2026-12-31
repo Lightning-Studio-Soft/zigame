@@ -54,7 +54,6 @@ const project_file = @import("project_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Cli = acp_cli.Cli;
-const Value = std.json.Value;
 const ObjectMap = std.json.ObjectMap;
 const log = @import("../util/log.zig").scoped(.agent);
 

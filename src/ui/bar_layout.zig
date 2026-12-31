@@ -10,7 +10,6 @@ const value_layout = @import("value_layout.zig");
 const Bar = components.Bar;
 const Node = layout.Node;
 const Pass = layout.Pass;
-const Rect = layout.Rect;
 const Error = Pass.Error;
 
 /// How wide a ring is of its size, and how solid the shade over what is not ready is,

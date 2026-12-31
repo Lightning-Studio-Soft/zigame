@@ -43,7 +43,6 @@ const search_field = @import("search_field.zig");
 const action_map = @import("../runtime/action_map.zig");
 const haptics = @import("../runtime/haptics.zig");
 const HostInput = @import("../runtime/input_map.zig").HostInput;
-const drawer = @import("inspect_drawer.zig");
 const local_play = @import("input_sheet_local_play.zig");
 const settings_rows = @import("settings_rows.zig");
 const Session = @import("../ops/ops.zig").Session;
@@ -739,11 +738,7 @@ pub const InputSheet = struct {
         // (`prepareInput` has already taken an Escape that cancels a rebind).
         // Before any widget draws: the field would eat it.
         if (self.listening == null) {
-            for (dvui.events()) |*event| {
-                if (event.handled or event.evt != .key) continue;
-                const key = event.evt.key;
-                if (key.action != .down or key.code != .escape) continue;
-                event.handled = true;
+            while (search_field.takeEscape()) {
                 if (!self.clearFilter()) return .close;
             }
         }

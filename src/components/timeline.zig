@@ -14,9 +14,9 @@
 //! the picture goes back to the player's.
 //!
 //! The runner is `story/timeline_runner.zig`.
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const input = @import("../scripting/input.zig");
+const store = @import("short_text.zig").store;
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 pub const ComponentMeta = component_meta.ComponentMeta;
@@ -194,13 +194,6 @@ pub const meta = component_meta.describe(Timeline, .{
     .category = "Animation",
     .description = "Plays a cutscene from a time line file: cameras, moves, clips, sounds, subtitles and events on one clock. Skipped, saved or joined late, it leaves the same world.",
 }, &fields);
-
-fn store(buffer: []u8, text: []const u8) u8 {
-    const length = @min(text.len, buffer.len - 1);
-    @memcpy(buffer[0..length], text[0..length]);
-    @memset(buffer[length..], 0);
-    return @intCast(length);
-}
 
 test {
     _ = @import("timeline_tests.zig");

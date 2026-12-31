@@ -3,7 +3,6 @@
 //! row gives a copy, handed to its body once the physics step has made it;
 //! the variation rows checked at every door that sets a component; and
 //! `unpack_spawner`, which turns a burst into ordinary entities.
-const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");

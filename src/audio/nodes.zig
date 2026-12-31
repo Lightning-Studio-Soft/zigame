@@ -29,9 +29,6 @@ const std = @import("std");
 const ma = @import("miniaudio");
 const weather_sound = @import("../sound_design/weather_sound.zig");
 
-/// The callback shape miniaudio's `ma_node_vtable.onProcess` wants.
-const ProcessFn = fn (?*ma.ma_node, [*c][*c]const f32, [*c]ma.ma_uint32, [*c][*c]f32, [*c]ma.ma_uint32) callconv(.c) void;
-
 /// `f32` through an atomic `u32`, for the one-writer one-reader numbers.
 const AtomicFloat = struct {
     bits: std.atomic.Value(u32) = .init(0),

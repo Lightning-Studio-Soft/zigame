@@ -18,7 +18,6 @@
 //! targets into the record's copy of the pose (never the component's, so a
 //! script's own pose survives).
 const std = @import("std");
-const zphy = @import("zphysics");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");

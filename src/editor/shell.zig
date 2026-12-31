@@ -6,7 +6,6 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const wgpu = @import("wgpu");
-const platform = @import("../platform/window_sdl3.zig");
 const settings = @import("settings.zig");
 const update_notice = @import("update_notice.zig");
 const tip_line = @import("tip_line.zig");
@@ -31,7 +30,6 @@ pub const welcome = @import("welcome.zig");
 const ChatPane = chat_pane.ChatPane;
 const PreviewPane = preview_pane.PreviewPane;
 const AgentSession = agent_session.AgentSession;
-const log = @import("../util/log.zig").scoped(.shell);
 
 pub const Shell = struct {
     allocator: std.mem.Allocator,

@@ -9,7 +9,6 @@
 //! A search that comes to a tile that is not built says which one it needs and
 //! answers with the best it has: the way so far.
 const std = @import("std");
-const settings_mod = @import("settings.zig");
 const mesh_mod = @import("mesh.zig");
 const link_mod = @import("link.zig");
 const target_mod = @import("target.zig");

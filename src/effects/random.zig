@@ -8,7 +8,6 @@
 //! The hash is PCG's output step (M. Jarzynski and M. Olano, "Hash Functions
 //! for GPU Rendering", 2020). `shaders/effects_common.wgsl` has the same
 //! three functions; `gpu/effects_sim_tests.zig` holds the two together.
-const std = @import("std");
 
 /// Mix the bits of `value`.
 pub fn hash(value: u32) u32 {

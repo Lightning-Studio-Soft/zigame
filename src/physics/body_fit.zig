@@ -33,7 +33,6 @@ const body_plan = @import("body_plan.zig");
 const Allocator = std.mem.Allocator;
 const Vec = math.Vec;
 const Mat = math.Mat;
-const Quat = math.Quat;
 const Rig = rig_mod.Rig;
 const Role = rig_mod.Role;
 const Body = skeleton_body.Body;

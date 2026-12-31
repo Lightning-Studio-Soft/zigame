@@ -15,7 +15,6 @@ const theme_mod = @import("theme.zig");
 const value_layout = @import("value_layout.zig");
 const view_mod = @import("view.zig");
 const words = @import("words.zig");
-const sparse_set = @import("../ecs/sparse_set.zig");
 const World = @import("../ecs/world.zig").World;
 
 const Node = layout.Node;

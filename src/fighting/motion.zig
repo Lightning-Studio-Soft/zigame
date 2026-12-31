@@ -6,7 +6,6 @@
 //! `623K`, `[4]6P` — is matched backwards from the current frame within timing
 //! windows. Pure and deterministic: integers only, no clock but the frame, so
 //! a rollback restores it by copying `Buffer` and re-running frames.
-const std = @import("std");
 
 /// A numpad direction: 1–9, 5 neutral.
 pub const Direction = u4;

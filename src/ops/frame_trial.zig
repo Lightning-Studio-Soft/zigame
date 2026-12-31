@@ -10,7 +10,6 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
 const material_file = @import("../assets/material_file.zig");
-const harness = @import("../harness/harness.zig");
 const words = @import("../harness/frame_report_words.zig");
 
 const Allocator = std.mem.Allocator;

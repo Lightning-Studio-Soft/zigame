@@ -13,7 +13,6 @@ const quests_mod = components.quests_mod;
 const Quest = quests_mod.Quest;
 const State = quests_mod.State;
 const Plan = file_mod.Plan;
-const StepState = file_mod.StepState;
 
 pub const Cache = story_cache.Cache(Plan, file_mod);
 

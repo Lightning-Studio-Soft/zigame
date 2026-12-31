@@ -19,6 +19,7 @@
 //! (`reach`, `gap`, `drift`, `palm`, `surface`, `touching`) is runtime only;
 //! the `limb_stats` tool and `zigame.animation.limb` report it.
 const std = @import("std");
+const store = @import("short_text.zig").store;
 const component_meta = @import("../ecs/component_meta.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const math = @import("../math/vec.zig");
@@ -258,13 +259,6 @@ pub const Limb = struct {
     pub fn stepping(self: *const Limb) bool {
         return self.step_left > 0;
     }
-
-    fn store(buffer: []u8, text: []const u8) u8 {
-        const length = @min(text.len, buffer.len - 1);
-        @memcpy(buffer[0..length], text[0..length]);
-        @memset(buffer[length..], 0);
-        return @intCast(length);
-    }
 };
 
 const limb_fields = [_]FieldDescriptor{
@@ -368,7 +362,7 @@ pub const LimbIk = struct {
 
     /// Set the `body` bone's name (cut to fit 32 bytes).
     pub fn setBody(self: *LimbIk, text: []const u8) void {
-        self.body_len = Limb.store(&self.body, text);
+        self.body_len = store(&self.body, text);
     }
 
     /// The `look_bones` text, as written.
@@ -378,7 +372,7 @@ pub const LimbIk = struct {
 
     /// Set the `look_bones` text (cut to fit 96 bytes).
     pub fn setLookBones(self: *LimbIk, text: []const u8) void {
-        self.look_bones_len = Limb.store(&self.look_bones, text);
+        self.look_bones_len = store(&self.look_bones, text);
     }
 
     /// Look at `point` by `weight`.

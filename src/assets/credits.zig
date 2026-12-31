@@ -188,19 +188,7 @@ pub const ParseError = error{
 };
 
 /// What went wrong, in words a person can act on.
-pub const Diag = struct {
-    buffer: [256]u8 = undefined,
-    length: usize = 0,
-
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const written = std.fmt.bufPrint(&self.buffer, fmt, args) catch return;
-        self.length = written.len;
-    }
-
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.length];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(256);
 
 /// The canonical form of a record's path: `assets/` added when missing,
 /// forward slashes, a folder's trailing `/` kept, nothing that climbs out

@@ -5045,7 +5045,6 @@ fn luaParticlesCount(lua: *Lua) i32 {
 // crowds, or an entity without a `Crowd`, answers nothing rather than failing:
 // a turret script keeps running when the wave is over.
 
-const Crowds = core.crowd.Crowds;
 const CrowdSim = core.crowd.Simulation;
 
 /// The crowd on the entity at `index`, or null (no session, no `Crowd`).

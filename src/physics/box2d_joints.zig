@@ -34,6 +34,7 @@ const null_entity = @import("../ecs/sparse_set.zig").null_entity;
 const Joint = components.Joint;
 const Box2dWorld = box2d_world.Box2dWorld;
 const log = @import("../util/log.zig").scoped(.physics);
+const rotate = @import("rotate.zig").rotate;
 
 /// Everything a 2D joint is built from; a change rebuilds it (Box2D has no
 /// switch, so `enabled` and the motor are part of it too).
@@ -485,19 +486,4 @@ fn drop(owner: *Box2dWorld, entity: Entity) void {
             box2d.b2DestroyJoint(id);
         }
     }
-}
-
-fn rotate(rotation: math.Quat, offset: math.Vec) math.Vec {
-    const qx = rotation[0];
-    const qy = rotation[1];
-    const qz = rotation[2];
-    const qw = rotation[3];
-    const tx = 2 * (qy * offset[2] - qz * offset[1]);
-    const ty = 2 * (qz * offset[0] - qx * offset[2]);
-    const tz = 2 * (qx * offset[1] - qy * offset[0]);
-    return math.vec3(
-        offset[0] + qw * tx + (qy * tz - qz * ty),
-        offset[1] + qw * ty + (qz * tx - qx * tz),
-        offset[2] + qw * tz + (qx * ty - qy * tx),
-    );
 }

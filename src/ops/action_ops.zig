@@ -35,7 +35,6 @@ const Session = ops_mod.Session;
 const Undo = action_undo.Undo;
 const Action = actions.Action;
 const Verdict = actions.Verdict;
-const log = @import("../util/log.zig").scoped(.net);
 
 pub const Started = action_calls.Started;
 pub const How = action_calls.How;

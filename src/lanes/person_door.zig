@@ -25,7 +25,6 @@
 //! `"revision"`), and `{"revision":R,"playing":b}` whenever the world moved,
 //! at most every `revision_every_ms`.
 const std = @import("std");
-const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const tools = @import("../mcp/tools.zig");

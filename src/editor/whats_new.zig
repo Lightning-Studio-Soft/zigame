@@ -17,7 +17,6 @@ const theme_dvui = @import("theme_dvui.zig");
 const features_sheet = @import("features_sheet.zig");
 const feature_icons = @import("feature_icons.zig");
 const tour_steps = @import("tour_steps.zig");
-const engine_release = @import("../package/engine_release.zig");
 const chat_waiting = @import("chat_waiting.zig");
 const chat_pane = @import("chat_pane.zig");
 

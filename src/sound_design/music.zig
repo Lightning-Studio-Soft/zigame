@@ -230,21 +230,7 @@ pub const Params = struct {
 };
 
 /// What went wrong, in words a person can act on.
-pub const Diag = struct {
-    buffer: [192]u8 = undefined,
-    length: usize = 0,
-
-    /// Say what went wrong.
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const written = std.fmt.bufPrint(&self.buffer, fmt, args) catch return;
-        self.length = written.len;
-    }
-
-    /// The sentence.
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.length];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(192);
 
 /// The comma-separated mood names (for diagnostics and the tool schema).
 pub const mood_list = blk: {

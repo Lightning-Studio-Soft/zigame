@@ -4,7 +4,6 @@
 //! each command opens a `Session`, calls an op or two, prints the result and exits.
 const std = @import("std");
 const args_mod = @import("args.zig");
-const api = @import("../ops/api.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const editor_settings = @import("../project/editor_settings.zig");

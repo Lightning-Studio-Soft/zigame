@@ -6,7 +6,6 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
-const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const World = world_mod.World;
 const components = @import("../components/mod.zig");

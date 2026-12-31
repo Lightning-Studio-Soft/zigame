@@ -10,7 +10,6 @@ const textures = @import("fbx_textures.zig");
 
 const c = fbx.c;
 const Builder = fbx.Builder;
-const Allocator = std.mem.Allocator;
 const Error = fbx.Error;
 
 /// A material as a mesh needs to know it.

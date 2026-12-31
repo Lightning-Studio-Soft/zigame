@@ -1,6 +1,5 @@
 //! How a body walks: its size, what stops it and what it can do beside
 //! walking (docs/NAVIGATION.md → "Sizes").
-const std = @import("std");
 const components = @import("../components/mod.zig");
 const layers = @import("../physics/layers.zig");
 const world_mod = @import("../ecs/world.zig");

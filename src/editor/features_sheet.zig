@@ -330,14 +330,7 @@ pub const FeaturesSheet = struct {
     /// `Esc` leaves the search, then closes the open feature's sheet, as in
     /// Settings: taken before any widget draws, or a focused field eats it.
     fn escaped(self: *FeaturesSheet) bool {
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            const key = event.evt.key;
-            if (key.action != .down or key.code != .escape) continue;
-            event.handled = true;
-            return !self.clearSearch();
-        }
-        return false;
+        return search_field.takeEscape() and !self.clearSearch();
     }
 
     // ─── The list at the left ───────────────────────────────────────────

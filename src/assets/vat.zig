@@ -33,7 +33,6 @@ const root_motion = @import("../animation/root_motion.zig");
 
 const Allocator = std.mem.Allocator;
 const Mat = math.Mat;
-const Vec = math.Vec;
 const Vertex = mesh_mod.Vertex;
 
 /// The rate clips are baked at when nobody says otherwise.

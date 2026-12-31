@@ -25,6 +25,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const ops_mod = @import("../ops/ops.zig");
 const tripo_background = @import("../ops/tripo_background.zig");
+const wrapped = @import("wrapped_text.zig").draw;
 
 const Session = ops_mod.Session;
 const Job = tripo_background.Job;
@@ -209,20 +210,6 @@ pub fn creditsLine(buffer: []u8, job: *const Job) []const u8 {
 fn whole(credits: f64) i64 {
     if (!(credits > 0)) return 0;
     return @intFromFloat(@floor(credits));
-}
-
-/// A sentence that wraps at the card's width (as the Blender card's do).
-fn wrapped(src: std.builtin.SourceLocation, text: []const u8, font: dvui.Font, color: dvui.Color) void {
-    var sentence = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .expand = .horizontal,
-        .background = false,
-        .padding = dvui.Rect.all(0),
-        .margin = dvui.Rect.all(0),
-        .font = font,
-        .color_text = .{ .color = color },
-    });
-    sentence.addText(text, .{});
-    sentence.deinit();
 }
 
 test {

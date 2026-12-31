@@ -235,19 +235,7 @@ pub const Error = error{
 };
 
 /// Why a whole call was refused.
-pub const Diag = struct {
-    buffer: [320]u8 = undefined,
-    length: usize = 0,
-
-    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
-        const text = std.fmt.bufPrint(&self.buffer, fmt, args) catch return;
-        self.length = text.len;
-    }
-
-    pub fn message(self: *const Diag) []const u8 {
-        return self.buffer[0..self.length];
-    }
-};
+pub const Diag = @import("../util/sentence.zig").Sentence(320);
 
 // ─── Where a file's bytes are ───────────────────────────────────────────────
 

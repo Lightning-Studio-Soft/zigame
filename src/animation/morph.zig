@@ -16,7 +16,6 @@
 //! per-entity vertex buffer either way, and only for a primitive that some worn
 //! shape moves — the rest draw from the shared buffer.
 const std = @import("std");
-const math = @import("../math/vec.zig");
 const gltf = @import("../assets/gltf.zig");
 const morph_targets = @import("../assets/morph_targets.zig");
 const components = @import("../components/mod.zig");

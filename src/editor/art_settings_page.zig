@@ -4,7 +4,6 @@
 //! ⚠ Nothing here runs `blender --version`: the card does when it opens. A
 //! page that did would spawn a process in every editor test that opens it.
 const std = @import("std");
-const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const rows = @import("settings_rows.zig");
 const tripo = @import("tripo_settings_page.zig");

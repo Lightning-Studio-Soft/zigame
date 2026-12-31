@@ -23,7 +23,6 @@ const subtitles = @import("subtitles.zig");
 const theme_mod = @import("../ui/theme.zig");
 const Project = @import("project.zig").Project;
 
-const Action = action_map.Action;
 const ActionMap = action_map.ActionMap;
 const Allocator = std.mem.Allocator;
 const Diagnostic = api.Diagnostic;

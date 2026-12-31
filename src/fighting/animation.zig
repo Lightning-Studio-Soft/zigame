@@ -14,7 +14,6 @@
 //! still its frame 5 — never `@floor` of a float time a hair under a whole
 //! step (the renderer's own `Animator.step_fps` works in float seconds).
 //! Pure, core tier, no allocation.
-const std = @import("std");
 const match = @import("match.zig");
 const frame_data = @import("frame_data.zig");
 

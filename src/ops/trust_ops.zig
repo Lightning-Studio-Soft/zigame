@@ -20,7 +20,6 @@
 //! `trust` is the card's **Trust this project**: the Session becomes trusted
 //! and does THEN what opening it would have done — builds and loads the
 //! native code — and opens the start scene when it could not open without it.
-const std = @import("std");
 const native_ops = @import("native_ops.zig");
 const Session = @import("ops.zig").Session;
 

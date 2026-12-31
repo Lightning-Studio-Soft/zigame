@@ -14,7 +14,6 @@
 //! vertical is read as its rectangle in the rotated frame, as before); a sphere
 //! and a capsule are discs of their radius. Every operation is an IEEE basic
 //! one, so a footprint is the same on every machine.
-const std = @import("std");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 

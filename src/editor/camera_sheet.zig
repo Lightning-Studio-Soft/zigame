@@ -21,6 +21,8 @@ const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const drawer = @import("inspect_drawer.zig");
 const preview_scene = @import("preview_scene.zig");
+const search_field = @import("search_field.zig");
+const sheet_header = @import("sheet_header.zig");
 const model = @import("../project/editor_settings.zig");
 const math = @import("../math/vec.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
@@ -289,11 +291,7 @@ pub const CameraSheet = struct {
 
         // Esc: close the name field first, then the sheet. Taken before any
         // widget of the sheet draws, because a focused field would eat it.
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            const key = event.evt.key;
-            if (key.action != .down or key.code != .escape) continue;
-            event.handled = true;
+        while (search_field.takeEscape()) {
             if (self.renaming != null) {
                 self.renaming = null;
                 self.problem = "";
@@ -301,17 +299,8 @@ pub const CameraSheet = struct {
         }
 
         {
-            var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 0, .h = layout.control_height },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
-            });
+            const header = sheet_header.begin(@src(), "Camera views");
             defer header.deinit();
-            dvui.labelNoFmt(@src(), "Camera views", .{}, .{
-                .font = ds.fontMedium(theme.font_size_lg),
-                .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-                .gravity_y = 0.5,
-            });
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_camera_views", ds.icons.x).tag(close_tag).variant(.ghost).size(.sm).draw()) return .close;
         }

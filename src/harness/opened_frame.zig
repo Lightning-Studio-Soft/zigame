@@ -6,7 +6,6 @@ const std = @import("std");
 const report = @import("frame_report.zig");
 const parts = @import("parts.zig");
 const history_words = @import("frame_history_words.zig");
-const words = @import("frame_report_words.zig");
 
 pub const Opened = struct {
     /// The Session's number of it.

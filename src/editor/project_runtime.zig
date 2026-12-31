@@ -35,7 +35,6 @@ const std = @import("std");
 const dvui = @import("dvui");
 const wgpu = @import("wgpu");
 const mcp = @import("../mcp/server.zig");
-const project_mod = @import("../project/project.zig");
 const project_port = @import("../mcp/project_port.zig");
 const lane_workers_mod = @import("../lanes/workers.zig");
 const lane_hooks_mod = @import("../lanes/hooks.zig");

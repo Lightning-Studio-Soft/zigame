@@ -12,9 +12,7 @@
 //! network's, and nothing here waits on anything.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
-const api = @import("../ops/api.zig");
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
-const harness = @import("../harness/harness.zig");
 const bot = @import("bot.zig");
 const sim_network = @import("sim_network.zig");
 const session_mod = @import("session.zig");

@@ -39,7 +39,6 @@ const AnimationStates = components.AnimationStates;
 const LayerState = components.AnimationLayerState;
 const Machine = machine_mod.Machine;
 const State = machine_mod.State;
-const Transition = machine_mod.Transition;
 
 /// Told each event of a state as its time comes: the character, the event's
 /// name, the state's, and the layer's (null for the `Animator`).

@@ -496,14 +496,7 @@ pub const MergeSheet = struct {
     /// and have an Esc of their own (the grid back, the drawer shut).
     pub fn takeEscape(self: *MergeSheet) void {
         if (!self.isOpen()) return;
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            const key = event.evt.key;
-            if (key.action != .down or key.code != .escape) continue;
-            event.handled = true;
-            if (!self.search.clear()) self.close();
-            return;
-        }
+        if (search_field.takeEscape() and !self.search.clear()) self.close();
     }
 
     /// The sheet in `rect` (the pane's lane grid), when it is open.

@@ -16,7 +16,6 @@ const serialization = @import("../scene/serialization.zig");
 const world_mod = @import("../ecs/world.zig");
 const ui = @import("../ui/mod.zig");
 const player_ops = @import("player_ops.zig");
-const typing_ops = @import("typing_ops.zig");
 const screen_ops = @import("screen_ops.zig");
 const Session = @import("ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.ops);

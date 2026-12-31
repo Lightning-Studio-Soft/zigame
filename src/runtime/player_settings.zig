@@ -34,7 +34,6 @@ const Action = action_map.Action;
 const ActionMap = action_map.ActionMap;
 const Binding = action_map.Binding;
 const Object = std.json.ObjectMap;
-const Option = player_options.Option;
 const Values = player_options.Values;
 
 /// Beside the save slots. No slot can be called this: a slot's name has no

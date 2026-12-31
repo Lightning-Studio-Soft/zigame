@@ -29,6 +29,7 @@ const vehicle_mod = components.vehicle_mod;
 const Collider = components.Collider;
 const JoltWorld = jolt_world.JoltWorld;
 const log = @import("../util/log.zig").scoped(.physics);
+const rotate = @import("rotate.zig").rotate;
 
 /// Everything the constraint is built from; a change rebuilds it.
 pub const Signature = struct {
@@ -276,19 +277,4 @@ pub fn dropAll(owner: *JoltWorld) void {
     var entries = owner.vehicles.valueIterator();
     while (entries.next()) |record| glue.JPC_ZG_Vehicle_Destroy(@ptrCast(owner.system), record.handle);
     owner.vehicles.clearRetainingCapacity();
-}
-
-fn rotate(rotation: math.Quat, offset: math.Vec) math.Vec {
-    const qx = rotation[0];
-    const qy = rotation[1];
-    const qz = rotation[2];
-    const qw = rotation[3];
-    const tx = 2 * (qy * offset[2] - qz * offset[1]);
-    const ty = 2 * (qz * offset[0] - qx * offset[2]);
-    const tz = 2 * (qx * offset[1] - qy * offset[0]);
-    return math.vec3(
-        offset[0] + qw * tx + (qy * tz - qz * ty),
-        offset[1] + qw * ty + (qz * tx - qx * tz),
-        offset[2] + qw * tz + (qx * ty - qy * tx),
-    );
 }

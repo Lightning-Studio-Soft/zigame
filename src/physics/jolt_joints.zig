@@ -25,7 +25,6 @@ const components = @import("../components/mod.zig");
 const types = @import("types.zig");
 const glue = @import("jolt_glue.zig");
 const jolt_world = @import("jolt_world.zig");
-const Transform = @import("../math/transform.zig").Transform;
 const world_matrices = @import("../scene/world_matrices.zig");
 const joint_mod = @import("../components/joint.zig");
 const ropes = @import("ropes.zig");
@@ -36,6 +35,7 @@ const null_entity = @import("../ecs/sparse_set.zig").null_entity;
 const Joint = components.Joint;
 const JoltWorld = jolt_world.JoltWorld;
 const log = @import("../util/log.zig").scoped(.physics);
+const rotate = @import("rotate.zig").rotate;
 
 /// Body id standing for "the world" in a signature.
 const world_body: u32 = std.math.maxInt(u32);
@@ -379,22 +379,6 @@ fn releasePair(owner: *JoltWorld, record: *Record) void {
 
 fn lanes3(value: math.Vec) [3]f32 {
     return .{ value[0], value[1], value[2] };
-}
-
-/// Rotate `offset` by the quaternion `rotation` (x, y, z, w).
-fn rotate(rotation: math.Quat, offset: math.Vec) math.Vec {
-    const qx = rotation[0];
-    const qy = rotation[1];
-    const qz = rotation[2];
-    const qw = rotation[3];
-    const tx = 2 * (qy * offset[2] - qz * offset[1]);
-    const ty = 2 * (qz * offset[0] - qx * offset[2]);
-    const tz = 2 * (qx * offset[1] - qy * offset[0]);
-    return math.vec3(
-        offset[0] + qw * tx + (qy * tz - qz * ty),
-        offset[1] + qw * ty + (qz * tx - qx * tz),
-        offset[2] + qw * tz + (qx * ty - qy * tx),
-    );
 }
 
 fn normalized(value: math.Vec) math.Vec {

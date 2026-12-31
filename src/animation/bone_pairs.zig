@@ -23,8 +23,6 @@ const limb_ik = @import("limb_ik.zig");
 const rig_mod = @import("rig.zig");
 
 const Allocator = std.mem.Allocator;
-const Quat = math.Quat;
-const Vec = math.Vec;
 const Rig = rig_mod.Rig;
 const Role = rig_mod.Role;
 const no_node = rig_mod.no_node;

@@ -3,7 +3,6 @@
 //! thousands of them, and in the name of any address. Each is answered; a few
 //! are worth a line in the log and the words in the status: one an address
 //! for the same answer, and never two within seconds.
-const std = @import("std");
 const Address = @import("transport.zig").Address;
 
 /// How long an address stays told: a player who comes back later is heard of

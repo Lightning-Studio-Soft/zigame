@@ -20,7 +20,6 @@ const picture = @import("../image/picture.zig");
 const log = @import("../util/log.zig").scoped(.terrain);
 
 const Session = ops_mod.Session;
-const Entity = @import("api.zig").Entity;
 const Allocator = std.mem.Allocator;
 const Masks = ground_rules.Masks;
 const Mask = ground_rules.Mask;

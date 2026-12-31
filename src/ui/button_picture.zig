@@ -10,7 +10,6 @@
 //! **A picture stretches with what is printed on it.** It is drawn at its
 //! smallest width; when the letters need more, everything right of the middle
 //! moves right by that much, and what is on the middle by half of it.
-const std = @import("std");
 const button_names = @import("../runtime/button_names.zig");
 
 const Mark = button_names.Mark;

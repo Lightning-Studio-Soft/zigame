@@ -52,7 +52,7 @@ fn expectContains(haystack: []const u8, needle: []const u8) !void {
 
 fn expectRefused(outcome: install.Outcome, words: []const u8) !void {
     switch (outcome) {
-        .refused => |refused| try expectContains(refused.text(), words),
+        .refused => |refused| try expectContains(refused.message(), words),
         .installed => |installed| {
             std.debug.print("installed {s}, expected a refusal saying \"{s}\"\n", .{ installed.path, words });
             allocator.free(installed.path);
@@ -90,7 +90,7 @@ test "the pinned release installs into the tools folder, flattened to <tools>/bl
     const installed = switch (outcome) {
         .installed => |done| done,
         .refused => |words| {
-            std.debug.print("refused: {s}\n", .{words.text()});
+            std.debug.print("refused: {s}\n", .{words.message()});
             return error.Refused;
         },
     };
@@ -98,8 +98,8 @@ test "the pinned release installs into the tools folder, flattened to <tools>/bl
     try expectEqual(@as(usize, 1), blender_org.calls);
     var text: [32]u8 = undefined;
     try expectEqualStrings(fixture.default_version, installed.version.text(&text));
-    try expectContains(installed.proof.text(), "SHA-256");
-    try expectContains(installed.proof.text(), "--version");
+    try expectContains(installed.proof.message(), "SHA-256");
+    try expectContains(installed.proof.message(), "--version");
     try expectEqualStrings("downloading checking unpacking verifying ", stages.items);
     // Flattened: <tools>/blender/<executable>, no top folder in between.
     const expected = try std.fs.path.join(allocator, &.{ sandbox.tools, "blender", fixture.fake_blender_name });
@@ -164,7 +164,7 @@ test "a second install replaces the first whole" {
     switch (try install.install(.{ .allocator = allocator, .io = io, .fetcher = blender_org.fetcher(), .tools_dir = sandbox.tools, .pin = pin })) {
         .installed => |installed| allocator.free(installed.path),
         .refused => |words| {
-            std.debug.print("refused: {s}\n", .{words.text()});
+            std.debug.print("refused: {s}\n", .{words.message()});
             return error.Refused;
         },
     }

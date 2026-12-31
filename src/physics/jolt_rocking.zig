@@ -7,7 +7,6 @@
 //!
 //! It is told in the component how many pushes there were, which part the
 //! last one hit and how hard: a machine that only watches rocks it the same.
-const std = @import("std");
 const math = @import("../math/vec.zig");
 const steady = @import("../math/steady.zig");
 const world_mod = @import("../ecs/world.zig");

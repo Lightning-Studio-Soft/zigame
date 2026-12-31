@@ -33,7 +33,6 @@ const Nearest = @import("../util/nearest_name.zig").Nearest;
 const Talk = @import("../components/talk.zig").Talk;
 
 const Allocator = std.mem.Allocator;
-const Value = std.json.Value;
 pub const Diag = story_json.Diag;
 pub const ParseError = story_json.Error;
 

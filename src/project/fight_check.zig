@@ -17,6 +17,7 @@ const system = @import("../fighting/system.zig");
 const gltf = @import("../assets/gltf.zig");
 const kept_clips = @import("../animation/kept_clips.zig");
 const action_map = @import("../runtime/action_map.zig");
+const labelOf = @import("layer_check.zig").labelOf;
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -322,13 +323,6 @@ fn contains(names: []const []const u8, name: []const u8) bool {
         if (std.mem.eql(u8, other, name)) return true;
     }
     return false;
-}
-
-fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
-    if (world.getName(entity)) |name| {
-        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
-    }
-    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
 }
 
 test {

@@ -7,7 +7,6 @@
 //! restore refuses it as it refuses any other.
 const std = @import("std");
 const math = @import("../math/vec.zig");
-const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
 const body_plan = @import("body_plan.zig");
 const glue = @import("jolt_glue.zig");
@@ -15,12 +14,10 @@ const jolt_skeletons = @import("jolt_skeletons.zig");
 const jolt_world = @import("jolt_world.zig");
 const state_mod = @import("state.zig");
 
-const Entity = world_mod.Entity;
 const JoltWorld = jolt_world.JoltWorld;
 const Reader = state_mod.Reader;
 const Record = jolt_skeletons.Record;
 const Writer = state_mod.Writer;
-const max_parts = body_plan.max_parts;
 
 /// Every character, by entity.
 pub fn save(self: *JoltWorld, out: *Writer) error{OutOfMemory}!void {

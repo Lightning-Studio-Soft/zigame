@@ -14,7 +14,6 @@ const join_ops = @import("join_ops.zig");
 const typing_ops = @import("typing_ops.zig");
 const player_ops = @import("player_ops.zig");
 const pad_ops = @import("pad_ops.zig");
-const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const World = world_mod.World;
 const components = @import("../components/mod.zig");

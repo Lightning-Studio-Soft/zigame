@@ -7,8 +7,6 @@
 //! idea of curl noise: R. Bridson et al., 2007). The noise is gradient noise
 //! (K. Perlin, 2002) with its slope worked out exactly. The shader's copy is
 //! in `shaders/effects_common.wgsl`; a test holds the two together.
-const std = @import("std");
-const random = @import("random.zig");
 
 const Eight = @Vector(8, f32);
 const EightBits = @Vector(8, u32);

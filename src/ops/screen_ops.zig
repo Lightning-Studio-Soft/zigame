@@ -44,7 +44,6 @@ const window_ops = @import("window_ops.zig");
 const motion_ops = @import("motion_ops.zig");
 const language_ops = @import("language_ops.zig");
 const reactions_mod = @import("../components/reactions.zig");
-const input_map = @import("../runtime/input_map.zig");
 const harness_replay = @import("../harness/replay.zig");
 const screen_files = @import("../project/screen_files.zig");
 const behaviour = @import("../project/behaviour.zig");

@@ -16,6 +16,7 @@
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const animation_layers = @import("animation_layers.zig");
+const store = @import("short_text.zig").store;
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 pub const RowsDescriptor = component_meta.RowsDescriptor;
@@ -288,13 +289,6 @@ pub const meta = component_meta.describeWithRows(AnimationStates, .{
     .category = "Animation",
     .description = "Runs an animation state machine file on this character: states that play clips or blend trees, transitions on parameters with cross-fades, and events at a time in a state.",
 }, &fields, &rows);
-
-fn store(buffer: []u8, text: []const u8) u8 {
-    const length = @min(text.len, buffer.len - 1);
-    @memcpy(buffer[0..length], text[0..length]);
-    @memset(buffer[length..], 0);
-    return @intCast(length);
-}
 
 test {
     _ = @import("animation_states_tests.zig");

@@ -36,6 +36,7 @@ const art_page_mod = @import("art_settings_page.zig");
 const window_page_mod = @import("window_settings_page.zig");
 const snap_page_mod = @import("snap_settings_page.zig");
 const kept_group = @import("kept_settings_group.zig");
+const search_field = @import("search_field.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -576,11 +577,7 @@ pub const SettingsSheet = struct {
     /// key: Escape is how a rebind is cancelled. True when the sheet should close.
     fn escaped(self: *SettingsSheet, host: Host) bool {
         if (host.input) |input| if (input.listening != null) return false;
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            const key = event.evt.key;
-            if (key.action != .down or key.code != .escape) continue;
-            event.handled = true;
+        if (search_field.takeEscape()) {
             if (self.nav.clear()) return false;
             return switch (self.page) {
                 .agent => !self.agent_page.accounts.search.clear(),

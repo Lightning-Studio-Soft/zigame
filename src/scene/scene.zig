@@ -4,7 +4,6 @@
 /// containing the scene uniforms and a dynamically-sized light array ready for GPU upload.
 /// Uses a storage buffer on the GPU side, so there is no hard cap on light count.
 const std = @import("std");
-const math = @import("../math/vec.zig");
 const zm = @import("zmath");
 const camera_mod = @import("camera/camera.zig");
 const light_mod = @import("light/light.zig");

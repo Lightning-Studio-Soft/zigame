@@ -8,7 +8,6 @@ const prefab = @import("../scene/prefab.zig");
 const serialization = @import("../scene/serialization.zig");
 const project_mod = @import("project.zig");
 const scene_files = @import("scene_files.zig");
-const story_files = @import("story_files.zig");
 const quest_control = @import("../story/quest_control.zig");
 
 const Allocator = std.mem.Allocator;

@@ -27,6 +27,7 @@ const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
+const sheet_header = @import("sheet_header.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.prefabs);
 
@@ -238,11 +239,7 @@ pub const PrefabsSheet = struct {
         theme_dvui.focusGlassOnPress(sheet);
         if (sheet.floater) |floater| self.rect = floater.data().rectScale().r;
 
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            const key = event.evt.key;
-            if (key.action != .down or key.code != .escape) continue;
-            event.handled = true;
+        while (search_field.takeEscape()) {
             if (self.dragging) {
                 self.cancelDrag();
             } else if (!self.search.clear()) return .close;
@@ -250,17 +247,8 @@ pub const PrefabsSheet = struct {
 
         const crowded = search_field.crowds(self.count);
         {
-            var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 0, .h = layout.control_height },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
-            });
+            const header = sheet_header.begin(@src(), "Prefabs");
             defer header.deinit();
-            dvui.labelNoFmt(@src(), "Prefabs", .{}, .{
-                .font = ds.fontMedium(theme.font_size_lg),
-                .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-                .gravity_y = 0.5,
-            });
             if (crowded) self.drawSearch(true) else ds.spacer(@src());
             if (ds.iconButton(@src(), "close_prefabs", ds.icons.x).tag(close_tag).variant(.ghost).size(.sm).draw()) return .close;
         }

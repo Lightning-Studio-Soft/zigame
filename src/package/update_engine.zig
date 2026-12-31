@@ -883,8 +883,6 @@ fn outcomeOf(err: anyerror) Outcome {
     };
 }
 
-const StageError = error{ Busy, SizeMismatch, DigestMismatch, NotAProgram, InsecureUrl, Cancelled };
-
 fn stageTarget(options: StageOptions, manifest: *const update.Manifest, target: update.Target, release: []const u8) !Outcome {
     const allocator = options.allocator;
     const io = options.io;

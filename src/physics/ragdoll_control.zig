@@ -2,7 +2,6 @@
 //! (docs/PHYSICS.md → "A character that falls"): find it from what carries it,
 //! name a part of it, push it, make it fall, and get it up again. The
 //! component says what is wanted; the simulation's next step does it.
-const std = @import("std");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");

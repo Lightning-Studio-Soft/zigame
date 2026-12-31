@@ -14,7 +14,6 @@ const Nearest = @import("../util/nearest_name.zig").Nearest;
 
 const Definition = definition_mod.Definition;
 const Setting = definition_mod.Setting;
-const Emitter = definition_mod.Emitter;
 const Force = definition_mod.Force;
 const Info = definition_mod.Info;
 const Color = curve_mod.Color;

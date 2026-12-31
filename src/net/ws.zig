@@ -175,7 +175,7 @@ pub const Ws = struct {
             return error.BindFailed;
         };
         errdefer self.listener.deinit(self.io);
-        self.own = resolvedLocal(self.listener.socket.address);
+        self.own = listen_address.onThisMachine(self.listener.socket.address);
         self.thread = std.Thread.spawn(.{}, listenLoop, .{self}) catch return error.SpawnFailed;
         return self;
     }
@@ -655,21 +655,6 @@ pub const Ws = struct {
 fn writeAll(io: std.Io, stream: Stream, bytes: []const u8) std.Io.Writer.Error!void {
     var writer = stream.writer(io, &.{});
     return writer.interface.writeAll(bytes);
-}
-
-/// The address a joiner on this machine connects to for a socket listening
-/// on every address: the loopback on the same port (as `udp.zig`).
-fn resolvedLocal(bound: IpAddress) IpAddress {
-    switch (bound) {
-        .ip4 => |ip4| {
-            if (std.mem.eql(u8, &ip4.bytes, &.{ 0, 0, 0, 0 })) return .{ .ip4 = .loopback(ip4.port) };
-            return bound;
-        },
-        .ip6 => |ip6| {
-            if (std.mem.allEqual(u8, &ip6.bytes, 0)) return .{ .ip6 = .loopback(ip6.port) };
-            return bound;
-        },
-    }
 }
 
 test {

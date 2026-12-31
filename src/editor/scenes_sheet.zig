@@ -26,6 +26,7 @@ const theme_dvui = @import("theme_dvui.zig");
 const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
 const drawer = @import("inspect_drawer.zig");
+const sheet_header = @import("sheet_header.zig");
 const api = @import("../ops/api.zig");
 const components = @import("../components/mod.zig");
 const Session = @import("../ops/ops.zig").Session;
@@ -357,11 +358,7 @@ pub const ScenesSheet = struct {
         // Esc: close the name field first, then forget the words, then close the
         // sheet. Taken before any widget of the sheet draws, because a focused
         // field would eat it.
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            const key = event.evt.key;
-            if (key.action != .down or key.code != .escape) continue;
-            event.handled = true;
+        while (search_field.takeEscape()) {
             if (self.renaming != null) {
                 self.renaming = null;
                 self.problem = "";
@@ -372,17 +369,8 @@ pub const ScenesSheet = struct {
 
         const crowded = search_field.crowds(self.total);
         {
-            var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 0, .h = layout.control_height },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
-            });
+            const header = sheet_header.begin(@src(), "Scenes");
             defer header.deinit();
-            dvui.labelNoFmt(@src(), "Scenes", .{}, .{
-                .font = ds.fontMedium(theme.font_size_lg),
-                .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-                .gravity_y = 0.5,
-            });
             if (crowded) self.drawSearch(true) else ds.spacer(@src());
             if (ds.iconButton(@src(), "close_scenes", ds.icons.x).tag(close_tag).variant(.ghost).size(.sm).draw()) return .close;
         }

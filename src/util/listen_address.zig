@@ -19,6 +19,16 @@ pub fn forMatch(port: u16, in_test: bool) IpAddress {
     return .{ .ip4 = if (in_test) .loopback(port) else .unspecified(port) };
 }
 
+/// The address a program on this machine reaches a socket at that is bound to
+/// `at`: the loopback on the same port where it listens on every interface
+/// (what `zigame net join 127.0.0.1:<port>` joins).
+pub fn onThisMachine(at: IpAddress) IpAddress {
+    return switch (at) {
+        .ip4 => |ip4| if (std.mem.allEqual(u8, &ip4.bytes, 0)) .{ .ip4 = .loopback(ip4.port) } else at,
+        .ip6 => |ip6| if (std.mem.allEqual(u8, &ip6.bytes, 0)) .{ .ip6 = .loopback(ip6.port) } else at,
+    };
+}
+
 /// Whether only this machine reaches a socket bound to `at`.
 pub fn isLoopback(at: IpAddress) bool {
     return switch (at) {

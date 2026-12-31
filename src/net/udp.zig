@@ -97,7 +97,7 @@ pub const Udp = struct {
         self.local = self.socket.address;
         // A socket bound to "any" answers its port but not an address a peer
         // could send to; the loopback is what "this machine" means to one.
-        self.local = resolvedLocal(self.local);
+        self.local = listen_address.onThisMachine(self.local);
         self.thread = std.Thread.spawn(.{}, readerMain, .{self}) catch return error.SpawnFailed;
         return self;
     }
@@ -220,19 +220,3 @@ pub const Udp = struct {
         }
     }
 };
-
-/// The address a peer sends to for a socket bound to the unspecified address:
-/// the loopback on the same port (what "this machine" means to a test and to
-/// `zigame net join 127.0.0.1:<port>`).
-fn resolvedLocal(bound: IpAddress) IpAddress {
-    switch (bound) {
-        .ip4 => |ip4| {
-            if (std.mem.eql(u8, &ip4.bytes, &.{ 0, 0, 0, 0 })) return .{ .ip4 = .loopback(ip4.port) };
-            return bound;
-        },
-        .ip6 => |ip6| {
-            if (std.mem.allEqual(u8, &ip6.bytes, 0)) return .{ .ip6 = .loopback(ip6.port) };
-            return bound;
-        },
-    }
-}

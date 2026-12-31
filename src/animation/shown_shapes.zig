@@ -8,7 +8,6 @@
 //! registry does not know: no digest, scene, save or packet has it, and nothing the
 //! simulation does reads it. An entity has one set for the machine: both halves of
 //! a split screen draw the same.
-const std = @import("std");
 const components = @import("../components/mod.zig");
 const ErasedStore = @import("../ecs/erased_store.zig").ErasedStore;
 const World = @import("../ecs/world.zig").World;

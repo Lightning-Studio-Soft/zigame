@@ -8,7 +8,6 @@
 //! cast spawned), when who fired it is under their `PlayerSlot`, or when it is
 //! itself. An action a lost packet held up fires later on the host than on its
 //! player's screen, so for what it made the host looks back by that much more.
-const std = @import("std");
 const ops_mod = @import("ops.zig");
 const reactions = @import("../components/reactions.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");

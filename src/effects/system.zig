@@ -20,7 +20,6 @@
 //! frame: the next new one shows what is different now (`show`).
 const std = @import("std");
 const builtin = @import("builtin");
-const curve_mod = @import("curve.zig");
 const definition_mod = @import("definition.zig");
 const settings_mod = @import("settings.zig");
 const compile_mod = @import("compile.zig");

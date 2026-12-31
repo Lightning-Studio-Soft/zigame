@@ -22,6 +22,7 @@
 //! character (its capsule), with the entity that has the `Ragdoll` as the
 //! other one.
 const std = @import("std");
+const store = @import("short_text.zig").store;
 const component_meta = @import("../ecs/component_meta.zig");
 const ActiveRagdoll = @import("active_ragdoll.zig").ActiveRagdoll;
 const world_mod = @import("../ecs/world.zig");
@@ -344,13 +345,6 @@ pub const Ragdoll = struct {
         self.rotation = clean.rotation;
         self.joints = clean.joints;
         self.joint_count = 0;
-    }
-
-    fn store(buffer: []u8, text: []const u8) u8 {
-        const length = @min(text.len, buffer.len - 1);
-        @memcpy(buffer[0..length], text[0..length]);
-        @memset(buffer[length..], 0);
-        return @intCast(length);
     }
 };
 

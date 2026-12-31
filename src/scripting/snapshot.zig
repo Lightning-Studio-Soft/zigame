@@ -34,7 +34,6 @@ const span = @import("../util/span.zig");
 const Allocator = std.mem.Allocator;
 const Lua = zlua.Lua;
 const ScriptRuntime = runtime_mod.ScriptRuntime;
-const Instance = runtime_mod.Instance;
 const Entity = runtime_mod.Entity;
 
 pub const magic: u32 = 0x534C_475A; // "ZGLS"

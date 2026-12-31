@@ -32,7 +32,6 @@ const events_mod = @import("../harness/events.zig");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const Session = ops_mod.Session;
-const World = world_mod.World;
 const Entity = world_mod.Entity;
 const Timeline = components.Timeline;
 const Talk = components.Talk;

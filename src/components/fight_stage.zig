@@ -7,7 +7,6 @@
 //! match over). The live values are written by the fighting system every
 //! frame (a HUD binds `time_left` and the wins); the match's own frame
 //! counters are runtime only.
-const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const match = @import("../fighting/match.zig");

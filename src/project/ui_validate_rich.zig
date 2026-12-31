@@ -3,7 +3,6 @@
 //! a colour that is not there is only missing on the glass.
 const std = @import("std");
 const sparse_set = @import("../ecs/sparse_set.zig");
-const components = @import("../components/mod.zig");
 const rich = @import("../ui/rich.zig");
 const strings_mod = @import("../ui/strings.zig");
 const theme_mod = @import("../ui/theme.zig");
