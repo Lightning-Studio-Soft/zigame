@@ -941,8 +941,9 @@ test "light_night: a wall close to a flame or a sign at rest has the light a tra
     // A probe right beside a flame has its light as strong as it is there. A pillar a step away took that for its own: it had an
     // almost white band as if it were a lamp, and at `low`, where no probe stood so close, the wall behind a flame was dark.
     // ⚠ Drawn as large as a small window. In a picture 320 wide the glow beside a pillar lost its top, 61 to 63 of 255 where traced it has 82, and
-    // which card it was decided whether that was more than the 20 allowed. At 1280 it has 72, and nothing is more than 12 too dark; with the fault
-    // above it is 42 at every quality. Traced in few pixels with many samples each: grain is darkness once it is shown, and with 64 all was too dark.
+    // which card it was decided whether that was more than the 20 allowed. At 1280 it has 72, and nothing is more than 12 too dark. With the fault
+    // above the wall beside the sign is 42 too dark at every quality, but the one behind the flames 17 at `high`: 20 would let that through.
+    // Traced in few pixels with many samples each: grain is darkness once it is shown, and with 64 all was too dark.
     const drawn: [2]u32, const seen: [2]u32 = .{ .{ 1280, 736 }, .{ 320, 184 } };
     var bad = false;
     var right: [2]?[]f32 = @splat(null);
