@@ -21,6 +21,7 @@ const Fake = struct {
     polls: usize = 0,
     closes: usize = 0,
     gone: bool = false,
+    retire_on_poll: bool = false,
     oversized: usize = 0,
 
     fn create(network: *wire.SimNetwork, index: u16) !*Fake {
@@ -43,9 +44,10 @@ const Fake = struct {
 
     const callbacks = Provider.Callbacks{ .poll = poll, .send = send, .receive = receive, .close = close };
 
-    fn poll(ctx: *anyopaque, _: *Provider) bool {
+    fn poll(ctx: *anyopaque, endpoint: *Provider) bool {
         const self: *Fake = @ptrCast(@alignCast(ctx));
         self.polls += 1;
+        if (self.retire_on_poll) endpoint.retire(self.handle);
         return !self.gone;
     }
 
@@ -110,7 +112,18 @@ test "provider: bounded poll, whole datagrams, fresh handles and close" {
     second.handle = try second.endpoint.accept();
     try expect(!old.eql(second.remote()));
     try expectError(error.NoSuchPeer, receiver.send(old, "stale"));
+    for (0..Provider.capacity) |_| {
+        const before_close = receiver.receive(&bytes) orelse return error.Missing;
+        try expect(before_close.from.eql(old));
+    }
     try expect(receiver.receive(&bytes) == null);
+    const fresh = second.handle;
+    second.handle = old.provider;
+    receiver.poll(); // The one final read after retirement has passed.
+    try sender.send(first.remote(), "too late");
+    receiver.poll();
+    try expect(receiver.receive(&bytes) == null);
+    second.handle = fresh;
     try receiver.send(second.remote(), "new");
     sender.poll();
     try std.testing.expectEqualStrings("new", sender.receive(&bytes).?.bytes);
@@ -188,7 +201,11 @@ fn runMatch(model: live.Model, disappear: bool) !void {
     if (disappear) {
         first.gone = true;
         _ = host.advance(0);
-    } else host.netLeave();
+    } else {
+        host.netLeave();
+        // A service can report a close before returning the final datagram.
+        second.retire_on_poll = true;
+    }
     try equal(1, first.closes);
     // A clean goodbye arrives before the timeout. Losing the service is
     // silent, so only the clock can end that match.

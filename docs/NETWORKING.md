@@ -157,8 +157,9 @@ This adds no discovery or relay service to the engine.
    connection events. Return false on permanent service loss. In `receive(ctx)` return
    one `.{ .from = handle, .bytes = message }` valid until the next call, or null when
    empty. Keep native queues bounded. In `send(ctx, handle, bytes)` send or copy the
-   whole datagram before returning. Use unreliable delivery. In `close(ctx)` release
-   all connections and queued data.
+   whole datagram before returning. Use unreliable delivery. In `close(ctx)` let
+   accepted sends, including the final goodbye, leave before releasing the
+   connections. Arrange this without blocking the session thread.
 4. Pass `endpoint.transport()` to `Live.host` or `Live.join` with null for the UDP socket.
    For a join, the destination is `.{ .provider = host_handle }` from the **joiner's**
    connection table. A host may instead put the transport into a `net.transport.Mux`
@@ -166,8 +167,10 @@ This adds no discovery or relay service to the engine.
 
 Each session update polls once before draining. The adapter reads at most 256 messages
 per frame and holds at most 256. It stops reading when full. It rejects sends over
-1,200 bytes and drops oversized receives whole. Retired handles can neither send nor
-deliver queued data. `Live.destroy` sends goodbye before closing. Failed poll closes
+1,200 bytes and drops oversized receives whole. Retirement stops sends immediately.
+The adapter accepts final packets from up to 32 retiring connections during one
+poll. Those and already queued packets keep the old handle, never a new one.
+`Live.destroy` sends goodbye before closing. Failed poll closes
 only that provider, and silent peers time out as on UDP. Close the endpoint yourself
 if setup fails. A second close does nothing.
 
