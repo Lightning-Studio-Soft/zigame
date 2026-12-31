@@ -1,0 +1,176 @@
+//! The standalone player's optional desktop service. Only the game maker
+//! supplies the runtime. No SDK, import library or generated bindings.
+const std = @import("std");
+const builtin = @import("builtin");
+const config = @import("../project/steam_settings.zig");
+const Library = @import("library.zig").Library;
+const Session = @import("../ops/ops.zig").Session;
+const log = @import("../util/log.zig").scoped(.net);
+
+/// Only compiled into a player built with -Dsteam=true.
+pub const enabled = config.enabled;
+
+/// A script gets a copy of these values, never a library pointer.
+pub const Info = struct {
+    reason: ?[]const u8 = "Steam is not configured for this game",
+    id: [20]u8 = undefined,
+    id_len: usize = 0,
+    name: [128]u8 = undefined,
+    name_len: usize = 0,
+};
+
+// Flat C exports. Requiring the versioned accessors before init checks
+// the ABI we actually call, rather than guessing from a filename.
+const Interface = *anyopaque;
+const Access = *const fn () callconv(.c) ?Interface;
+const Action = *const fn () callconv(.c) void;
+const Api = struct {
+    SteamAPI_InitFlat: *const fn (*[1024]u8) callconv(.c) c_int,
+    SteamAPI_Shutdown: Action,
+    SteamAPI_RunCallbacks: Action,
+    SteamAPI_SteamUser_v023: Access,
+    SteamAPI_SteamFriends_v018: Access,
+    SteamAPI_SteamUtils_v010: Access,
+    SteamAPI_ISteamUtils_GetAppID: *const fn (Interface) callconv(.c) u32,
+    SteamAPI_ISteamUser_GetSteamID: *const fn (Interface) callconv(.c) u64,
+    SteamAPI_ISteamFriends_GetPersonaName: *const fn (Interface) callconv(.c) ?[*:0]const u8,
+
+    fn load(lib: *Library) !Api {
+        var api: Api = undefined;
+        inline for (@typeInfo(Api).@"struct".field_names) |name| {
+            @field(api, name) = lib.lookup(@FieldType(Api, name), name) orelse return error.Incompatible;
+        }
+        return api;
+    }
+};
+
+/// The game window owns a single client. Start before on_start and stop
+/// before leaving the window, including when starting the game fails.
+pub const Client = struct {
+    info: Info = .{},
+    lib: ?Library = null,
+    api: Api = undefined,
+
+    /// One attempt on entering play. No retries or repeated warnings per frame.
+    pub fn start(self: *Client, session: *Session) void {
+        if (!session.interactive_play or session.agent_run) return;
+        if (session.scripts) |scripts| scripts.steam_info = &self.info;
+        self.open(session) catch |err| {
+            const reason: []const u8 = switch (err) {
+                error.InvalidSettings => "Check the Steam App ID in project.json",
+                error.InvalidDirectory, error.PathEscapesProject => "The Steam directory must be inside the project",
+                error.NotTrusted => "The project is not trusted to load Steam",
+                error.Incompatible => "This Steam runtime version is incompatible",
+                error.WrongApp => "Steam started a different App ID",
+                error.NoClient => "The Steam client is not running",
+                error.NoUser => "Steam has no current player",
+                error.LoadFailed, error.FileNotFound, error.NotDir => "The Steam runtime is missing or cannot be loaded",
+                else => "Steam could not start",
+            };
+            self.info = .{ .reason = reason };
+            log.info("{s}. Continuing offline.", .{reason});
+        };
+    }
+
+    fn open(self: *Client, session: *Session) !void {
+        var arena = std.heap.ArenaAllocator.init(session.host_allocator);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+        const settings = try config.read(scratch, session.project.manifest_text) orelse return;
+        if (!session.trusted) return error.NotTrusted;
+        var exe_dir: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const path = if (settings.path) |rel| path: {
+            const file = try session.project.resolve(scratch, rel);
+            // A link must stay under the project too. Load the resolved file.
+            const canonical = try std.Io.Dir.cwd().realPathFileAlloc(session.io, file, scratch);
+            break :path try session.project.resolve(scratch, canonical);
+        } else path: {
+            const len = try std.process.executableDirPath(session.io, &exe_dir);
+            break :path try std.fs.path.join(scratch, &.{ exe_dir[0..len], config.file_name });
+        };
+        try self.connect(path, settings.app_id);
+    }
+
+    fn connect(self: *Client, path: []const u8, app_id: u32) !void {
+        var lib = try Library.open(path);
+        errdefer lib.close();
+        const api = try Api.load(&lib);
+        var message: [1024]u8 = undefined;
+        switch (try initForApp(api, app_id, &message)) {
+            0 => {},
+            2 => return error.NoClient,
+            3 => return error.Incompatible,
+            else => return error.InitFailed,
+        }
+        errdefer api.SteamAPI_Shutdown();
+        const utils = api.SteamAPI_SteamUtils_v010() orelse return error.Incompatible;
+        if (api.SteamAPI_ISteamUtils_GetAppID(utils) != app_id) return error.WrongApp;
+        const user = api.SteamAPI_SteamUser_v023() orelse return error.Incompatible;
+        const friends = api.SteamAPI_SteamFriends_v018() orelse return error.Incompatible;
+        const id = api.SteamAPI_ISteamUser_GetSteamID(user);
+        if (id == 0) return error.NoUser;
+        const name = api.SteamAPI_ISteamFriends_GetPersonaName(friends) orelse return error.NoUser;
+        var len: usize = 0;
+        while (len < self.info.name.len and name[len] != 0) : (len += 1) {}
+        if (len == self.info.name.len or !std.unicode.utf8ValidateSlice(name[0..len])) return error.NoUser;
+        @memcpy(self.info.name[0..len], name[0..len]);
+        self.info.name_len = len;
+        self.info.id_len = (try std.fmt.bufPrint(&self.info.id, "{d}", .{id})).len;
+        self.api = api;
+        self.lib = lib;
+        self.info.reason = null;
+    }
+
+    /// Once per display frame, even when paused or catching up on ticks.
+    pub fn pump(self: *Client) void {
+        if (self.lib != null) self.api.SteamAPI_RunCallbacks();
+    }
+
+    /// Detach scripts first. No SDK call may follow unloading.
+    pub fn stop(self: *Client, session: *Session) void {
+        if (session.scripts) |scripts| scripts.steam_info = null;
+        if (self.lib) |*lib| {
+            self.api.SteamAPI_Shutdown();
+            lib.close();
+        }
+        self.* = .{};
+    }
+};
+
+// InitFlat has no App ID argument. Keep Steam's launch context when present.
+// For a direct launch supply the project's ID only during initialization,
+// then verify the actual app through ISteamUtils before exposing any identity.
+fn initForApp(api: Api, app_id: u32, message: *[1024]u8) !c_int {
+    var buffer: [11]u8 = undefined;
+    const number = try std.fmt.bufPrintZ(&buffer, "{d}", .{app_id});
+    const added = try hint("SteamAppId", number);
+    defer if (added) clear("SteamAppId");
+    const game = try hint("SteamGameId", number);
+    defer if (game) clear("SteamGameId");
+    return api.SteamAPI_InitFlat(message);
+}
+
+extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
+extern "c" fn unsetenv([*:0]const u8) c_int;
+extern "kernel32" fn GetEnvironmentVariableA([*:0]const u8, ?[*]u8, u32) callconv(.winapi) u32;
+extern "kernel32" fn SetEnvironmentVariableA([*:0]const u8, ?[*:0]const u8) callconv(.winapi) i32;
+
+fn hint(key: [:0]const u8, value: [:0]const u8) !bool {
+    if (comptime builtin.os.tag == .windows) {
+        if (GetEnvironmentVariableA(key, null, 0) != 0) return false;
+        if (SetEnvironmentVariableA(key, value) == 0) return error.Environment;
+    } else {
+        if (std.c.getenv(key) != null) return false;
+        @import("../util/libc_environ.zig").detach();
+        if (setenv(key, value, 0) != 0) return error.Environment;
+    }
+    return true;
+}
+
+fn clear(key: [:0]const u8) void {
+    if (comptime builtin.os.tag == .windows) {
+        _ = SetEnvironmentVariableA(key, null);
+    } else {
+        _ = unsetenv(key);
+    }
+}

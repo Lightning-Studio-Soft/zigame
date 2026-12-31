@@ -2028,6 +2028,7 @@ and join without a script, and who may open a connection are docs/NETWORKING.md:
 | `zigame.net.leave()` | leave the match |
 | `zigame.net.state()` | how the match stands: `"offline"`, `"joining"`, `"waiting"` for players, `"playing"`, `"refused"` or `"stopped"` |
 | `zigame.net.note()` | the match's last words, for a player to read (which side has to update the game, who left), or `nil` |
+| `zigame.net.steam()` | Only in a [Steam build](NETWORKING.md#optional-steam-runtime). Returns `ready` and either the local player's `id` (decimal string) and `name` or an offline `reason`. Check that the function exists first. |
 | `zigame.net.is_networked()` / `zigame.net.is_host()` | whether there is a match, running or not, and whether this side decides (true offline) |
 | `zigame.net.role()` | `"offline"`, `"host"` or `"client"` |
 | `zigame.net.model()` | the match's netcode (`"state_sync"`…), or `nil` offline |

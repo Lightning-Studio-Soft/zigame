@@ -174,6 +174,48 @@ if setup fails. A second close does nothing.
 `net_status` prints `provider:42` for a local handle. It is neither an account number
 nor an address another process can use. No handle travels in the channel header.
 
+### Optional Steam runtime
+
+Build the desktop player with `tools/zig build zigame -Dsteam=true -Doptimize=ReleaseFast`.
+The standard build has no Steam integration. This option provides startup, callbacks
+and the local player's identity. Invites and relayed matches are separate features.
+
+1. The game maker accepts Valve's [SDK access agreement](https://partner.steamgames.com/documentation/sdk_access_agreement)
+   and downloads the [Steamworks SDK](https://partner.steamgames.com/doc/sdk).
+   Keep it outside the engine. Check your own distribution terms and the
+   [licences of your dependencies](https://partner.steamgames.com/doc/sdk/uploading/distributing_opensource).
+2. Supply only the matching runtime from `redistributable_bin` with your game.
+   Use `steam_api64.dll` (32-bit Windows uses `steam_api.dll`), `libsteam_api.so`
+   or `libsteam_api.dylib`. The loader needs InitFlat and User 023, Friends 018
+   and Utils 010. It checks their exports before starting and checks the App ID
+   afterwards. No SDK file is in zigame or downloaded by the build.
+3. Add `"steam": {"app_id": 12345}` to `project.json`, replacing 12345 with
+   your App ID. Put the runtime beside the game executable or add
+   `"directory": "runtime"` inside `steam` to use that project folder instead.
+   Include the file yourself when packaging. Use forward slashes. No system
+   library search is made for the runtime.
+4. Run a trusted game in its own window. Prefer launching through Steam. For
+   a direct launch the player supplies missing SteamAppId and SteamGameId
+   environment values during initialization. Valve also describes a development
+   fallback, [steam_appid.txt](https://partner.steamgames.com/doc/sdk/api).
+   Never ship that file.
+
+The window runs callbacks once per frame. A missing or incompatible runtime gives
+one log line and the game continues offline. Scripts can read the startup result
+without trying to connect. Keep account data out of the simulation and logs.
+
+```lua
+local steam = zigame.net.steam and zigame.net.steam()
+if steam and steam.ready then
+    -- steam.name and steam.id (a decimal string) belong to this player.
+elseif steam then
+    -- steam.reason explains why this session is offline.
+end
+```
+
+To test without Steam, run `tools/zig build test:core -Dsteam=true -Dtest-filter=steam_tests`.
+The test builds its own shared library.
+
 ## Channels
 
 `channel.Channel` is one peer link. Every packet carries a 24-byte header — magic `ZGNT`,

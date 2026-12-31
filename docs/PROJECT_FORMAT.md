@@ -387,6 +387,10 @@ Windows once zipped. So do the detail levels and compressed textures that a buil
 
 ### Network
 
+For a desktop player built with `-Dsteam=true`, the optional top-level
+`steam` object names the App ID and runtime directory. See
+[Optional Steam runtime](NETWORKING.md#optional-steam-runtime).
+
 `net` is **how the game plays over the network**: lockstep's tick rate (docs/NETWORKING.md →
 "The lockstep tick rate"), what a state-sync host tells each client (→ "Who is told") and how it judges
 their players' blows (→ "Fair hits"). Each is optional:

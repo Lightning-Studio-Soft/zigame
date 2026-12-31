@@ -1,0 +1,51 @@
+//! A test double with counters. No client, account or network.
+var result: c_int = 0;
+var starts: u32 = 0;
+var frames: u32 = 0;
+var stops: u32 = 0;
+var token: u8 = 0;
+
+export fn testResult(value: c_int) void {
+    result = value;
+}
+
+export fn testCounts() u32 {
+    return starts * 10000 + frames * 100 + stops;
+}
+
+export fn SteamAPI_InitFlat(_: *[1024]u8) c_int {
+    starts += 1;
+    return result;
+}
+
+export fn SteamAPI_RunCallbacks() void {
+    frames += 1;
+}
+
+export fn SteamAPI_Shutdown() void {
+    stops += 1;
+}
+
+export fn SteamAPI_SteamUtils_v010() *anyopaque {
+    return &token;
+}
+
+export fn SteamAPI_SteamUser_v023() *anyopaque {
+    return &token;
+}
+
+export fn SteamAPI_SteamFriends_v018() *anyopaque {
+    return &token;
+}
+
+export fn SteamAPI_ISteamUtils_GetAppID(_: *anyopaque) u32 {
+    return 12345;
+}
+
+export fn SteamAPI_ISteamUser_GetSteamID(_: *anyopaque) u64 {
+    return 9007199254740993;
+}
+
+export fn SteamAPI_ISteamFriends_GetPersonaName(_: *anyopaque) [*:0]const u8 {
+    return "Player One";
+}

@@ -483,6 +483,7 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "model", luaNetModel);
     setFn(lua, "state", luaNetState);
     setFn(lua, "note", luaNetNote);
+    if (comptime @import("../project/steam_settings.zig").enabled) setFn(lua, "steam", luaSteam);
     setFn(lua, "local_slot", luaNetLocalSlot);
     setFn(lua, "peer_count", luaNetPeerCount);
     setFn(lua, "rtt", luaNetRtt);
@@ -5661,6 +5662,28 @@ fn luaNetState(lua: *Lua) i32 {
 fn luaNetNote(lua: *Lua) i32 {
     const note = netInfoOf(ScriptRuntime.fromState(lua)).note;
     if (note.len == 0) lua.pushNil() else _ = lua.pushString(note);
+    return 1;
+}
+
+fn luaSteam(lua: *Lua) i32 {
+    const info = ScriptRuntime.fromState(lua).steam_info;
+    lua.createTable(0, 4);
+    lua.pushBoolean(info != null and info.?.reason == null);
+    lua.setField(-2, "ready");
+    if (info) |current| {
+        if (current.reason) |reason| {
+            _ = lua.pushString(reason);
+            lua.setField(-2, "reason");
+        } else {
+            _ = lua.pushString(current.id[0..current.id_len]);
+            lua.setField(-2, "id");
+            _ = lua.pushString(current.name[0..current.name_len]);
+            lua.setField(-2, "name");
+        }
+    } else {
+        _ = lua.pushString("Steam is inactive in this session");
+        lua.setField(-2, "reason");
+    }
     return 1;
 }
 

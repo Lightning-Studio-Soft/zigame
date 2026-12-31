@@ -819,6 +819,7 @@ fn hasPrebuilt(allocator: Allocator, io: std.Io, project_root: []const u8) bool 
 
 test {
     _ = @import("native_tests.zig");
+    _ = @import("steam_tests.zig");
     // Reached only through `native.library`, so referenced here or its
     // tests never run (AGENTS.md -> conventions).
     _ = @import("library_tests.zig");

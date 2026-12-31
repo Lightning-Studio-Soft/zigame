@@ -1321,7 +1321,10 @@ fn rows(comptime keys: Keys) []const Feature {
             .key = "online",
             .name = "Online multiplayer",
             .area = .players,
-            .what = "Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts it, no server needed; over the internet the host's router has to let the others in. All need the same version; who joins with another is told who has to update. No accounts, lobbies, matchmaking, leaderboards or chat.",
+            .what = if (@import("steam_settings.zig").enabled)
+                "Up to 8 players, or 16 in state sync. One of you hosts on a reachable address. A trusted game can read the current Steam player's name and ID. Steam invites and relayed matches are not available yet."
+            else
+                "Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts it, no server needed; over the internet the host's router has to let the others in. All need the same version; who joins with another is told who has to update. No accounts, lobbies, matchmaking, leaderboards or chat.",
             .how = "Ask the agent to make the game ready for it, and try it on one computer first. In a terminal, zigame net host <project> opens a match on your computer and zigame net join <project> <address>:<port> joins it; zigame serve <project> is for a server of your own.",
             .needs = &.{.agent},
             .ask = "Make this a game for four players over the internet, and test it.",

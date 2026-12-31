@@ -129,6 +129,8 @@ pub fn build(b: *std.Build) void {
     // looks, after ZIGAME_ZIG and `zig/` beside zigame.
     const native_build = b.addOptions();
     native_build.addOption([]const u8, "zig_exe", b.graph.zig_exe);
+    const steam = b.option(bool, "steam", "Allow trusted desktop games to use a separately supplied Steam runtime") orelse false;
+    native_build.addOption(bool, "steam", steam);
 
     const shader_files = b.option(bool, "shader-files", "Work on the engine's shaders: zigame uses the files of the folder ZIGAME_SHADERS names wherever they differ from the ones built in, so an edit needs no new build (docs/RENDERING.md -> \"Shaders from disk\"). Not for a release") orelse false;
     if (shader_files and released) std.debug.panic("-Dshader-files is for working on the engine: a release has the shaders it was built with", .{});
@@ -431,6 +433,7 @@ pub fn build(b: *std.Build) void {
         });
         mac_deps.addTo(mac_mod);
         mac_mod.addOptions("stand_in", standIn(b, mac_target, optimize, null));
+        if (steam) steamFixture(b, mac_mod, mac_target);
         // With the runner `zig build test` uses on a Mac, so the check covers it too.
         const mac_tests = b.addTest(.{ .name = "core-aarch64-macos", .root_module = mac_mod, .test_runner = sharding.testRunner() });
         const mac_step = b.step("mac-check", "Compile and link the core tier's tests for aarch64-macos without running them (no Mac, no Apple SDK)");
@@ -597,6 +600,7 @@ pub fn build(b: *std.Build) void {
     core_deps.addTo(test_mod);
     const stand_in = standIn(b, target, optimize, use_llvm);
     test_mod.addOptions("stand_in", stand_in);
+    if (steam) steamFixture(b, test_mod, target);
     const unit_tests = b.addTest(.{
         .root_module = test_mod,
         .filters = test_filters,
@@ -675,6 +679,7 @@ pub fn build(b: *std.Build) void {
         });
         core_deps.addTo(full_test_mod);
         full_test_mod.addOptions("stand_in", stand_in);
+        if (steam) steamFixture(b, full_test_mod, target);
         // engine.zig re-exports dvui + dvui_ds, so the full test build needs them.
         if (gpu) |g| g.addTo(full_test_mod);
         ufbxModules(b, target, optimize).addTo(full_test_mod);
@@ -749,6 +754,21 @@ fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     const place = b.addOptions();
     place.addOptionPath("exe", exe.getEmittedBin());
     return place;
+}
+
+// Only test modules can see the fixture. Embed it so a cross-built test can
+// run on another machine without access to the build tree.
+fn steamFixture(b: *std.Build, tests: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+    const fake = b.addLibrary(.{
+        .name = "test-service",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/steam/service.zig"),
+            .target = target,
+            .optimize = .ReleaseSmall,
+        }),
+    });
+    tests.addAnonymousImport("steam_fixture", .{ .root_source_file = fake.getEmittedBin() });
 }
 
 /// **A test binary run as several processes at once** (docs/TESTING.md ->

@@ -1,0 +1,145 @@
+//! The only runtime these tests load is built from tests/steam/service.zig.
+const std = @import("std");
+const service = @import("steam.zig");
+const config = @import("../project/steam_settings.zig");
+const trust = @import("../project/trust.zig");
+const Library = @import("library.zig").Library;
+const Session = @import("../ops/ops.zig").Session;
+const game = @import("../net/test_project.zig");
+const allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const equal = std.testing.expectEqual;
+const strings = std.testing.expectEqualStrings;
+const relative = "runtime/" ++ config.file_name;
+const valid = "{\"app_id\":12345,\"directory\":\"runtime\"}";
+
+test "Steam settings: only a positive App ID and a project directory" {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    try expect(try config.read(scratch, "{}") == null);
+    const beside = (try config.read(scratch, "{\"steam\":{\"app_id\":12345}}")).?;
+    try equal(12345, beside.app_id);
+    try expect(beside.path == null);
+    const within = (try config.read(scratch, "{\"steam\":" ++ valid ++ "}")).?;
+    try strings(relative, within.path.?);
+    for ([_][]const u8{ "0", "-1", "4294967296", "2.5", "\"5\"", "false" }) |value| {
+        const text = try std.fmt.allocPrint(scratch, "{{\"steam\":{{\"app_id\":{s}}}}}", .{value});
+        try std.testing.expectError(error.InvalidSettings, config.read(scratch, text));
+    }
+    for ([_][]const u8{ "../bin", "/tmp", "C:/bin", "bin\\u0000more", "bin/../../other" }) |value| {
+        const text = try std.fmt.allocPrint(scratch, "{{\"steam\":{{\"app_id\":1,\"directory\":\"{s}\"}}}}", .{value});
+        try std.testing.expectError(error.InvalidDirectory, config.read(scratch, text));
+    }
+}
+
+fn checkLua(session: *Session, source: []const u8, text: []const u8) !void {
+    const answer = try session.ops().eval(allocator, .{ .source = source, .allow_writes = true });
+    defer Session.freeEvalResult(allocator, answer);
+    try strings("", answer.err);
+    try strings(text, answer.value);
+}
+
+test "Steam loader: absent runtime leaves the game playable and explains why to Lua" {
+    var project = try game.create();
+    defer project.deinit();
+    const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false });
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try session.project.setManifestKey(allocator, "steam", valid);
+    if (comptime !service.enabled) {
+        try checkLua(session, "zigame.net.steam", "nil");
+        return;
+    }
+    session.interactive_play = true;
+    var client = service.Client{};
+    client.start(session);
+    defer client.stop(session);
+    try checkLua(session, "zigame.net.steam().ready", "false");
+    try checkLua(session, "zigame.net.steam().reason", "\"The Steam runtime is missing or cannot be loaded\"");
+    try session.ops().setPlayState(.playing);
+    for (0..4) |_| {
+        client.pump();
+        _ = session.advance(1.0 / 60.0);
+    }
+    try equal(4, session.frame);
+}
+
+test "Steam loader: trust covers the library bytes and a replacement asks again" {
+    if (comptime !service.enabled) return error.SkipZigTest;
+    var project = try game.create();
+    defer project.deinit();
+    const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false, .trusted = false });
+    defer session.deinit();
+    try session.project.setManifestKey(allocator, "steam", valid);
+    try session.project.writeFile(relative, "not a library");
+    var before = try trust.scan(allocator, std.testing.io, project.root);
+    defer before.deinit();
+    try expect(before.count(.native_code) > 0);
+    try session.project.writeFile(relative, @embedFile("steam_fixture"));
+    var after = try trust.scan(allocator, std.testing.io, project.root);
+    defer after.deinit();
+    try expect(!std.mem.eql(u8, &before.digest, &after.digest));
+    session.interactive_play = true;
+    var client = service.Client{};
+    client.start(session);
+    defer client.stop(session);
+    try expect(client.lib == null);
+    try strings("The project is not trusted to load Steam", client.info.reason.?);
+}
+
+test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch and shutdown" {
+    if (comptime !service.enabled) return error.SkipZigTest;
+    var project = try game.create();
+    defer project.deinit();
+    const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false });
+    defer session.deinit();
+    try session.loadDefaultScene();
+    try session.project.setManifestKey(allocator, "steam", valid);
+    try session.project.writeFile(relative, @embedFile("steam_fixture"));
+    const path = try session.project.resolve(allocator, relative);
+    defer allocator.free(path);
+    // Keep the counters alive through each close.
+    var observer = try Library.open(path);
+    defer observer.close();
+    const counts = observer.lookup(*const fn () callconv(.c) u32, "testCounts").?;
+    const result = observer.lookup(*const fn (c_int) callconv(.c) void, "testResult").?;
+    var client = service.Client{};
+    defer client.stop(session);
+    client.start(session);
+    session.interactive_play = true;
+    session.agent_run = true;
+    client.start(session);
+    session.agent_run = false;
+    try equal(0, counts());
+    client.start(session);
+    try expect(client.lib != null);
+    try checkLua(session, "zigame.net.steam().ready", "true");
+    try checkLua(session, "zigame.net.steam().id", "\"9007199254740993\"");
+    try checkLua(session, "zigame.net.steam().name", "\"Player One\"");
+    for (0..3) |_| client.pump();
+    try equal(10300, counts());
+    client.stop(session);
+    client.pump();
+    client.stop(session);
+    try equal(10301, counts());
+    try checkLua(session, "zigame.net.steam().ready", "false");
+
+    result(3);
+    client.start(session);
+    try strings("This Steam runtime version is incompatible", client.info.reason.?);
+    client.pump();
+    client.stop(session);
+    try equal(20301, counts());
+    result(2);
+    client.start(session);
+    try strings("The Steam client is not running", client.info.reason.?);
+    client.stop(session);
+    try equal(30301, counts());
+    result(0);
+    try session.project.setManifestKey(allocator, "steam", "{\"app_id\":777,\"directory\":\"runtime\"}");
+    client.start(session);
+    try strings("Steam started a different App ID", client.info.reason.?);
+    try expect(client.lib == null);
+    try equal(40302, counts());
+}

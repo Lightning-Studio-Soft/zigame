@@ -30,6 +30,7 @@ const std = @import("std");
 const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const platform = @import("../platform/window_sdl3.zig");
+const steam = @import("../native/steam.zig");
 const system_voice = @import("../platform/system_voice.zig");
 const device_mod = @import("../gpu/device.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
@@ -467,6 +468,9 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     // join a match when the project is trusted (`net_ops.gameNetworkRefusal`);
     // the headless loop never does.
     session.interactive_play = options.watch == null;
+    var service: if (steam.enabled) steam.Client else void = if (steam.enabled) .{} else {};
+    if (comptime steam.enabled) service.start(session);
+    defer if (comptime steam.enabled) service.stop(session);
     // People hold the controllers, so a local match begins on the join screen.
     session.local_people = options.watch == null;
     if (options.watch) |recording| {
@@ -519,6 +523,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     defer typing.deinit(session);
 
     while (true) {
+        if (comptime steam.enabled) service.pump();
         var parts: [FramePacing.part_count]u64 = @splat(0);
         // The frame's own span, top of the loop to after its present: the
         // time between two presents, split into exactly the parts below.
