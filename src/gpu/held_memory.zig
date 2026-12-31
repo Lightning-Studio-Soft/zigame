@@ -4,9 +4,9 @@
 //!
 //! A walk over the renderer's own textures and buffers, made when somebody
 //! asks: a game nobody asks about pays nothing for it. The sizes are what each
-//! handle says of itself. Every part that keeps one is named here by hand, and
-//! `held_memory_tests.zig` counts them against what the device says is alive:
-//! a part added to the renderer and not to this file fails there.
+//! handle says of itself. Every part that keeps one is named here by hand:
+//! `held_memory_names_tests.zig` finds a field of the renderer's that isn't, and
+//! `held_memory_tests.zig` counts them against what the device says is alive.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const dvui = @import("dvui");
@@ -701,5 +701,6 @@ fn relative(root: []const u8, path: []const u8) []const u8 {
 }
 
 test {
+    _ = @import("held_memory_names_tests.zig");
     _ = @import("held_memory_tests.zig");
 }
