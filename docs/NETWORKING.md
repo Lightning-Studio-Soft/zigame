@@ -166,7 +166,9 @@ This adds no discovery or relay service to the engine.
    connection table. A host may instead put the transport into a `net.transport.Mux`
    beside its sockets. Keep the mux in place too. See `src/net/provider_tests.zig`.
 
-Each session update polls once before draining. The adapter reads at most 256 messages
+`Live.advance` polls once per frame before draining. A host driving `NetSession`
+directly calls `transport.poll()` once before its first update each frame.
+The adapter reads at most 256 messages
 per frame and holds at most 256. It stops reading when full. It rejects sends over
 1,200 bytes and drops oversized receives whole. Retirement stops sends immediately.
 The adapter accepts final packets from up to 32 retiring connections during one

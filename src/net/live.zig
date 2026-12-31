@@ -512,6 +512,9 @@ pub const Live = struct {
         self.now_ms += real_seconds * 1000;
         const now_ms = self.netNow();
         self.net.setTick(if (self.driver) |*driver| driver.nextTick() else 0);
+        // A script can flush edits again within this frame. Only the
+        // frame boundary polls the provider and fills its bounded queue.
+        self.net.transport.poll();
         self.net.update(now_ms) catch |err| {
             log.warn("net: update failed ({s})", .{@errorName(err)});
         };

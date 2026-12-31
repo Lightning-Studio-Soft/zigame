@@ -199,6 +199,7 @@ fn runMatch(model: live.Model, disappear: bool) !void {
             try client.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
         }
         _ = host.advance(1.0 / 60.0);
+        if (frame == 128 and model == .rollback) try host.net_live.?.net.update(host.net_live.?.netNow());
         _ = client.advance(1.0 / 60.0);
         network.advanceMicros(16_667);
     }
