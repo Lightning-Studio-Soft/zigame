@@ -4991,9 +4991,22 @@ the camera's side of it. It takes the eight probes around the point, each by how
     cupboard five metres away was 42 of 255 too light with that one's light. When this went back to a narrower part for whoever sets off,
     and out again once they stood, the wall behind a plant six metres away got lighter by 36 for who walked away from it, and dark again
     while they stood there.
-  - ⚠ An end moves only while somebody walks, along with them, and half as fast again at most while it catches up; the slower the steeper it
+  - ⚠ For who walks an end moves along with them, and half as fast again at most while it catches up; the slower the steeper it
     is. So however they move and however often a picture comes, no place comes in or goes out much faster than who walks up to it would see.
-    It never goes by the time: for who stands nothing moves. A camera that shakes by a hand's breadth or two doesn't walk (`nods`).
+    A camera that shakes by a hand's breadth or two doesn't walk (`nods`).
+  - ⚠ Only on a side they leave does an end come in, so that the grid may follow them. On all sides alike, who set off lost up to half of the finer
+    light over a metre of what they walked towards.
+  - **While somebody stands the ends go out to all that the grid has**, so slowly that a place takes over three seconds for its light (`creep`), and after
+    some ten seconds they lie as for who comes from nowhere. Without that, who had walked five metres and stood there had other light than
+    who came straight there, for good: the shadow on the wall beside a bookshelf was gone, by 43 of 255.
+    ⚠ Who is moved in some pictures only stands in none of the others: a network match goes on 60 times a second and is drawn 144 times. The end
+    that was to come in went out in those, and who walked backwards came out of the grid (`pause`).
+    ⚠ And the grid goes back to the middle then. For who walks aside it lies up to three steps behind, for on both sides one sees where it ends:
+    it may follow only once the end they leave has come in, and on the side they go to the finer light is three and a half metres short.
+    ⚠ For who stands nothing gives way in the first three seconds (`patience`), and behind their back the ends go out at once: who looked round
+    for a second found a bookshelf 41 of 255 lighter, and its shadow took six seconds to come back. Who has just come doesn't wait: after a run
+    that shadow still wasn't there ten seconds later. And only the end comes in there, never all of the finer light with it.
+    ⚠ At rest no end goes out farther than who walks away from there has it: who went backwards, stood and went on came out of the grid behind.
   - ⚠ The grid moves a whole step at once, and only once nobody asks for what it gives up there, unless that lies behind who looks. When it
     moved sooner its end jumped by up to four metres for who went backwards slowly, aside or down on their knees.
   - **It stays behind for who goes away from what they look at** (`stays`), up to three steps more than it has to, and half as much for who
@@ -5001,13 +5014,15 @@ the camera's side of it. It takes the eight probes around the point, each by how
     Whoever turns right round there has as much of it as always again after some eight steps of the grid.
   - ⚠ Who leaps has not gone there: the ends are there with them at once, as for who comes from nowhere. At the pace of somebody who walks, after
     a leap of four metres that nobody had called a cut, the finest grid ended half a metre too near for good, and under a sofa it was up to 7 of
-    255 lighter than for who came straight there. A leap is more than a metre and a half from one picture to the next and three times as far as
-    in all but one of the four before: by the metres alone, a fast car leaps in every picture.
+    255 lighter than for who came straight there. A leap is more than three metres from one picture to the next and three times as far as in all
+    but one of the four before: by the metres alone, a fast car leaps in every picture, and at one and a half metres a dash of fifty metres a
+    second was a leap at thirty pictures a second and none at sixty.
     The world's origin moves without anybody going, and takes the ends along.
-  - ⚠ Who dashes, five metres within a tenth of a second, makes no leap, and the ends lagged three to four metres behind: in a hall of torches
-    a pillar's shadow was 22 of 255 too light for who stood there afterwards. Once they have stood still for two pictures the grid and its ends
-    lie as for who comes from nowhere. ⚠ Along each axis by itself, and not where the grid lags on the side they look at: who dashed backwards
-    has more of the finer light there than who comes from nowhere, and keeps it.
+  - ⚠ **The way of one picture is gone in stretches of five centimetres** (`stretch`), the ends and the grid by turns. An end stops at what the
+    grid has, and the grid comes after it: at one go, whoever stopped lost as much of the finer light for good as the last pictures were long.
+    After a dash of five metres it ended up to four metres nearer than after a walk, and it hung on the pictures a second and on how somebody
+    stops: in a hall of torches a pillar's shadow was 22 of 255 too light. Now only the way counts: at 8 to 75 metres a second, at 30 to 240
+    pictures a second, with a hard stop, braking or gliding, the ends lie within 15 centimetres of where a walk the same way leaves them.
   - ⚠ In the picture of the light each texel in between asks both grids. Asking one of the two, by its place among the sixteen that share their
     light, is cheaper, but what they find only adds up where all sixteen lie on one surface and none has its light from the picture before: a
     strip of floor before a post was off by 11 of 255, and the wall beside a sofa changed by 9 within a tenth of a second for who sets off

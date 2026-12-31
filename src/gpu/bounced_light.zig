@@ -602,6 +602,7 @@ pub const Field = struct {
         const rounds: u32 = if (film and passed > 1) @intFromFloat(@round(@min(passed, most_between))) else 1;
         // Where the scene's time stands still, as in a game that is paused, the light goes on all the same.
         self.probes.passes = if (passed > 0) @intFromFloat(@max(@round(@min(passed / @as(f32, @floatFromInt(rounds)), most_between) * 1000 / window_rate), 1)) else light_probes.usual_passes;
+        self.probes.a_picture = rounds;
         self.collector.scene.passes = self.probes.passes * rounds;
         self.probes.pace = @max(self.sky_pace.now(), self.sun_pace.now()) / @as(f32, @floatFromInt(rounds));
         for (0..rounds) |_| try self.probes.update(inputs);

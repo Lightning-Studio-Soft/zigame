@@ -328,14 +328,21 @@ const stays = 3;
 const haste = 1.5;
 /// So many metres to and fro are no way that somebody has gone: a camera that shakes when something bursts, or a head that nods.
 const nods = 0.3;
+/// So much of the light a place has in the end the finest level brings it a second while somebody stands: who looks at a shadow has all of it after
+/// some ten seconds, and never sees it come.
+const creep = 0.3;
+/// For so many seconds the finest level may lie too far off for who stands before it gives way: who looks round and back finds the light as it was.
+const patience = 3;
+/// Who hasn't moved for less than so many seconds hasn't stopped: a network match goes on 60 times a second and may be drawn 480 times, and each of
+/// those pictures counts as `usual_passes`.
+const pause = 0.2;
+/// A picture's way counts as so many as have this length at most, in metres.
+const stretch = 0.05;
 /// Who is so many metres farther on from one picture to the next, and so many times as far as in all but one of the four before, has leapt. ⚠ Not
 /// for the metres alone: a fast car goes as far in every picture, or in every other where a game moves it more seldom than it is drawn. All but one,
 /// for a leap may follow another.
-const bound = 1.5;
+const bound = 3;
 const times_farther = 3;
-/// Who has gone farther than this in each of two pictures, one after the other, and then stands (less than `stands` a picture), has dashed.
-const dashes = 0.4;
-const stands = 0.02;
 
 /// How many strides from a level's end its rim is. What the rays of a pair there meet lies past the
 /// level's last probes, and the next level lights it, whose steps may be longer than a shed is deep:
@@ -553,6 +560,12 @@ const Level = struct {
     walked: [3]f32 = @splat(0),
     /// Of the finest: what follows them at `nods` metres, in its steps. As far as that is pulled they have gone.
     follows: [3]f32 = @splat(0),
+    /// And whether they stand.
+    stands: bool = false,
+    /// For how many seconds it has lain farther off along each axis than it may for who stands.
+    waited: [3]f32 = @splat(0),
+    /// For how many seconds nobody has gone anywhere.
+    still: f32 = 0,
     /// Where the graphics card has it.
     there: [3]i32 = .{ 0, 0, 0 },
     there_placed: bool = false,
@@ -661,6 +674,8 @@ pub const LightProbes = struct {
     /// Milliseconds of the scene that have passed, and how many do with the next update.
     clock: u32 = 0,
     passes: u32 = usual_passes,
+    /// How many updates a picture has: more than one in a film that is written out.
+    a_picture: u32 = 1,
     /// Groups of rays a round has room for.
     room: u32,
     /// Whether they are for pictures that wait for them.
@@ -681,7 +696,7 @@ pub const LightProbes = struct {
     /// The next picture is another shot: whoever looks sees no end move from here to there.
     cut: bool = false,
     /// How many metres they went in each of the last pictures, the newest last.
-    paces: [5]f32 = @splat(0),
+    paces: [4]f32 = @splat(0),
     /// None of the finest level's probes is one it had the picture before: the
     /// camera is somewhere else. Whoever reacts to it takes it back.
     elsewhere: bool = false,
@@ -1027,15 +1042,12 @@ pub const LightProbes = struct {
         const far = self.went();
         for (self.levels[0..self.shape.levels], 0..) |*level, index| {
             const goes_on = index == 0 and level.placed and !self.cut and !self.jumped(far);
-            if (goes_on) self.moveEnds(level);
-            const anew: [3]bool = if (goes_on) self.dashedAlong(level, far) else @splat(true);
             var low = level.low;
+            if (goes_on) low = self.walkOn(level, far);
             var spread: f32 = 1;
-            for (&low, self.wantedLow(index), strides, sway, anew, 0..) |*number, wanted, stride, most, is_anew, axis| {
+            for (&low, self.wantedLow(index), strides, sway) |*number, wanted, stride, most| {
                 var off = @abs(@as(f32, @floatFromInt(number.*)) - wanted);
-                if (!is_anew) {
-                    number.* += self.finestSteps(level, axis);
-                } else if (!level.placed or off > most) {
+                if (!goes_on and (!level.placed or off > most)) {
                     number.* = @intFromFloat(@round(wanted / stride) * stride);
                     off = @abs(wanted - @as(f32, @floatFromInt(number.*)));
                 }
@@ -1047,7 +1059,7 @@ pub const LightProbes = struct {
             level.spread = if (alone) spread else if (moves) 0 else @min(spread, level.spread + spread_a_frame);
             const before: ?[3]i32 = if (level.placed) level.low else null;
             level.low = low;
-            if (index == 0) self.placeEnds(level, anew);
+            if (index == 0 and !goes_on) self.placeEnds(level);
             if (!moves) continue;
             level.placed = true;
             self.forgetPairs(index, before);
@@ -1073,32 +1085,11 @@ pub const LightProbes = struct {
     fn jumped(self: *const LightProbes, far: f32) bool {
         const finest = &self.levels[0];
         var shorter: usize = 0;
-        for (self.paces[1..]) |pace| shorter += @intFromBool(far > times_farther * pace);
-        if (far > bound and shorter >= 3) return true;
+        for (self.paces) |pace| shorter += @intFromBool(far > times_farther * pace);
+        if (far > bound and shorter + 1 >= self.paces.len) return true;
         return for (self.wantedLow(0), finest.low, self.shape.size) |wanted, low, count| {
             if (@abs(wanted - @as(f32, @floatFromInt(low))) > @as(f32, @floatFromInt(count)) / 2) break true;
         } else false;
-    }
-
-    /// Whether whoever looks has stood still for two pictures after a dash. The ends go no faster than somebody walks, and would lack metres for good.
-    fn dashed(self: *const LightProbes, far: f32) bool {
-        if (far > stands or self.paces[4] > stands) return false;
-        return for (self.paces[0..3], self.paces[1..4]) |one, next| {
-            if (one > dashes and next > dashes) break true;
-        } else false;
-    }
-
-    /// Along which axes the finest level and its ends are where they are for who comes from nowhere, because whoever looks has dashed. ⚠ Not where
-    /// it lags on the side they look at, more than it may for who comes from nowhere: who dashed backwards has more of it there, and keeps it.
-    fn dashedAlong(self: *const LightProbes, level: *const Level, far: f32) [3]bool {
-        if (!self.dashed(far)) return @splat(false);
-        var anew: [3]bool = undefined;
-        for (&anew, self.looks, level.low, self.wantedLow(0), sway, 0..) |*one, looks, low, wanted, most, axis| {
-            const there = std.math.sign(looks);
-            // Where the other side is seen too, that one's end would hold the level where it lags, and who goes on comes out of it.
-            one.* = self.sees(axis, -there) or (@as(f32, @floatFromInt(low)) - wanted) * there <= most;
-        }
-        return anew;
     }
 
     /// Whether one sees what lies on that side of the finest level: not behind one's back. ⚠ From far away all of it is seen.
@@ -1107,9 +1098,10 @@ pub const LightProbes = struct {
     }
 
     /// How many steps farther towards that side than it should the finest level may lie before it moves away from there.
-    fn mayLag(self: *const LightProbes, axis: usize, sign: f32) f32 {
+    /// Who stands somewhere sees both sides alike, unless they look at one of them.
+    fn mayLag(self: *const LightProbes, axis: usize, sign: f32, stands: bool) f32 {
         if (axis == 1 or self.ahead != 0) return sway[axis];
-        return sway[axis] + stays * std.math.clamp(0.5 + self.looks[axis] * sign, 0, 1);
+        return sway[axis] + stays * std.math.clamp(self.looks[axis] * sign + @as(f32, if (stands) 0 else 0.5), 0, 1);
     }
 
     /// Half of what surfaces may ask of the finest level, in steps.
@@ -1119,21 +1111,21 @@ pub const LightProbes = struct {
 
     /// By how many steps the finest level moves along an axis. ⚠ Away from a side one sees only as far as nobody asks for what it gives up
     /// there: its end would jump.
-    fn finestSteps(self: *const LightProbes, level: *const Level, axis: usize) i32 {
-        const ahead = @as(f32, @floatFromInt(level.low[axis])) - self.wantedLow(0)[axis];
+    fn finestSteps(self: *const LightProbes, level: *const Level, low: i32, now: f32, axis: usize) i32 {
+        if (level.stands and level.waited[axis] <= patience) return 0;
+        const ahead = @as(f32, @floatFromInt(low)) - now;
         const sign: f32 = if (ahead < 0) -1 else 1;
         const stride = strides[axis];
-        var times = @ceil((@abs(ahead) - self.mayLag(axis, sign)) / stride);
+        var times = @ceil((@abs(ahead) - self.mayLag(axis, sign, level.stands)) / stride);
         if (self.sees(axis, sign)) times = @min(times, (self.halfAsked(axis) + @abs(ahead) - level.ends[axis][@intFromBool(ahead >= 0)]) / stride);
         return @intFromFloat(-sign * stride * @max(@floor(times), 0));
     }
 
-    /// Who comes from nowhere has all that is there, along the axes that are placed anew.
-    fn placeEnds(self: *const LightProbes, level: *Level, anew: [3]bool) void {
-        for (&level.ends, &level.full, self.wantedLow(0), level.low, anew, 0..) |*ends, *full, now, low, is_anew, axis| {
-            if (!is_anew) continue;
-            level.walked[axis] = now;
-            level.follows[axis] = now;
+    /// Who comes from nowhere has all that is there.
+    fn placeEnds(self: *const LightProbes, level: *Level) void {
+        level.walked = self.wantedLow(0);
+        level.follows = level.walked;
+        for (&level.ends, &level.full, level.walked, level.low, 0..) |*ends, *full, now, low, axis| {
             for (ends, full, [2]f32{ -1, 1 }) |*end, *all, sign| {
                 end.* = self.halfAsked(axis) + (@as(f32, @floatFromInt(low)) - now) * sign;
                 all.* = end.* - narrow_end;
@@ -1144,37 +1136,61 @@ pub const LightProbes = struct {
     /// Where the finest level has its ends, on each side by itself. They stay in the world where they are, so that a place that has its light
     /// keeps it, until the level has to give up what is there; and they go out again as far as it reaches, for who walks there.
     /// ⚠ No end that somebody sees runs over a wall faster than they walk, and one that is steep the slower for it: a wall that both levels
-    /// light differently has another light all at once where one does. For who stands none of them moves.
-    fn moveEnds(self: *const LightProbes, level: *Level) void {
-        const now = self.wantedLow(0);
+    /// light differently has another light all at once where one does. For who stands they go out to all that is there, too slowly to be seen (`creep`).
+    fn moveEnds(self: *const LightProbes, level: *Level, places: [3]i32, now: [3]f32, way: f32, seconds: f32) void {
         var away: f32 = 0;
         for (now, level.follows) |at, follows| away += (at - follows) * (at - follows);
         away = @sqrt(away);
         const gone = @max(away - nods / self.spacingOf(0), 0);
-        if (gone > 0) for (&level.follows, now) |*follows, at| {
-            follows.* += (at - follows.*) * gone / away;
+        // Who goes half as fast as the slowest end does then is served by that, too: it has to come in well before the level lies behind them.
+        const slowly = creep * seconds * narrow_end;
+        const slow = way <= slowly * self.spacingOf(0) / 2;
+        level.stands = gone == 0 or slow;
+        // ⚠ Only for those: pulled along with a camera that goes a little faster it would never tell that somebody goes.
+        if (away > 0) for (&level.follows, now) |*follows, at| {
+            follows.* += (at - follows.*) * @min(if (slow) slowly else gone, away) / away;
         };
-        for (&level.ends, &level.full, now, &level.walked, level.low, 0..) |*ends, *full, at, *was, low, axis| {
+        for (&level.ends, &level.full, now, &level.walked, level.follows, places, 0..) |*ends, *full, at, *was, follows, low, axis| {
             const over = if (axis == 1) 1 else @as(f32, @floatFromInt(self.shape.size[axis])) * wide_end;
+            const lies = @as(f32, @floatFromInt(low)) - at;
+            // Who has just come doesn't wait for it: only somebody who stands looks round.
+            const waited = if (level.stands) level.waited[axis] + seconds else patience + seconds;
+            level.waited[axis] = if (@abs(lies) > self.mayLag(axis, std.math.sign(lies), true)) waited else 0;
+            const waits = level.waited[axis] <= patience;
             for (ends, full, [2]f32{ -1, 1 }) |*end, *all, sign| {
                 const nearer = (at - was.*) * sign;
                 const has = self.halfAsked(axis) + (@as(f32, @floatFromInt(low)) - at) * sign;
                 // What it has there wherever it lies while somebody goes away from that side.
-                const keeps = self.halfAsked(axis) + self.mayLag(axis, sign) - strides[axis];
+                const keeps = self.halfAsked(axis) + self.mayLag(axis, sign, false) - strides[axis];
                 // And what wherever it lies while they go towards it.
-                const gets = self.halfAsked(axis) - self.mayLag(axis, -sign);
-                if (!self.sees(axis, sign)) {
+                const gets = self.halfAsked(axis) - self.mayLag(axis, -sign, false);
+                const seen = self.sees(axis, sign);
+                end.* -= nearer;
+                all.* -= nearer;
+                if (level.stands) {
+                    // Behind their back nobody sees it come: who looks round has all of it there, and again where they look back to.
+                    const creeps = if (seen) creep * seconds * (end.* - all.*) else self.halfAsked(axis) * 2;
+                    // Where the level lies too far off to this side it goes back to the middle, once nobody asks for what it gives up here.
+                    const less = if (waits) 0 else @max(@ceil((lies * sign - self.mayLag(axis, sign, true)) / strides[axis]), 0) * strides[axis];
+                    // ⚠ Not farther than who goes away from this side has it, or the level could only follow them again when it lay behind them.
+                    const rests = @min(has - less, @max(end.*, keeps, self.halfAsked(axis) + sway[axis]));
+                    end.* = @min(end.* + std.math.clamp(rests - end.*, -creeps, creeps), has);
+                    // ⚠ All of it doesn't come in with the end: what somebody sees there would go away while they stand, and come again.
+                    all.* = @min(if (less > 0) all.* else all.* + creeps, end.* - narrow_end);
+                    continue;
+                }
+                if (!seen) {
                     end.* = @min(has, keeps);
                     all.* = end.* - narrow_end;
                     continue;
                 }
-                end.* -= nearer;
-                all.* -= nearer;
                 const by = haste * gone * @min((end.* - all.*) / over, 1);
                 // It has to be as wide as it should be before both go in, so it begins early.
                 const early = @max(over - (end.* - all.*), 0) * 1.7;
-                if (end.* > keeps - early) {
-                    if (early < 0.01) end.* = @max(end.* - by, keeps);
+                // ⚠ Only on a side that they leave: where they go to it would take light away that is there, before their eyes.
+                const leaves = (at - follows) * sign < 0;
+                if (leaves and end.* > keeps - early) {
+                    if (early < 0.01) end.* = @max(end.* - by, @min(end.*, keeps));
                     all.* = @max(all.* - by, @min(all.*, end.* - over));
                 } else {
                     end.* += std.math.clamp(@min(keeps - early, gets) - end.*, 0, by);
@@ -1185,6 +1201,29 @@ pub const LightProbes = struct {
             }
             was.* = at;
         }
+    }
+
+    /// Go the `far` metres since the last picture in short stretches, the ends and the finest level by turns, and say where the level lies then.
+    /// ⚠ Not at one go: an end stops at what the level has, and the level comes after it. Who went half a metre in every picture and stopped had
+    /// all of it metres nearer for good, and it hung on the pictures a second what light somebody had.
+    fn walkOn(self: *const LightProbes, level: *Level, far: f32) [3]i32 {
+        const from = level.walked;
+        const to = self.wantedLow(0);
+        const times = @max(@ceil(far / stretch), 1);
+        const seconds = @as(f32, @floatFromInt(self.passes * self.a_picture)) / 1000;
+        level.still = if (far > 0) 0 else level.still + seconds;
+        if (far == 0 and level.still < pause) return level.low;
+        var low = level.low;
+        var time: f32 = 1;
+        while (time <= times) : (time += 1) {
+            var now = to;
+            if (time < times) for (&now, from) |*at, was| {
+                at.* = was + (at.* - was) * time / times;
+            };
+            self.moveEnds(level, low, now, far / times, seconds / times);
+            for (&low, now, 0..) |*number, at, axis| number.* += self.finestSteps(level, number.*, at, axis);
+        }
+        return low;
     }
 
     /// Whether a level at one place has no probe it had at the other.
