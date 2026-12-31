@@ -93,6 +93,7 @@ test "a press on the button a step points at does what the step speaks of" {
         editor.scene.chat.attach_opener = .{ .open = noFile };
         // A picture is taken of what the game draws.
         editor.scene.live_preview = true;
+        editor.scene.renders = .when_drawn;
         editor.session.setRenderer(preview.scene.sessionRenderer());
         try editor.frames(ui_dump.Run.settle_frames);
         editor.walk().show(.{ .feature = tour_steps.find(row.feature) orelse return error.NoSuchFeature });

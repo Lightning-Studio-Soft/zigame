@@ -10,6 +10,7 @@
 //! CLI runs.
 const std = @import("std");
 const agent_mod = @import("../agent/agent.zig");
+const review_pictures = @import("review_pictures.zig");
 const session_mod = @import("agent_session.zig");
 const ops = @import("../ops/ops.zig");
 const png = @import("../image/png.zig");
@@ -19,7 +20,6 @@ const chat_documents = @import("chat_documents.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
-const ui_dump = @import("ui_dump.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const allocator = std.testing.allocator;
@@ -179,10 +179,7 @@ pub fn expectLintClean(harness: *harness_mod.Harness, fixture: *Fixture, what: [
 }
 
 pub fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
-    const pixels = try harness.readback(allocator);
-    defer allocator.free(pixels);
-    var path: [96]u8 = undefined;
-    try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
+    try review_pictures.write(harness, "{s}", .{name});
 }
 
 const scales = [_]f32{ 1, 1.75 };
@@ -200,7 +197,7 @@ test "a long question wraps on the live chat's card, and the card grows to hold 
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1400);
         defer harness.deinit();
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -223,7 +220,7 @@ test "clicking a Write card's path opens the document sheet with the file's text
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -278,7 +275,7 @@ test "a Markdown file the reply names renders its heading, table and list in the
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();

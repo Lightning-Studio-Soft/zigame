@@ -20,13 +20,13 @@ const keyboard_focus = @import("keyboard_focus.zig");
 const ops = @import("../ops/ops.zig");
 const program_path = @import("../util/program_path.zig");
 const prompt_chips = @import("prompt_chips.zig");
+const review_pictures = @import("review_pictures.zig");
 const session_mod = @import("agent_session.zig");
 const settings_mod = @import("settings.zig");
 const setup_offers = @import("../agent/setup_offers.zig");
 const setup_trouble = @import("../agent/setup_trouble.zig");
 const stand_ins = @import("../agent/setup_stand_ins.zig");
 const trust_card = @import("trust_card.zig");
-const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const Context = @import("context.zig").Context;
 const Patience = @import("../harness/patience.zig").Patience;
@@ -369,10 +369,7 @@ pub const Fixture = struct {
     /// The pane as a PNG in `.zig-cache/ui-review/`, for a person to look at.
     pub fn picture(self: *Fixture, harness: *Harness, name: []const u8) !void {
         _ = self;
-        const pixels = try harness.readback(allocator);
-        defer allocator.free(pixels);
-        var path: [128]u8 = undefined;
-        try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/agent-card-{s}-{d}.png", .{ name, harness.width }));
+        try review_pictures.write(harness, "agent-card-{s}-{d}.png", .{ name, harness.width });
     }
 };
 
@@ -383,7 +380,7 @@ pub fn openHarness(scale: f32) !Harness {
 pub fn openWide(width: f32, height: f32, scale: f32) !Harness {
     var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
     harness.scale = scale;
-    harness.drawn = true;
+    harness.drawn = review_pictures.wanted();
     return harness;
 }
 
@@ -1082,6 +1079,8 @@ test "agent card: the keyboard's focus ring stays inside the list when its butto
         try harness.settle(fixture, 4);
 
         // The same frame with the keyboard on the button, and with it nowhere.
+        harness.drawn = true;
+        try harness.settle(fixture, 1);
         try harness.open();
         const list_rect = (dvui.tagGet(chat_pane.messages_tag) orelse return error.NoList).rect;
         fixture.draw();

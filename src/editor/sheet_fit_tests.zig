@@ -43,10 +43,9 @@ const Fitted = struct {
         return if (self.music) "music" else @tagName(self.sheet);
     }
 
-    fn open(self: Fitted, editor: *Editor) !void {
+    fn open(self: Fitted, editor: *Editor) void {
         fixture.openSheet(&editor.scene.preview, self.sheet);
         editor.scene.preview.sound_sheet.mode = if (self.music) .music else .sound;
-        try editor.framesToPicture(settled);
     }
 };
 
@@ -131,7 +130,8 @@ test "sheet_fit: a sheet is as tall as what is in it and starts on one line, in 
             defer editor.destroy();
             try editor.frames(4);
             for (fitted) |one| {
-                try one.open(editor);
+                one.open(editor);
+                try editor.framesToPicture(settled);
                 try editor.save("sheets-fit/{s}-{s}@{d}.png", .{ one.name(), template, scale });
                 const panel = (editor.harness.window().tags.get(one.tag) orelse return error.NoSheet).rect;
                 const drawn = try measure(editor, panel);
@@ -166,7 +166,8 @@ test "sheet_fit: in a low window the list scrolls and the buttons stay in the sh
         try editor.frames(4);
         for (fitted) |one| {
             const button = one.button orelse continue;
-            try one.open(editor);
+            one.open(editor);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit/{s}-low@{d}.png", .{ one.name(), scale });
             const tags = &editor.harness.window().tags;
             const panel = (tags.get(one.tag) orelse return error.NoSheet).rect;

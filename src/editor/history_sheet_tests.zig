@@ -18,6 +18,7 @@ const chat_history_actions = @import("chat_history_actions.zig");
 const chat_pane = @import("chat_pane.zig");
 const context_mod = @import("context.zig");
 const harness_mod = @import("pane_test_harness.zig");
+const review_pictures = @import("review_pictures.zig");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const headless = @import("../gpu/headless.zig");
@@ -934,12 +935,8 @@ fn frameText(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
     return out.toOwnedSlice();
 }
 
-/// The frame as a picture for `.zig-cache/ui-review/`.
 fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
-    const pixels = try harness.readback(allocator);
-    defer allocator.free(pixels);
-    var path: [96]u8 = undefined;
-    try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}-{d}.png", .{ name, harness.scale }));
+    try review_pictures.write(harness, "{s}-{d}.png", .{ name, harness.scale });
 }
 
 test "a rollback over a file that no checkpoint holds names it on the card and in the chat, and says where it is" {
@@ -948,7 +945,7 @@ test "a rollback over a file that no checkpoint holds names it on the card and i
         var harness = try harness_mod.openShared(allocator, @intFromFloat(560 * scale), @intFromFloat(760 * scale));
         defer harness.deinit();
         harness.scale = scale;
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         var fixture = try Fixture.init();
         defer fixture.deinit();
         fixture.cover = false;
@@ -1014,7 +1011,7 @@ test "the kept sets say what they take, one and together, and one is deleted aft
         var harness = try harness_mod.openShared(allocator, @intFromFloat(width * scale), @intFromFloat(760 * scale));
         defer harness.deinit();
         harness.scale = scale;
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         var fixture = try Fixture.init();
         defer fixture.deinit();
         fixture.cover = false;
@@ -1067,7 +1064,7 @@ test "the card says how much a Discard would keep aside, before it is chosen" {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(width * scale), @intFromFloat(760 * scale));
         defer harness.deinit();
         harness.scale = scale;
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         var fixture = try Fixture.init();
         defer fixture.deinit();
         fixture.cover = false;
@@ -1101,7 +1098,7 @@ test "the card says that Save first takes a new file into the checkpoint, and do
         var harness = try harness_mod.openShared(allocator, @intFromFloat(width * scale), @intFromFloat(760 * scale));
         defer harness.deinit();
         harness.scale = scale;
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         var fixture = try Fixture.init();
         defer fixture.deinit();
         fixture.cover = false;

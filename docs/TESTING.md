@@ -2407,7 +2407,7 @@ overlay; the "fourth gap" above), which no rule reported; the test that holds it
 that each row starts below the one before it.
 
 `settings_pages_tests.zig` lints every page of Settings and its search, in a usual and a small window
-at 1.0 and 1.75, with no words cut off, and leaves a picture of each in
+at 1.0 and 1.75, with no words cut off, and with `ZIGAME_UI_SHOTS=1` leaves a picture of each in
 `.zig-cache/ui-review/settings/`. In the smallest window it holds that every page keeps room for a
 setting and that every word of it is whole, neither cut off nor broken inside
 (`ui_lint.wordsCut`, `ui_lint.wordsBroken`), what is scrolled out of sight too. Opened at any
@@ -3602,6 +3602,9 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   makes, sets `harness.drawn = true` a frame before the one it needs (a blur shows a frame late);
   `Harness.readback`, the one way to the pixels, fails on a frame that was not drawn.
   `Harness.resize` gives the open window another size.
+  A test over the live preview that asks nothing of the renderer in between sets `scene.renders = .when_drawn`:
+  a frame that is only measured then keeps the game's picture it has. What is drawn for a person to look at and
+  checked by nothing goes through `review_pictures.zig`, which draws and writes it with `ZIGAME_UI_SHOTS=1` only.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   On macOS it is `SDL_VIDEO_DRIVER=dummy`: SDL gives an offscreen window an OpenGL context there,

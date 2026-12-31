@@ -13,8 +13,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const harness_mod = @import("pane_test_harness.zig");
+const review_pictures = @import("review_pictures.zig");
 const window_keys_tests = @import("window_keys_tests.zig");
-const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const upgrade_card = @import("upgrade_card.zig");
 const upgrade = @import("../project/upgrade.zig");
@@ -108,10 +108,8 @@ const Bench = struct {
 
     /// The card's own lint findings are none, and its picture is kept.
     fn look(self: *Bench, name: []const u8) !void {
-        // Only what is kept is drawn: where the GPU is the CPU a drawn frame of both
-        // panes takes seconds, and a test waits through many.
         defer self.harness.drawn = false;
-        try self.harness.drawPicture(&self.fixture);
+        if (review_pictures.wanted()) try self.harness.drawPicture(&self.fixture) else try self.fixture.settle(1);
         var lint = try self.harness.lintUi(&self.fixture, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
@@ -444,9 +442,5 @@ fn click(fixture: *Fixture, tag: []const u8) !void {
 
 /// For a person to look at (`.zig-cache/ui-review/`).
 fn writePicture(harness: *Harness, name: []const u8) !void {
-    const pixels = try harness.readback(allocator);
-    defer allocator.free(pixels);
-    var path_buffer: [128]u8 = undefined;
-    const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/upgrade-card-{s}-{d:.2}.png", .{ name, harness.scale });
-    try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, path);
+    try review_pictures.write(harness, "upgrade-card-{s}-{d:.2}.png", .{ name, harness.scale });
 }

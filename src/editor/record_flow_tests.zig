@@ -65,6 +65,7 @@ const Stage = struct {
             .harness = harness,
         };
         self.scene.live_preview = true;
+        self.scene.renders = .when_drawn;
         self.scene.preview.device_input = &self.held;
         // As the editor does: the session's pictures come from the preview's
         // own renderer.

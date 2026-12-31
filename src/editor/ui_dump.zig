@@ -760,6 +760,11 @@ pub const Scene = struct {
     /// `chrome_tests.zig` renders the top-down template through it and probes
     /// the corner where `Pickups: 0 / 3` is drawn.
     live_preview_2d: bool = false,
+    /// With `.when_drawn` a frame that the harness only measures (`Harness.drawn`) keeps the picture it has, once
+    /// there is one of the pane's size: where the GPU is the CPU, the world costs far more than the layout. For a
+    /// test that asks nothing of the renderer in between.
+    renders: enum { every_frame, when_drawn } = .every_frame,
+    harness: *const Harness,
     /// **Claim the `.window` chords at the top of the frame**, as
     /// `shell.Shell.draw` does (`window_keys.claim`), so a test can press
     /// `Ctrl+P`, `Ctrl+.` or `Ctrl+F5` through this scene. Off by default: a
@@ -816,6 +821,7 @@ pub const Scene = struct {
     pub fn initInPlace(self: *Scene, allocator: std.mem.Allocator, harness: *Harness, session: *Session) !void {
         self.* = .{
             .allocator = allocator,
+            .harness = harness,
             .session = session,
             .preview = undefined,
             .chat = try ChatPane.initDemo(allocator, session),
@@ -881,13 +887,21 @@ pub const Scene = struct {
         self.closing.over(Window{ .scene = self });
     }
 
+    fn rendersNow(self: *const Scene) bool {
+        if (!self.live_preview and !self.live_preview_2d) return false;
+        if (self.renders == .every_frame or self.harness.drawn) return true;
+        const target = self.preview.scene.target orelse return true;
+        const place = self.preview.content_rect orelse return true;
+        return @as(f32, @floatFromInt(target.width)) != @round(place.w) or @as(f32, @floatFromInt(target.height)) != @round(place.h);
+    }
+
     fn drawWindow(self: *Scene) void {
         // Before the frame, like the editor's own loop: the preview reads the
         // rect its LAST draw measured, so the first frames still show the
         // placeholder and the picture appears once the target exists.
         if (self.live_preview_2d) self.preview.scene.active_camera = .game;
         if (self.pass != .only) self.ctx.settle_pass = self.pass == .settle;
-        const draws_world = self.live_preview or self.live_preview_2d;
+        const draws_world = self.rendersNow();
         switch (self.pass) {
             .settle => {},
             // In the one pass the picture comes before the steps (`endFrame`).

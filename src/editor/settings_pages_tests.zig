@@ -12,7 +12,6 @@ const settings_rows = @import("settings_rows.zig");
 const input_sheet = @import("input_sheet.zig");
 const haptics = @import("../runtime/haptics.zig");
 const ui_lint = @import("ui_lint.zig");
-const ui_dump = @import("ui_dump.zig");
 const behaviour = @import("../project/behaviour.zig");
 const while_playing = @import("kept_settings_group.zig").while_playing;
 const blur = @import("sheet_blur_tests.zig");
@@ -131,7 +130,7 @@ fn sweep(size: Size) !void {
         preview.openSettings();
         for (std.enums.values(Page)) |page| {
             preview.settings_sheet.go(page, editor.session, allocator);
-            try editor.framesToPicture(20);
+            try editor.framesToShot(20);
             try editor.save("settings/{s}{s}@{d}.png", .{ size.name, @tagName(page), scale });
             wrong += try findings(editor, @tagName(page), scale);
         }
@@ -142,22 +141,22 @@ fn sweep(size: Size) !void {
         const rendering = &preview.settings_sheet.rendering_page;
         rendering.more_open = true;
         for ([_][]const u8{ "more", "more-below", "more-end" }) |what| {
-            try editor.framesToPicture(20);
+            try editor.framesToShot(20);
             try editor.save("settings/{s}rendering-{s}@{d}.png", .{ size.name, what, scale });
             wrong += try findings(editor, what, scale);
             rendering.scroll.viewport.y = @min(rendering.scroll.viewport.y + rendering.scroll.viewport.h * 0.8, rendering.scroll.scrollMax(.vertical));
         }
         // And its last rows, the textures'.
         rendering.scroll.viewport.y = rendering.scroll.scrollMax(.vertical);
-        try editor.framesToPicture(20);
+        try editor.framesToShot(20);
         try editor.save("settings/{s}rendering-end@{d}.png", .{ size.name, scale });
         wrong += try findings(editor, "rendering's end", scale);
         // Network has more than it shows at once too: the rows about hits.
         preview.settings_sheet.go(.network, editor.session, allocator);
         const network = &preview.settings_sheet.network_page.scroll;
-        try editor.framesToPicture(20);
+        try editor.framesToShot(20);
         network.viewport.y = network.scrollMax(.vertical);
-        try editor.framesToPicture(20);
+        try editor.framesToShot(20);
         try editor.save("settings/{s}network-end@{d}.png", .{ size.name, scale });
         wrong += try findings(editor, "network's end", scale);
         // The search, with an answer from each group and with none.
@@ -165,7 +164,7 @@ fn sweep(size: Size) !void {
         for ([_][]const u8{ "volume", "zzz" }) |typed| {
             @memset(&nav.query, 0);
             @memcpy(nav.query[0..typed.len], typed);
-            try editor.framesToPicture(20);
+            try editor.framesToShot(20);
             try editor.save("settings/{s}search-{s}@{d}.png", .{ size.name, typed, scale });
             wrong += try findings(editor, typed, scale);
         }
@@ -175,7 +174,7 @@ fn sweep(size: Size) !void {
         preview.settings_sheet.go(.metadata, editor.session, allocator);
         const scroll = &preview.settings_sheet.metadata_page.scroll;
         for ([_][]const u8{ "upgraded", "upgraded-end" }) |what| {
-            try editor.framesToPicture(20);
+            try editor.framesToShot(20);
             try editor.save("settings/{s}metadata-{s}@{d}.png", .{ size.name, what, scale });
             wrong += try findings(editor, what, scale);
             scroll.viewport.y = scroll.scrollMax(.vertical);
@@ -183,7 +182,7 @@ fn sweep(size: Size) !void {
         // A press on one while the game plays: the longest words of a footer.
         try editor.session.ops().setPlayState(.playing);
         preview.settings_sheet.kept.problem = while_playing;
-        try editor.framesToPicture(20);
+        try editor.framesToShot(20);
         try editor.save("settings/{s}metadata-upgraded-playing@{d}.png", .{ size.name, scale });
         wrong += try findings(editor, "upgraded-playing", scale);
     }
