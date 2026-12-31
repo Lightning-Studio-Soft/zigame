@@ -11,7 +11,9 @@ const rendering_settings = @import("../project/rendering_settings.zig");
 const yard_scene = @import("yard_scene.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
-const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
+const world_renderer = @import("world_renderer.zig");
+const ColorTarget = world_renderer.ColorTarget;
+const WorldRenderer = world_renderer.WorldRenderer;
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -109,5 +111,147 @@ test "still_refused: a picture of a film that is drawn again is of its moment al
         defer for (pictures) |pixels| allocator.free(pixels);
         try reference_picture.expectNotSame(pictures[0], pictures[2]);
         try reference_picture.expectSame(pictures[2], pictures[1]);
+    }
+}
+
+/// A walk past the yard in a window that has just been opened, with all that measures
+/// itself against the frame before.
+const Walk = struct {
+    yard: yard_scene.Yard,
+    renderer: WorldRenderer,
+    device: *headless.HeadlessDevice,
+    settings: rendering_settings.Settings = .{},
+
+    /// In place: the renderer finds its files by a path the yard holds.
+    fn open(self: *Walk, device: *headless.HeadlessDevice, steps: usize) !void {
+        self.yard = try .init(.{ .view = .walk, .pace = 4, .post = .{ .motion_blur = 1, .taa = true } });
+        for (0..steps) |_| self.yard.step();
+        self.renderer = self.yard.renderer(device);
+        self.device = device;
+        self.settings = .{};
+    }
+
+    fn deinit(self: *Walk) void {
+        self.renderer.deinit();
+        self.yard.deinit();
+    }
+
+    fn windowFrame(self: *Walk) !void {
+        var target = try ColorTarget.create(self.device.device, width, height);
+        defer target.deinit();
+        try self.frameOnto(&target);
+    }
+
+    fn frameOnto(self: *Walk, target: *const ColorTarget) !void {
+        try self.renderer.renderWithSettings(&self.yard.world, self.yard.camera().camera(), target, self.yard.seconds(), self.settings);
+        self.yard.step();
+    }
+
+    /// What the window's next frame shows.
+    fn shown(self: *Walk) ![]u8 {
+        var target = try ColorTarget.create(self.device.device, width, height);
+        defer target.deinit();
+        try self.frameOnto(&target);
+        return headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, &target);
+    }
+
+    fn still(self: *Walk) ![]u8 {
+        return self.yard.draw(&self.renderer, self.device, width, height, .{});
+    }
+};
+
+/// A window that has been open a while and starts afresh is not one just opened to the last
+/// bit, though nothing was refused: 35 pixels here differ, by 5 at most.
+fn expectAsOpened(good: []const u8, pixels: []const u8) !void {
+    try reference_picture.expectClose(.{ .width = width, .height = height, .pixels = good }, .{ .width = width, .height = height, .pixels = pixels });
+}
+
+test "still_refused: nothing goes on from a window's frame that lacks a piece, not a frame later either" {
+    const device = headless.sharedDevice() catch return error.SkipZigTest;
+    defer gpu_errors.resetForTest();
+    for ([_]usize{ 0, 1 }) |frames_between| {
+        // As if the window had been opened after that frame.
+        var opened: Walk = undefined;
+        try opened.open(device, 3);
+        defer opened.deinit();
+        for (0..frames_between) |_| try opened.windowFrame();
+        const good = try opened.still();
+        defer allocator.free(good);
+        var submits: u32 = 1;
+        var submit: u32 = 0;
+        while (submit < submits) : (submit += 1) {
+            errdefer std.debug.print("\nrefused: {d} of {d}, whole frames after it: {d}\n", .{ submit, submits, frames_between });
+            var window: Walk = undefined;
+            try window.open(device, 0);
+            defer window.deinit();
+            for (0..2) |_| try window.windowFrame();
+            gpu_errors.refuseForTest(submit, 1);
+            try window.windowFrame();
+            submits = gpu_errors.submitsForTest();
+            gpu_errors.refuseForTest(0, 0);
+            for (0..frames_between) |_| try window.windowFrame();
+            const pixels = try window.still();
+            defer allocator.free(pixels);
+            try expectAsOpened(good, pixels);
+        }
+        try expect(submits > 1);
+    }
+}
+
+test "still_refused: after a frame that lacks a piece a window goes on as one just opened" {
+    const device = headless.sharedDevice() catch return error.SkipZigTest;
+    defer gpu_errors.resetForTest();
+    for ([_]rendering_settings.Settings{ .{}, .{ .resolution = .{ .scale = 0.5 } } }) |settings| {
+        var opened: Walk = undefined;
+        try opened.open(device, 3);
+        defer opened.deinit();
+        opened.settings = settings;
+        const good = try opened.shown();
+        defer allocator.free(good);
+        var submits: u32 = 1;
+        var submit: u32 = 0;
+        while (submit < submits) : (submit += 1) {
+            errdefer std.debug.print("\nrefused: {d} of {d}, rebuilt over time: {}\n", .{ submit, submits, settings.resolution != null });
+            var window: Walk = undefined;
+            try window.open(device, 0);
+            defer window.deinit();
+            window.settings = settings;
+            for (0..2) |_| try window.windowFrame();
+            gpu_errors.refuseForTest(submit, 1);
+            try window.windowFrame();
+            submits = gpu_errors.submitsForTest();
+            gpu_errors.refuseForTest(0, 0);
+            const pixels = try window.shown();
+            defer allocator.free(pixels);
+            try expectAsOpened(good, pixels);
+        }
+        try expect(submits > 1);
+    }
+}
+
+test "still_refused: nor do the fog and the light of what is far away go on from a frame that lacks a piece" {
+    const device = headless.sharedDevice() catch return error.SkipZigTest;
+    defer gpu_errors.resetForTest();
+    var window: Walk = undefined;
+    try window.open(device, 0);
+    defer window.deinit();
+    for (window.yard.world.entitiesWith(components.Environment)) |entity| {
+        window.yard.world.getComponentMut(entity, components.Environment).?.* = .{ .air = true, .air_density = 0.05, .bounced_light = .low };
+    }
+    for (0..4) |_| try window.windowFrame();
+    const fog = &window.renderer.air.?.air;
+    const light = &window.renderer.light_picture.?;
+    const fresh = fog.fresh;
+    try expect(light.known[0].before != null);
+    gpu_errors.refuseForTest(0, 1);
+    try window.windowFrame();
+    gpu_errors.refuseForTest(0, 0);
+    try expectEqual(fresh, fog.fresh);
+    try expectEqual(null, light.known[0].before);
+    // The next one begins them anew, and those after it go on from it.
+    for (0..2) |_| {
+        try window.windowFrame();
+        try expectEqual(fresh + 1, fog.fresh);
+        try expect(light.known[0].before != null);
     }
 }

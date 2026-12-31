@@ -8476,6 +8476,10 @@ used from then on is made again by the next frame: the cards of a far crowd, the
 materials, the shapes the clouds are cut from, a model on a game's screen, the small waves
 of water, all that the effects keep. A GPU emitter takes the step it missed, and a reflection probe that
 goes over to its new capture does too.
+What a frame hands on to the next one is no different: after one that lacks something the next starts as a
+renderer's first does, without the past that TAA, the motion vectors, the picture rebuilt over time, the fog and the
+light of what is far away go on from (`frame_past.lost`). So a still that follows such a frame of the window is
+right, and so is the window.
 A sheet that is baked is a file of its own, which nothing makes again: it is an error, and no file.
 Effects the card has no room for wait 30 pictures before they ask again, but never in a still, nor in a
 photo that a game takes of itself while its window goes without them: it has them, or it is an error.

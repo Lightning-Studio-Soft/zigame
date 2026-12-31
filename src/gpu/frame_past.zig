@@ -38,6 +38,7 @@ pub const no_world = std.math.maxInt(u64);
 /// the same name; what each is for is said there.
 pub const FramePast = struct {
     view_frame: u64 = 0,
+    past_lacks: bool = false,
     previous_matrices: std.ArrayList(Mat) = .empty,
     previous_covered: std.ArrayList(bool) = .empty,
     previous_shown: std.ArrayList(bool) = .empty,
@@ -112,6 +113,14 @@ pub fn choose(renderer: *WorldRenderer, asked_for: bool) bool {
     return true;
 }
 
+/// A GPU error took work out of the frame just drawn: what that one kept for the next
+/// may never have been drawn, so the next one of its line starts afresh.
+pub fn lost(renderer: *WorldRenderer) void {
+    renderer.past_lacks = true;
+    if (renderer.air) |*state| state.air.lost();
+    if (renderer.light_picture) |*picture| picture.lost();
+}
+
 /// Forget all of a line's past, and give back what is as large as a picture:
 /// the next frame is that of a renderer just made. `line` is a `FramePast`, or
 /// the renderer itself for the line it draws.
@@ -124,6 +133,7 @@ pub fn startAfresh(line: anytype) void {
     if (line.temporal) |*temporal| temporal.forget();
     line.previous_world = no_world;
     line.view_frame = 0;
+    line.past_lacks = false;
 }
 
 test {

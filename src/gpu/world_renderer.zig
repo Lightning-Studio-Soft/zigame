@@ -113,6 +113,7 @@ const upscaler_mod = @import("upscaler.zig");
 const temporal_upscaler_mod = @import("temporal_upscaler.zig");
 const FrameRate = @import("frame_rate.zig").FrameRate;
 const frame_past = @import("frame_past.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const FrameSize = @import("render_scale.zig").FrameSize;
 const post_reflections_mod = @import("post_reflections.zig");
 const world_reflections = @import("world_reflections.zig");
@@ -630,6 +631,8 @@ pub const WorldRenderer = struct {
     /// The past of the other line of frames, the window's or the readbacks',
     /// and which this one is (`frame_past.zig`).
     past_aside: frame_past.FramePast = .{},
+    /// Work of its last frame never reached the card (`frame_past.lost`).
+    past_lacks: bool = false,
     past_of_readbacks: bool = false,
     /// Whether this frame records each instance's previous model matrix and
     /// draws motion vectors (`PostParams.wantsVelocity`).
@@ -1371,7 +1374,9 @@ pub const WorldRenderer = struct {
         // successive screenshots in a project without that setting.
         const alone = settings.resolution != null and self.readback and !self.film;
         const other_line = !self.capturing and frame_past.choose(self, follows_all and (self.readback or self.measured));
-        if (alone and !self.capturing) frame_past.startAfresh(self);
+        if ((alone or self.past_lacks) and !self.capturing) frame_past.startAfresh(self);
+        const missing = gpu_errors.unmadeSubmits();
+        defer if (!self.capturing and gpu_errors.unmadeSubmits() != missing) frame_past.lost(self);
         // Before anything is drawn, the probes' pictures too.
         if (!self.capturing) self.takeShaderAnswers();
         if (!self.capturing) self.bounced.open(&self.pipeline, .of(self), camera.position(), shadow.viewForward(camera.viewMatrix()));

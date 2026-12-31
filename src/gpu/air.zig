@@ -779,6 +779,14 @@ pub const Air = struct {
         if (view.frames > 1 << 20) view.frames = 2 + view.frames % 2;
     }
 
+    /// Work of the last frame never reached the card: what it kept of its fog is no
+    /// history for the next one.
+    pub fn lost(self: *Air) void {
+        for (&self.views) |*slot| if (slot.*) |*view| {
+            if (view.last_used == self.frame) view.frames = 0;
+        };
+    }
+
     /// A scene that turned its fog or its full sky off has it in no view, so
     /// its other views (a screenshot, a probe's capture) give theirs back now
     /// and not when `view_patience` is over. A capture never has fog, and says
