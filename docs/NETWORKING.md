@@ -127,9 +127,10 @@ native one is checked the same way.
 
 ## Transport
 
-`transport.Transport` is one vtable — `send(to, bytes)`, a non-blocking `receive(buffer)`,
-`address()` — over datagrams of at most 1200 bytes, delivered whole or not at all. Nothing
-above it retries, orders or acknowledges.
+`transport.Transport` is one vtable with `send(to, bytes)`, a non-blocking
+`receive(buffer)`, `address()` and optional `poll()` and `close()` callbacks.
+Each datagram arrives whole or is lost. The limit is 1,200 bytes.
+The channels above it handle retries, ordering and acknowledgements.
 
 | implementation | what it is for |
 | --- | --- |
