@@ -21,6 +21,9 @@ const Fake = struct {
     polls: usize = 0,
     closes: usize = 0,
     gone: bool = false,
+    retire_on_poll: bool = false,
+    close_on_poll: bool = false,
+    reads: usize = 0,
     oversized: usize = 0,
 
     fn create(network: *wire.SimNetwork, index: u16) !*Fake {
@@ -43,9 +46,11 @@ const Fake = struct {
 
     const callbacks = Provider.Callbacks{ .poll = poll, .send = send, .receive = receive, .close = close };
 
-    fn poll(ctx: *anyopaque, _: *Provider) bool {
+    fn poll(ctx: *anyopaque, endpoint: *Provider) bool {
         const self: *Fake = @ptrCast(@alignCast(ctx));
         self.polls += 1;
+        if (self.retire_on_poll) endpoint.retire(self.handle);
+        if (self.close_on_poll) endpoint.close();
         return !self.gone;
     }
 
@@ -57,6 +62,7 @@ const Fake = struct {
 
     fn receive(ctx: *anyopaque) ?Provider.Incoming {
         const self: *Fake = @ptrCast(@alignCast(ctx));
+        self.reads += 1;
         if (self.oversized > 0) {
             self.oversized -= 1;
             return .{ .from = self.handle, .bytes = &self.buffer };
@@ -110,7 +116,18 @@ test "provider: bounded poll, whole datagrams, fresh handles and close" {
     second.handle = try second.endpoint.accept();
     try expect(!old.eql(second.remote()));
     try expectError(error.NoSuchPeer, receiver.send(old, "stale"));
+    for (0..Provider.capacity) |_| {
+        const before_close = receiver.receive(&bytes) orelse return error.Missing;
+        try expect(before_close.from.eql(old));
+    }
     try expect(receiver.receive(&bytes) == null);
+    const fresh = second.handle;
+    second.handle = old.provider;
+    receiver.poll(); // The one final read after retirement has passed.
+    try sender.send(first.remote(), "too late");
+    receiver.poll();
+    try expect(receiver.receive(&bytes) == null);
+    second.handle = fresh;
     try receiver.send(second.remote(), "new");
     sender.poll();
     try std.testing.expectEqualStrings("new", sender.receive(&bytes).?.bytes);
@@ -119,6 +136,27 @@ test "provider: bounded poll, whole datagrams, fresh handles and close" {
     try expectError(error.Closed, second.endpoint.accept());
     try expectError(error.NoSuchPeer, receiver.send(second.remote(), "closed"));
     try equal(1, second.closes);
+}
+
+test "provider: a close during poll or service loss ends every callback" {
+    const network = try wire.SimNetwork.create(allocator, 2, .{}, 1);
+    defer network.destroy();
+    for ([_]bool{ false, true }) |inside| {
+        const service = try Fake.create(network, 0);
+        defer service.destroy();
+        service.close_on_poll = inside;
+        service.gone = !inside;
+        var line: [256]u8 = undefined;
+        const last = @import("../util/log.zig").last;
+        _ = last.take(&line);
+        service.endpoint.transport().poll();
+        try std.testing.expectEqualStrings(if (inside) "" else "The network provider stopped responding. Its connections are closed.", last.take(&line));
+        for (0..2) |_| service.endpoint.transport().poll();
+        try std.testing.expectEqualStrings("", last.take(&line));
+        try equal(1, service.polls);
+        try equal(1, service.closes);
+        try equal(0, service.reads);
+    }
 }
 
 fn playing(root: []const u8) !*Session {
@@ -167,6 +205,7 @@ fn runMatch(model: live.Model, disappear: bool) !void {
             try client.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
         }
         _ = host.advance(1.0 / 60.0);
+        if (frame == 128 and model == .rollback) try host.net_live.?.net.update(host.net_live.?.netNow());
         _ = client.advance(1.0 / 60.0);
         network.advanceMicros(16_667);
     }
@@ -188,7 +227,11 @@ fn runMatch(model: live.Model, disappear: bool) !void {
     if (disappear) {
         first.gone = true;
         _ = host.advance(0);
-    } else host.netLeave();
+    } else {
+        host.netLeave();
+        // A service can report a close before returning the final datagram.
+        second.retire_on_poll = true;
+    }
     try equal(1, first.closes);
     // A clean goodbye arrives before the timeout. Losing the service is
     // silent, so only the clock can end that match.

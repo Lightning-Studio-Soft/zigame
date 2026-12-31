@@ -127,9 +127,10 @@ native one is checked the same way.
 
 ## Transport
 
-`transport.Transport` is one vtable — `send(to, bytes)`, a non-blocking `receive(buffer)`,
-`address()` — over datagrams of at most 1200 bytes, delivered whole or not at all. Nothing
-above it retries, orders or acknowledges.
+`transport.Transport` is one vtable with `send(to, bytes)`, a non-blocking
+`receive(buffer)`, `address()` and optional `poll()` and `close()` callbacks.
+Each datagram arrives whole or is lost. The limit is 1,200 bytes.
+The channels above it handle retries, ordering and acknowledgements.
 
 | implementation | what it is for |
 | --- | --- |
@@ -142,7 +143,8 @@ above it retries, orders or acknowledges.
 
 ### Writing a provider
 
-A native host can bring its own datagram service. The service opens and authenticates
+A native host imports `const net = @import("zigame").net;` and can bring its
+own datagram service. The service opens and authenticates
 connections. The engine handles the same handshake, channels and sync models as on UDP.
 This adds no discovery or relay service to the engine.
 
@@ -153,21 +155,28 @@ This adds no discovery or relay service to the engine.
    `net.transport.Handle` with that connection. Refuse excess connections (32 at once).
    On disconnect call `endpoint.retire(handle)`. A reconnect always gets a new handle.
    Keep the original handle on queued packets, even if a native socket number is reused.
+   Retire silent connections yourself. A refused or timed-out game peer does
+   not close its underlying service connection automatically.
 3. Implement `Provider.Callbacks`. In `poll(ctx, endpoint)` process a bounded batch of
    connection events. Return false on permanent service loss. In `receive(ctx)` return
    one `.{ .from = handle, .bytes = message }` valid until the next call, or null when
    empty. Keep native queues bounded. In `send(ctx, handle, bytes)` send or copy the
-   whole datagram before returning. Use unreliable delivery. In `close(ctx)` release
-   all connections and queued data.
-4. Pass `endpoint.transport()` to `Live.host` or `Live.join` with null for the UDP socket.
+   whole datagram before returning. Use unreliable delivery. In `close(ctx)` let
+   accepted sends, including the final goodbye, leave before releasing the
+   connections. Arrange this without blocking the session thread.
+4. Pass `endpoint.transport()` to `net.Live.host` or `net.Live.join` with null for the UDP socket.
    For a join, the destination is `.{ .provider = host_handle }` from the **joiner's**
    connection table. A host may instead put the transport into a `net.transport.Mux`
    beside its sockets. Keep the mux in place too. See `src/net/provider_tests.zig`.
 
-Each session update polls once before draining. The adapter reads at most 256 messages
+`Live.advance` polls once per frame before draining. A host driving `NetSession`
+directly calls `transport.poll()` once before its first update each frame.
+The adapter reads at most 256 messages
 per frame and holds at most 256. It stops reading when full. It rejects sends over
-1,200 bytes and drops oversized receives whole. Retired handles can neither send nor
-deliver queued data. `Live.destroy` sends goodbye before closing. Failed poll closes
+1,200 bytes and drops oversized receives whole. Retirement stops sends immediately.
+The adapter accepts final packets from up to 32 retiring connections during one
+poll. Those and already queued packets keep the old handle, never a new one.
+`Live.destroy` sends goodbye before closing. Failed poll closes
 only that provider, and silent peers time out as on UDP. Close the endpoint yourself
 if setup fails. A second close does nothing.
 

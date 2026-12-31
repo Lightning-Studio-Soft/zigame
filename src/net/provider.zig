@@ -1,6 +1,7 @@
 //! A non-blocking datagram service for a live match. The service knows its
 //! native connections. Only the local handle for each crosses this boundary.
 const std = @import("std");
+const log = @import("../util/log.zig").scoped(.net);
 const wire = @import("transport.zig");
 const Handle = wire.Handle;
 
@@ -25,6 +26,10 @@ pub const Provider = struct {
     closed: bool = false,
     peers: [32]Handle = undefined,
     count: usize = 0,
+    // A close event can precede the last read from the service. Remember
+    // only these handles, for one bounded drain, never for sending.
+    draining: [32]Handle = undefined,
+    draining_count: usize = 0,
     queue: [capacity]Packet = undefined,
     head: usize = 0,
     waiting: usize = 0,
@@ -62,11 +67,16 @@ pub const Provider = struct {
         return handle;
     }
 
-    /// Disconnect one peer. Even its queued messages will be discarded.
+    /// Stop sending immediately. Already received packets keep the old
+    /// identity, including a goodbye waiting for the next read.
     pub fn retire(self: *Provider, handle: Handle) void {
         const index = std.mem.indexOfScalar(Handle, self.peers[0..self.count], handle) orelse return;
         self.count -= 1;
         self.peers[index] = self.peers[self.count];
+        if (self.draining_count < self.draining.len) {
+            self.draining[self.draining_count] = handle;
+            self.draining_count += 1;
+        }
     }
 
     fn active(self: *const Provider, handle: Handle) bool {
@@ -89,11 +99,18 @@ pub const Provider = struct {
     fn poll(ctx: *anyopaque) void {
         const self: *Provider = @ptrCast(@alignCast(ctx));
         if (self.closed) return;
-        if (!self.callbacks.poll(self.ctx, self)) return self.close();
+        if (!self.callbacks.poll(self.ctx, self)) {
+            log.warn("The network provider stopped responding. Its connections are closed.", .{});
+            return self.close();
+        }
+        defer self.draining_count = 0;
         for (0..capacity) |_| {
-            if (self.waiting == capacity) break;
+            if (self.closed or self.waiting == capacity) break;
             const message = self.callbacks.receive(self.ctx) orelse break;
-            if (message.bytes.len > wire.max_datagram or !self.active(message.from)) continue;
+            if (self.closed) break;
+            if (message.bytes.len > wire.max_datagram) continue;
+            if (!self.active(message.from) and
+                std.mem.indexOfScalar(Handle, self.draining[0..self.draining_count], message.from) == null) continue;
             const packet = &self.queue[(self.head + self.waiting) % capacity];
             packet.from = message.from;
             packet.len = message.bytes.len;
@@ -110,11 +127,10 @@ pub const Provider = struct {
 
     fn receive(ctx: *anyopaque, buffer: []u8) ?wire.Datagram {
         const self: *Provider = @ptrCast(@alignCast(ctx));
-        while (self.waiting > 0) {
+        if (self.waiting > 0) {
             const packet = &self.queue[self.head];
             self.head = (self.head + 1) % capacity;
             self.waiting -= 1;
-            if (!self.active(packet.from)) continue;
             @memcpy(buffer[0..packet.len], packet.bytes[0..packet.len]);
             return .{ .from = .{ .provider = packet.from }, .bytes = buffer[0..packet.len] };
         }
@@ -137,6 +153,7 @@ pub const Provider = struct {
         self.closed = true;
         self.waiting = 0;
         self.count = 0;
+        self.draining_count = 0;
         self.callbacks.close(self.ctx);
     }
 };
