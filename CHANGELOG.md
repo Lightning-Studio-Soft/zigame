@@ -125,7 +125,7 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 
 - **Joining a match by its address:** `zigame net host` prints what the others type, and `zigame net join` refuses an address without its port and says which one it is; before it failed and did not say why. <!-- f113d2a1a -->
 - **zigame's Windows downloads are signed**, the programs and the installer, by Lightning Studio LLC. A game you package carries no signature of ours; yours works as before. <!-- 0bcef9537 -->
-- **A game nobody signed, as Windows treats it today:** the publish sheet says that every new version of it starts again from nothing, and that a Windows 11 PC with Smart App Control on refuses it, while a signed one runs. A browser that cannot run a web game names the ones that can. <!-- f113d2a1a -->
+- **The publish sheet explains what Windows does with a game nobody signed:** it warns anew at every new version, and a Windows 11 PC with Smart App Control on refuses it, while a signed one runs. A browser that cannot run a web game names the ones that can. <!-- f113d2a1a -->
 
 #### A game made with 1.0, after you upgrade it
 
