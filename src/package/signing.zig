@@ -50,6 +50,7 @@ const runtimes = @import("runtimes.zig");
 const whole_file = @import("../util/whole_file.zig");
 const child_run = @import("../util/child_run.zig");
 const folder_walk = @import("../util/folder_walk.zig");
+const update_engine = @import("update_engine.zig");
 
 const is_windows = builtin.os.tag == .windows;
 const is_macos = builtin.os.tag.isDarwin();
@@ -824,7 +825,7 @@ pub const Signer = struct {
             return self.fail("codesign was not found: install Xcode's command line tools (xcode-select --install), or set macos.codesign", .{});
         };
         defer self.allocator.free(codesign);
-        const permission = try self.libraryPermission(app_path);
+        const permission = if (try self.signLibraries(codesign, macos.identity, app_path)) try self.libraryPermission(app_path) else null;
         defer if (permission) |path| {
             Dir.cwd().deleteFile(self.io, path) catch {};
             self.allocator.free(path);
@@ -867,33 +868,54 @@ pub const Signer = struct {
     }
 
     /// The hardened runtime, which notarising asks for, loads only libraries that Apple or
-    /// the same team signed. A game with native code of its own carries one that Zig signed
-    /// ad hoc, and one with a store's runtime carries somebody else's. So an app with a
-    /// library in it gets the permission the zigame it is a copy of has
+    /// the same team signed, and an app can carry one with somebody else's signature. So an
+    /// app with a library in it gets the permission the zigame it is a copy of has
     /// (`tools/mac/zigame.entitlements`), in a file beside it for as long as `codesign`
     /// reads it; any other app gets none.
-    fn libraryPermission(self: *Signer, app_path: []const u8) !?[]u8 {
-        if (!try self.carriesLibrary(app_path)) return null;
+    fn libraryPermission(self: *Signer, app_path: []const u8) ![]u8 {
         const path = try std.fmt.allocPrint(self.allocator, "{s}-entitlements.plist", .{std.mem.trimEnd(u8, app_path, "/\\")});
         errdefer self.allocator.free(path);
         try Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = library_permission });
         return path;
     }
 
-    fn carriesLibrary(self: *Signer, app_path: []const u8) !bool {
-        const resources = try std.fs.path.join(self.allocator, &.{ app_path, "Contents", "Resources" });
-        defer self.allocator.free(resources);
+    /// Signs the libraries in the app, before the app's own signature seals them: Apple's
+    /// notary wants a developer's on each, and Zig signs a game's native code ad hoc. One
+    /// that has a team's signature (a store's runtime) keeps it. Whether there is any.
+    fn signLibraries(self: *Signer, codesign: []const u8, identity: []const u8, app_path: []const u8) !bool {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const resources = try std.fs.path.join(arena, &.{ app_path, "Contents", "Resources" });
         var dir = Dir.cwd().openDir(self.io, resources, .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound => return false,
             else => |other| return other,
         };
         defer dir.close(self.io);
-        var walker = try dir.walk(self.allocator);
+        // All of them first: `codesign` writes into the folders that are walked.
+        var libraries: std.ArrayList([]const u8) = .empty;
+        var walker = try dir.walk(arena);
         defer folder_walk.end(&walker, self.io);
         while (try walker.next(self.io)) |entry| {
-            if (entry.kind == .file and std.ascii.endsWithIgnoreCase(entry.basename, ".dylib")) return true;
+            if (entry.kind != .file or !std.ascii.endsWithIgnoreCase(entry.basename, ".dylib")) continue;
+            try libraries.append(arena, try std.fs.path.join(arena, &.{ resources, entry.path }));
         }
-        return false;
+        for (libraries.items) |library| {
+            if (try self.hasTeam(codesign, library)) continue;
+            try self.runTool("codesign", &.{ codesign, "--force", "--options", "runtime", "--timestamp", "--sign", identity, library }, library, "");
+        }
+        return libraries.items.len > 0;
+    }
+
+    /// Whether a developer's team signed `path`; `codesign` fails on a file nobody signed.
+    fn hasTeam(self: *Signer, codesign: []const u8, path: []const u8) !bool {
+        const said = self.runToolOutput("codesign", &.{ codesign, "-dv", "--verbose=2", path }, path) catch |err| {
+            if (err != error.SigningFailed) return err;
+            if (self.takeFailure()) |words| self.allocator.free(words);
+            return false;
+        };
+        defer self.allocator.free(said);
+        return update_engine.teamIdentifier(said).len > 0;
     }
 
     fn note(self: *Signer, path: []const u8, outcome: Outcome, comptime format: []const u8, args: anytype) !void {
