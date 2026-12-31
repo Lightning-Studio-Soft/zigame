@@ -3067,6 +3067,122 @@ fn brightestShown(probes: *const LightProbes) !f32 {
     return most;
 }
 
+test "light_probes: one that comes into the grid begins with what the next grid knows there, and with no light from behind a wall" {
+    const device = try headless.sharedDevice();
+    // The same room with its window open, and with a board before it: half a hand thick, and the bright street behind it.
+    for ([_]bool{ false, true }) |shut| {
+        var stage = try Stage.init();
+        defer stage.deinit();
+        try furnishRoom(&stage);
+        if (shut) try stage.stand(.{ 2, 0.9, 5 }, .{ 4, 2.3, 5.05 }, matte(.{ 0.8, 0.8, 0.8 }));
+        try stage.scene.setLights(&.{sunFrom(.{ 0.3, 0.7, 0.8 }, .{ 6, 5.6, 5 })});
+        try stage.scene.commit();
+        try stage.lightUp(1);
+        var probes = try LightProbes.init(allocator, device.device, device.queue, .{ .size = .{ 12, 6, 12 }, .levels = 3, .spacing = 0.5, .groups = 1024 }, false);
+        defer probes.deinit();
+        probes.matte = true;
+        probes.follow(.{ 1.5, 1.2, 2.5 });
+        probes.describe(&stage.uniforms);
+        try stage.upload();
+        for (0..400) |_| try probes.update(stage.inputs());
+        // From now on whoever is new has 64 rays in a round, as in a game.
+        probes.shape.groups = 128;
+        const first = try allocator.alloc([3]f32, probes.shape.size[0] * probes.shape.size[1] * probes.shape.size[2]);
+        defer allocator.free(first);
+        const is_new = try allocator.alloc(bool, first.len);
+        defer allocator.free(is_new);
+        @memset(is_new, false);
+        // Somebody walks three metres through it, and stands. What each that is new says after its first round is kept.
+        for (0..400) |number| {
+            probes.follow(.{ 1.5 + 0.05 * @as(f32, @floatFromInt(@min(number, 60))), 1.2, 2.5 });
+            probes.describe(&stage.uniforms);
+            try stage.upload();
+            try probes.update(stage.inputs());
+            const places = try placesOf(&probes);
+            defer allocator.free(places);
+            for (places, first, is_new) |place, *one, *new| if (place.sights == 1 and !new.*) {
+                new.* = true;
+                one.* = place.color;
+            };
+        }
+        const places = try placesOf(&probes);
+        defer allocator.free(places);
+        var off: f32 = 0;
+        var whole: f32 = 0;
+        var most: f32 = 0;
+        var count: usize = 0;
+        for (places, first, is_new, 0..) |place, one, new, index| {
+            const at = standsAt(&probes, index, place.offset);
+            if (!new or @reduce(.Or, @as(@Vector(3, f32), at) < [3]f32{ 0, 0, 0 }) or @reduce(.Or, @as(@Vector(3, f32), at) > [3]f32{ 6, 3, 5 })) continue;
+            count += 1;
+            for (one, place.color) |lane, ends| {
+                off += @abs(lane - ends);
+                whole += ends;
+                most = @max(most, lane);
+            }
+        }
+        say("comes into the grid, shut {}: {d} are new, their first round is off by {d:.3} of the light there, {d:.5} at most\n", .{ shut, count, off / whole, most });
+        try testing.expect(count > 40);
+        try testing.expect(if (shut) most < 0.002 else off < 0.085 * whole);
+    }
+}
+
+test "light_probes: one that moves off what comes to stand beside it goes on from its own light" {
+    const device = try headless.sharedDevice();
+    var stage = try Stage.init();
+    defer stage.deinit();
+    try furnishRoom(&stage);
+    try stage.scene.setLights(&.{sunFrom(.{ 0.3, 0.7, 0.8 }, .{ 6, 5.6, 5 })});
+    try stage.scene.commit();
+    try stage.lightUp(1);
+    var probes = try LightProbes.init(allocator, device.device, device.queue, .{ .size = .{ 12, 6, 12 }, .levels = 3, .spacing = 0.5, .groups = 1024 }, false);
+    defer probes.deinit();
+    probes.matte = true;
+    probes.follow(.{ 3, 1.2, 2.5 });
+    probes.describe(&stage.uniforms);
+    try stage.upload();
+    for (0..400) |_| try probes.update(stage.inputs());
+    const stood = try placesOf(&probes);
+    defer allocator.free(stood);
+    // Crates come to stand three centimetres beside eight rows of them.
+    var news: [8]light_probes.Disturbance = undefined;
+    for (&news, 0..) |*change, number| {
+        const at = [2]f32{ 1.37 + @as(f32, @floatFromInt(number % 4)), if (number < 4) 1.69 else 3.19 };
+        const box = trace_bvh.Box{ .min = .{ at[0] - 0.15, 0, at[1] - 0.15 }, .max = .{ at[0] + 0.15, 1.6, at[1] + 0.15 } };
+        try stage.stand(box.min, box.max, matte(.{ 0.5, 0.5, 0.5 }));
+        change.* = .{ .box = box, .size = 1.6, .shape = true, .news = false };
+    }
+    try stage.scene.commit();
+    _ = probes.disturb(&news);
+    var before = try placesOf(&probes);
+    defer allocator.free(before);
+    const at_once = try allocator.alloc(f32, before.len);
+    defer allocator.free(at_once);
+    @memset(at_once, 0);
+    for (0..60) |_| {
+        try probes.update(stage.inputs());
+        const now = try placesOf(&probes);
+        for (now, before, stood, at_once) |is, was, first, *most| {
+            for (is.color, was.color) |lane, had| most.* = @max(most.*, @abs(lane - had) / @max(@reduce(.Max, @as(@Vector(3, f32), first.color)), 1.0e-6));
+            // Out of a crate it begins from nothing.
+            if (is.sights < 0) most.* = std.math.inf(f32);
+        }
+        allocator.free(before);
+        before = now;
+    }
+    var moved: usize = 0;
+    var most: f32 = 0;
+    for (before, stood, at_once) |is, was, one| {
+        if (was.sights < 20 or is.sights <= 0 or apartOf(is.offset, was.offset) < 0.02 or std.math.isInf(one)) continue;
+        moved += 1;
+        if (lab.wants("probes-away")) say("away: {d:.3} at once, from {any} to {any}, {d} sights before\n", .{ one, was.color, is.color, was.sights });
+        most = @max(most, one);
+    }
+    say("moves off a crate: {d} have moved, and the light of one is another by {d:.3} in a round at most\n", .{ moved, most });
+    try testing.expect(moved > 8);
+    try testing.expect(most < 0.1);
+}
+
 test "light_probes: who goes from one place to another wakes both, and leaves what is between them as it was" {
     const device = try headless.sharedDevice();
     var probes = try LightProbes.init(allocator, device.device, device.queue, few_rays, false);

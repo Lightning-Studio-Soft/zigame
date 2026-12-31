@@ -4801,6 +4801,16 @@ bounced_light.learn, once a picture, before anything is drawn
   can be off by a small part of what they say. Indoors, between lit walls, its rays soon agree, and the rooms
   ahead of a runner have their light. One that met a lit room once isn't sure of it. And while light that is
   new all of a sudden is held back and comes in, none is: it would show that light before the others do.
+- **And it begins with the light that the next grid knows there** (`probe_lends`), from every direction. Who walks
+  through the middle of a room is met by probes that had nothing to light before: at `high` a chest can hang on a row
+  of them after two or three rounds. The rule above holds how bright they are, but not from where and in what colour
+  their light comes, and the third round is two thirds of all that a probe knows. One that saw out into the garden
+  made a chest teal from one picture to the next, by 36 of 255, and it faded over ten. So a new probe takes over
+  the light of the next grid's eight probes around it, of those that surely see its place, and that counts as many
+  rounds as they have had, 40 at most (`PROBE_BORROWS`), and fewer where only some of them see it. Its own rounds go
+  on from there. Of light behind a wall it hears nothing, and where none of the eight sees it, it begins with
+  nothing. While light that is new all of a sudden comes in, it counts for one round: the next grid may still have
+  what was there before. One that has long been there and gets out of somebody's way keeps its own light.
 - **A new place has more rays for its first 60 updates** (`opening_updates`): as many as there is room for,
   2 to 4 times a frame's, and what they say is shown at once. After those less than a hundredth of the
   picture still changes by more than 8 of 255.
