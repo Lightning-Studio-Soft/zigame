@@ -849,6 +849,8 @@ test "light_keep: slim things far away don't go dark while one zooms in on them"
         try two.set(try two.make(), components.Environment, .{ .sky = .gradient, .bounced_light = quality });
         const pictures_made = 45;
         var dotted: usize = 0;
+        var in_a_row: usize = 0;
+        var longest: usize = 0;
         var most = Dots{};
         for (0..pictures_made) |number| {
             var from = EntityCamera.lookingAt(math.vec3(1, 1.7, 12), math.vec3(0, 4, -60));
@@ -859,14 +861,18 @@ test "light_keep: slim things far away don't go dark while one zooms in on them"
             defer for (pictures) |picture| allocator.free(picture);
             const dots = try Dots.of(pictures[0], pictures[1], sides);
             dotted += @intFromBool(dots.dots > 0);
+            in_a_row = if (dots.dots > 0) in_a_row + 1 else 0;
+            longest = @max(longest, in_a_row);
             if (dots.pixels > most.pixels) {
                 most = dots;
                 try lab.showPictures("keep, slim things", sides[0], sides[1], &.{ pictures[0], pictures[1] });
             }
         }
-        lab.say("keep, slim things far away, {t}: dark dots in {d} of {d} pictures, the largest of {d} pixels at {d},{d}\n", .{ quality, dotted, pictures_made, most.pixels, most.at[0], most.at[1] });
-        // Twenty-five at `low` when a texel sent the same ray again each time it asked, and counted it as another.
-        try testing.expect(dotted <= 4);
+        lab.say("keep, slim things far away, {t}: dark dots in {d} of {d} pictures, {d} in a row, the largest of {d} pixels at {d},{d}\n", .{ quality, dotted, pictures_made, longest, most.pixels, most.at[0], most.at[1] });
+        // At `low` a pixel or two are dark by chance until their next turn, in two pictures to five and never in more than two in a row. When a
+        // texel sent the same ray again each time it asked, and counted it as another, one stayed dark for nine.
+        try testing.expect(longest <= 4);
+        try testing.expect(dotted <= 8);
     }
 }
 
