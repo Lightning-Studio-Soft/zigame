@@ -127,6 +127,9 @@ pub const lock_name = "writing.lock";
 /// The editor waits on the thread that draws, so it is no longer than a window may
 /// stand still. A test makes it short.
 pub var quiet_ms: u32 = 2_000;
+/// So long is waited in all, whatever moves in the folder: Windows calls a window that stands still for five seconds
+/// "Not responding".
+pub var most_ms: u32 = 4_000;
 
 /// **One at a time**, from the read to the write of a file that others change
 /// too. Never one inside another in the same folder.
@@ -152,7 +155,7 @@ pub const Turn = struct {
         var folder = Dir.cwd().openDir(io, folder_path, .{}) catch return .{};
         defer folder.close(io);
         const lock = shared_file.create(folder, io, lock_name, .{}) catch return .{};
-        const had = (if (patient) patient_lock.takeWithin(io, lock, .exclusive, &.{.{ .path = folder_path }}, quiet_ms) else lock.tryLock(io, .exclusive)) catch {
+        const had = (if (patient) patient_lock.takeWithin(io, lock, .exclusive, &.{.{ .path = folder_path }}, quiet_ms, most_ms) else lock.tryLock(io, .exclusive)) catch {
             lock.close(io);
             return .{};
         };

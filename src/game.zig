@@ -393,6 +393,10 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             .frame_phases = &phases,
         };
 
+        // What the first screen's Settings could not write yet, for another
+        // zigame was writing: before the project's own, whose choice is the newer one.
+        if (project != null) startup_settings.save();
+
         // 1c. **The interface size and the theme, BETWEEN frames**
         //     (`appearance.apply`): `Window.begin` reads the content scale, and
         //     a palette swapped in the middle of a frame would paint half the

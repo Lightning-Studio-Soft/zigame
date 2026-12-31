@@ -188,13 +188,20 @@ pub const Store = struct {
         self.write(false);
     }
 
-    fn write(self: *Store, last: bool) void {
+    /// `save` for who has no later frame: it waits for its turn. Whether the file has it all now.
+    pub fn saveAndWait(self: *Store) bool {
+        self.refused = null;
+        self.write(true);
+        return std.meta.eql(self.current, self.saved);
+    }
+
+    fn write(self: *Store, waits: bool) void {
         if (std.meta.eql(self.current, self.saved)) return;
         if (self.refused) |refused| if (std.meta.eql(self.current, refused)) return;
         const path = self.path orelse return;
         const io = threaded_io.io();
-        var turn = (if (last) whole_file.Turn.take(io, path) else whole_file.Turn.takeNow(io, path)) catch |err| {
-            if (last) log.warn("settings: {s} not written ({s})", .{ path, @errorName(err) });
+        var turn = (if (waits) whole_file.Turn.take(io, path) else whole_file.Turn.takeNow(io, path)) catch |err| {
+            if (waits) log.warn("settings: {s} not written ({s})", .{ path, @errorName(err) });
             return;
         };
         defer turn.end(io);
@@ -263,8 +270,7 @@ pub const Store = struct {
 
     /// Save pending changes and release the path.
     pub fn deinit(self: *Store) void {
-        self.refused = null;
-        self.write(true);
+        _ = self.saveAndWait();
         if (self.path) |path| self.allocator.free(path);
         self.path = null;
     }

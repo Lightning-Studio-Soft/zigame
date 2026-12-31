@@ -100,6 +100,8 @@ pub const Settings = struct {
     /// After it: the scrim, the sheet, and what the sheet asked for.
     pub fn end(self: *Settings, frame: Frame, allocator: std.mem.Allocator, io: std.Io) void {
         defer frame.glass.end();
+        // What another zigame's writing kept out of the file goes in on a later frame.
+        if (self.store) |store| store.save();
         const scene = frame.glass.handle;
         _ = ds.scrim(@src()).rect(frame.area).scene(scene).open(self.isOpen()).tag(preview_sheets.scrim_tag).draw();
         if (motion.present("welcome_features", self.features.open, .sheet)) |presence| {

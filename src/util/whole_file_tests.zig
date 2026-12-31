@@ -171,6 +171,19 @@ test "a turn that somebody never gives back is an error, and not a turn without 
     try testing.expectError(error.AnotherZigameIsWriting, whole_file.Turn.takeNow(io, scratch.path));
 }
 
+test "a turn is waited for no longer than its limit in all, whatever moves in the folder" {
+    var scratch = try Scratch.init();
+    defer scratch.deinit();
+    var hung: whole_file_testing.Hung = try .begin(io, scratch.path);
+    defer hung.end(io);
+    // As if something always moved: without the limit this waits for weeks.
+    whole_file.quiet_ms = std.math.maxInt(u32);
+    const usual = whole_file.most_ms;
+    whole_file.most_ms = 20;
+    defer whole_file.most_ms = usual;
+    try testing.expectError(error.AnotherZigameIsWriting, whole_file.Turn.take(io, scratch.path));
+}
+
 test "a turn that was given back is there for the next one" {
     var scratch = try Scratch.init();
     defer scratch.deinit();
