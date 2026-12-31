@@ -1193,8 +1193,8 @@ whole picture its row in `harness/frame_report_words.zig` (`effects`, and `windo
 window's size whatever the scene's is), work inside another system's slice of the
 step a kind in `harness/parts.zig` with a `timing.begin` and `end` round it, work of the processor for each picture
 such a kind with `WorldRenderer.work`'s `begin` and `end`, a texture or a buffer that is kept its name in
-`gpu/held_memory.zig` (a test says so when it has none), and a kind of file that names other files
-its reader in `assets/usage.zig`.
+`gpu/held_memory.zig` (`held_memory_names_tests.zig` names a new part without one, unless the list has that name
+already for something else), and a kind of file that names other files its reader in `assets/usage.zig`.
 
 #### On a busy computer
 
@@ -1330,7 +1330,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects and before the game's own shader, the photos the player took, screen effects, the light that bounces and what it bounces off; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects and before the game's own shader, the photos the player took, the picture in the player's own colours, screen effects, the light that bounces and what it bounces off; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a

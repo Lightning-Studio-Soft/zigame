@@ -83,6 +83,7 @@ src/agent/launch_scan_tests.zig
 src/assets/fbx_vector_tests.zig
 src/editor/chat_glyph_tests.zig
 src/editor/pane_test_harness_scan_tests.zig
+src/gpu/held_memory_names_tests.zig
 src/gpu/picture_rule_scan_tests.zig
 src/gpu/shared_device_scan_tests.zig
 src/gpu/submit_scan_tests.zig
