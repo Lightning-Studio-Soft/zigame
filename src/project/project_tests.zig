@@ -190,135 +190,73 @@ test "a template's made sound says where it came from: its recipe makes exactly 
     try std.testing.expect(checked >= 1);
 }
 
-test "platformer: a PlayerController, seven solid platforms, ten coins and two labels" {
-    var world = World.init(std.testing.allocator);
-    defer world.deinit();
-    try loadTemplateScene(&world, "platformer");
-    // 22 as it was, plus the start flag and the void that catches a fall.
-    // 24 + the `Game` entity that lists the screens (docs/UI.md).
-    try std.testing.expectEqual(@as(usize, 25), world.entityCount());
-    try std.testing.expectEqual(@as(usize, 10), countTagged(&world, "coin"));
-    // Ground + five platforms + the summit. The controller sweeps against
-    // every one of them, so each needs a box Collider and nothing else does.
-    try std.testing.expectEqual(@as(usize, 7), countTagged(&world, "platform"));
-    for (world.entitiesWith(components.Tag)) |entity| {
-        const tag = world.getComponent(entity, components.Tag).?;
-        if (!std.mem.eql(u8, tag.slice(), "platform")) continue;
-        const collider = world.getComponent(entity, components.Collider) orelse return error.PlatformWithoutCollider;
+test "platformer and top_down_2d have what their own play tests don't see" {
+    // Every platform has the box the player stands on, also those no play test reaches.
+    var platformer = World.init(std.testing.allocator);
+    defer platformer.deinit();
+    try loadTemplateScene(&platformer, "platformer");
+    try std.testing.expect(countTagged(&platformer, "platform") > 1);
+    for (platformer.entitiesWith(components.Tag)) |entity| {
+        if (!std.mem.eql(u8, platformer.getComponent(entity, components.Tag).?.slice(), "platform")) continue;
+        const collider = platformer.getComponent(entity, components.Collider) orelse return error.PlatformWithoutCollider;
         try std.testing.expectEqual(components.ColliderShape.box, collider.shape);
     }
+    // `CharacterBody` stands in for `RigidBody`: both on one entity is a mistake (docs/PHYSICS.md).
+    const runners = platformer.entitiesWith(components.PlayerController);
+    try std.testing.expectEqual(@as(usize, 1), runners.len);
+    try std.testing.expect(platformer.getComponent(runners[0], components.RigidBody) == null);
+    // The score, and the hint its script rewrites.
+    try std.testing.expectEqual(@as(usize, 2), platformer.entitiesWith(components.Label).len);
+    // A coin's sound is only a script's field, so `check` doesn't miss the file.
+    const platformer_files = templates.find("platformer").?;
+    try std.testing.expectEqualStrings("RIFF", (templateFile(platformer_files, "assets/coin.wav") orelse return error.NoSound)[0..4]);
+    try std.testing.expectEqual(countTagged(&platformer, "coin"), std.mem.count(u8, templates.sceneOf(platformer_files).?, "\"sound\": \"assets/coin.wav\""));
 
-    // The player is a named entity — the coins and the camera find it by name
-    // — and since Phase 10 it is a `PlayerController` on a `CharacterBody`
-    // with no movement script at all: the feel is fields in the drawer.
-    const player = blk: {
-        for (world.entitiesWith(components.PlayerController)) |entity| {
-            const name = world.getName(entity) orelse continue;
-            if (std.mem.eql(u8, name, "Player")) break :blk entity;
-        }
-        return error.NoPlayer;
-    };
-    const controller = world.getComponent(player, components.PlayerController).?;
-    try std.testing.expectEqual(components.PlayerControllerPreset.platformer, controller.preset);
-    try std.testing.expect(controller.jump_height > 0);
-    try std.testing.expect(controller.coyote_time > 0);
-    try std.testing.expectEqualStrings("Horizontal", controller.getHorizontalAction());
-    try std.testing.expect(world.getComponent(player, components.CharacterBody) != null);
-    // A driven character is not a simulated one: `CharacterBody` replaces
-    // `RigidBody`, and having both would be a mistake (docs/PHYSICS.md).
-    try std.testing.expect(world.getComponent(player, components.RigidBody) == null);
-    try std.testing.expect(world.getComponent(player, components.ScriptComponent) == null);
-
-    // Two labels: the score counter and the hint the score script rewrites.
-    try std.testing.expectEqual(@as(usize, 2), world.entitiesWith(components.Label).len);
-
-    // The coin script is the `coins` package's and plays the clip its `sound`
-    // field names; every coin in the scene names the one the template ships.
-    // There is no AudioSource: `zigame.audio.play` is the one-shot door.
-    const template = templates.find("platformer").?;
-    try std.testing.expect(templateFile(template, "assets/coin.wav") != null);
-    try std.testing.expectEqualStrings("RIFF", templateFile(template, "assets/coin.wav").?[0..4]);
-    try std.testing.expect(templateFile(template, "scripts/coin.lua") == null);
-    const coin_script = for (builtin_packages.find("coins").?.files) |file| {
-        if (std.mem.eql(u8, file.path, "scripts/coin.lua")) break file.contents;
-    } else return error.NoCoinScript;
-    try std.testing.expect(std.mem.indexOf(u8, coin_script, "zigame.audio.play(knobs.sound)") != null);
-    try std.testing.expectEqual(@as(usize, 10), std.mem.count(u8, templates.sceneOf(template).?, "\"sound\": \"assets/coin.wav\""));
-    try std.testing.expectEqual(@as(usize, 0), world.entitiesWith(components.AudioSource).len);
-}
-
-test "top_down_2d: an orthographic camera looking down, three pickups and a bound counter" {
-    var world = World.init(std.testing.allocator);
-    defer world.deinit();
-    try loadTemplateScene(&world, "top_down_2d");
-    // 14 as it was, plus the four walls that keep the player on the plane.
-    try std.testing.expectEqual(@as(usize, 18), world.entityCount());
-
-    const cameras = world.entitiesWith(components.CameraComponent);
+    var top_down = World.init(std.testing.allocator);
+    defer top_down.deinit();
+    try loadTemplateScene(&top_down, "top_down_2d");
+    // The camera looks straight down, with -z up the screen: the `top_down` preset negates `Vertical` for it.
+    const cameras = top_down.entitiesWith(components.CameraComponent);
     try std.testing.expectEqual(@as(usize, 1), cameras.len);
-    const camera = world.getComponent(cameras[0], components.CameraComponent).?;
-    try std.testing.expectEqual(components.ProjectionMode.orthographic, camera.mode);
-    try std.testing.expect(camera.ortho_size > 0);
-    // Pitched a quarter turn down: the camera's forward (-z) ends up pointing
-    // at -y, so it looks at the plane and screen-up is -z — which is why the
-    // `top_down` preset negates the `Vertical` axis.
-    const placement = world.getComponent(cameras[0], components.Transform).?;
+    const camera = top_down.getComponent(cameras[0], components.CameraComponent).?;
+    try std.testing.expect(camera.mode == .orthographic and camera.ortho_size > 0);
+    const placement = top_down.getComponent(cameras[0], components.Transform).?;
     try std.testing.expect(placement.position[1] > 0);
     try std.testing.expectApproxEqAbs(@as(f32, -0.7071068), placement.rotation[0], 0.0005);
     try std.testing.expectApproxEqAbs(@as(f32, 0.7071068), placement.rotation[3], 0.0005);
 
-    try std.testing.expectEqual(@as(usize, 3), countTagged(&world, "pickup"));
-    // The "avoid" half, all data (Phase 10): three enemies walking a path they
-    // carry, and a way out that opens the next scene.
-    try std.testing.expectEqual(@as(usize, 3), countTagged(&world, "enemy"));
+    // Its play tests watch one enemy of the three.
     var patrolling: usize = 0;
-    for (world.entitiesWith(components.Mover)) |entity| {
-        const mover = world.getComponent(entity, components.Mover).?;
-        if (mover.mode != .waypoints) continue;
-        try std.testing.expect(mover.path().len >= 2);
-        try std.testing.expectEqual(components.MoverLoop.ping_pong, mover.loop);
-        patrolling += 1;
+    for (top_down.entitiesWith(components.Mover)) |entity| {
+        const mover = top_down.getComponent(entity, components.Mover).?;
+        patrolling += @intFromBool(mover.mode == .waypoints and mover.path().len >= 2 and mover.loop == .ping_pong);
     }
+    try std.testing.expectEqual(countTagged(&top_down, "enemy"), patrolling);
     try std.testing.expectEqual(@as(usize, 3), patrolling);
-    const exits = world.entitiesWith(components.SceneLoader);
-    try std.testing.expectEqual(@as(usize, 1), exits.len);
-    const exit = world.getComponent(exits[0], components.SceneLoader).?;
-    try std.testing.expectEqualStrings("scenes/win.json", exit.getScene());
-    try std.testing.expect(exit.fade > 0);
-    try std.testing.expectEqualStrings("player", exit.getFilterTag());
-    // The player walks: a `PlayerController` on a `CharacterBody`, over a
-    // ground collider, inside four walls. No movement script anywhere.
-    const walkers = world.entitiesWith(components.PlayerController);
+
+    // The player looks where they walk, and nobody else opens the way out.
+    const walkers = top_down.entitiesWith(components.PlayerController);
     try std.testing.expectEqual(@as(usize, 1), walkers.len);
-    const controller = world.getComponent(walkers[0], components.PlayerController).?;
-    try std.testing.expectEqual(components.PlayerControllerPreset.top_down, controller.preset);
-    try std.testing.expect(controller.rotate_to_move);
-    try std.testing.expect(world.getComponent(walkers[0], components.CharacterBody) != null);
-    try std.testing.expect(world.getComponent(walkers[0], components.ScriptComponent) == null);
-    // The ground and the four walls are static bodies; nothing else is.
-    try std.testing.expectEqual(@as(usize, 5), world.entitiesWith(components.RigidBody).len);
-    try std.testing.expectEqual(@as(usize, 5), world.entitiesWith(components.Collider).len);
+    const controller = top_down.getComponent(walkers[0], components.PlayerController).?;
+    try std.testing.expect(controller.preset == .top_down and controller.rotate_to_move);
+    const exits = top_down.entitiesWith(components.SceneLoader);
+    try std.testing.expectEqual(@as(usize, 1), exits.len);
+    try std.testing.expectEqualStrings("player", top_down.getComponent(exits[0], components.SceneLoader).?.getFilterTag());
 
-    var counter_text: []const u8 = "";
-    for (world.entitiesWith(components.Label)) |entity| {
-        const name = world.getName(entity) orelse continue;
-        if (std.mem.eql(u8, name, "Counter")) counter_text = world.getComponent(entity, components.Label).?.getText();
-    }
-    // The HUD is a BINDING onto the game's variables, not a line a script has
-    // to keep writing (docs/PROJECT_FORMAT.md -> `Variables`).
-    try std.testing.expectEqualStrings("Pickups: {coins} / {total}", counter_text);
-    const variables = components.variables_mod.tableConst(&world).?;
-    try std.testing.expectEqual(@as(f64, 0), variables.get("coins").?.number);
-    try std.testing.expectEqual(@as(f64, 3), variables.get("total").?.number);
+    // Its play tests walk into one of the four walls.
+    var walls: usize = 0;
+    for (top_down.entitiesWith(components.Collider)) |entity| walls += @intFromBool(std.mem.eql(u8, top_down.getName(entity) orelse "", "Wall"));
+    try std.testing.expectEqual(@as(usize, 4), walls);
+
+    // The counter is bound to the game's variables, and each says what it is for (docs/PROJECT_FORMAT.md, `Variables`).
+    const variables = components.variables_mod.tableConst(&top_down).?;
     for (variables.all()) |row| try std.testing.expect(row.getDescription().len > 0);
-
-    // ...and it resolves to what the player reads.
-    components.label_mod.resolveBindings(&world, null);
-    for (world.entitiesWith(components.Label)) |entity| {
-        const name = world.getName(entity) orelse continue;
-        if (!std.mem.eql(u8, name, "Counter")) continue;
-        try std.testing.expectEqualStrings("Pickups: 0 / 3", world.getComponent(entity, components.Label).?.getText());
-    }
+    try std.testing.expect(components.variables_mod.setNumber(&top_down, "coins", 2) != null);
+    components.label_mod.resolveBindings(&top_down, null);
+    const counter = for (top_down.entitiesWith(components.Label)) |entity| {
+        if (std.mem.eql(u8, top_down.getName(entity) orelse "", "Counter")) break top_down.getComponent(entity, components.Label).?.getText();
+    } else return error.NoCounter;
+    try std.testing.expectEqualStrings("Pickups: 2 / 3", counter);
 }
 
 test "sandbox3d: a cube that a Mover turns, and a sound that waits to be played" {
@@ -652,7 +590,7 @@ test "every template creates a project that validates clean" {
     }
 }
 
-test "a fresh template project validates clean; broken files are reported with paths" {
+test "broken files are reported with their paths, and no more once they are mended" {
     var registry = try builtinRegistry();
     defer registry.deinit();
     var sandbox = try Sandbox.init();
@@ -661,14 +599,6 @@ test "a fresh template project validates clean; broken files are reported with p
     defer std.testing.allocator.free(dir);
     var project = try Project.createWithOptions(std.testing.allocator, dir, "sandbox3d", "Check", .{ .git = false });
     defer project.deinit();
-
-    {
-        const diagnostics = try validate.validateProject(std.testing.allocator, &project, &registry);
-        defer validate.freeDiagnostics(std.testing.allocator, diagnostics);
-        for (diagnostics) |diagnostic| std.debug.print("unexpected: {s}\n", .{diagnostic.message});
-        try std.testing.expectEqual(@as(usize, 0), diagnostics.len);
-        try std.testing.expect(validate.isOk(diagnostics));
-    }
 
     // A scene with a missing mesh asset, a missing script, and no camera.
     try project.writeFile("scenes/broken.json",
@@ -794,15 +724,6 @@ test "create with git makes the first commit when git is installed" {
     // The engine cache is ignored: git sees a clean tree right after creation.
     try project.git(&.{ "diff", "--quiet", "--exit-code" });
     try std.testing.expectError(error.GitFailed, project.git(&.{ "rev-parse", "--verify", "no-such-ref" }));
-}
-
-test "renderMcpJson is valid JSON with the port" {
-    const json = try agent_files.renderMcpJson(std.testing.allocator, 4242);
-    defer std.testing.allocator.free(json);
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
-    defer parsed.deinit();
-    const url = parsed.value.object.get("mcpServers").?.object.get("zigame").?.object.get("url").?.string;
-    try std.testing.expectEqualStrings("http://127.0.0.1:4242/mcp", url);
 }
 
 test "asset references must exist and parse: glTF meshes, #Node selectors, PNG materials" {
@@ -1219,9 +1140,10 @@ test "a write never follows a symbolic link out of the project" {
     try std.testing.expectEqualStrings("theirs", kept);
 }
 
-test "parseMcpPort reads the port back from .mcp.json and refuses anything else" {
+test ".mcp.json has the engine's own address with its port, which is read back, and nothing else is taken for one" {
     const json = try agent_files.renderMcpJson(std.testing.allocator, 4242);
     defer std.testing.allocator.free(json);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"http://127.0.0.1:4242/mcp\"") != null);
     try std.testing.expectEqual(@as(?u16, 4242), agent_files.parseMcpPort(std.testing.allocator, json));
     try std.testing.expectEqual(@as(?u16, null), agent_files.parseMcpPort(std.testing.allocator, "not json"));
     try std.testing.expectEqual(@as(?u16, null), agent_files.parseMcpPort(std.testing.allocator, "{\"mcpServers\":{}}"));

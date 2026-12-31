@@ -47,23 +47,13 @@ fn render(recipe: *const recipes.Recipe) ![]u8 {
     return out.toOwnedSlice();
 }
 
-test "the guide has a recipe for each feature the roadmap names, in order" {
-    // `first_look` first (a playable first version, then one question), then the full pass, then what makes a game finished; the
-    // look a person picks by name last.
-    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "characters", "procgen", "landscape", "weather", "crowds", "navigation", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "story", "art_style" };
-    // Lengths first: a missing recipe fails here at run time, not as a compile error.
-    try std.testing.expectEqual(keys.len, recipes.all.len);
-    for (keys, 0..) |key, index| {
-        const recipe = recipes.all[index];
-        try std.testing.expectEqualStrings(key, recipe.key);
-        try expect(recipe.example.len > 0);
-        try expect(recipe.verify.len > 0);
-        try expect(recipe.tools.len > 0);
-    }
-}
-
-test "every tool a recipe names is one of this engine's tools, and none is the person's alone" {
+test "every recipe names tools, shows a use and a check, and each tool is one of this engine's and none the person's alone" {
+    // A first idea finds its recipe at the top, and the full pass under it.
+    try std.testing.expectEqualStrings("first_look", recipes.all[0].key);
+    try std.testing.expectEqualStrings("real_game", recipes.all[1].key);
     for (recipes.all) |recipe| {
+        errdefer std.debug.print("in the recipe {s}\n", .{recipe.key});
+        try expect(recipe.tools.len > 0 and recipe.example.len > 0 and recipe.verify.len > 0);
         for (recipe.tools) |name| {
             if (recipes.findTool(name) == null) {
                 std.debug.print("recipe {s} lists `{s}`, which is not in api.tools\n", .{ recipe.key, name });

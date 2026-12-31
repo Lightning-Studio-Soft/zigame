@@ -6,12 +6,9 @@ const harness_perf = @import("../harness/perf.zig");
 
 const allocator = std.testing.allocator;
 
-test "the default budget is the monitor's and a 60 Hz frame" {
-    try std.testing.expectEqual(harness_perf.default_budget_ms, perf_settings.default_budget_ms);
+test "a budget no game could mean is refused, and the usual one is the monitor's" {
+    try std.testing.expectEqual(harness_perf.default_budget_ms, (perf_settings.Settings{}).budget_ms);
     try perf_settings.Settings.validate(.{});
-}
-
-test "a budget no game could mean is refused" {
     for ([_]f64{ 0, 0.5, -16.6, 1001, std.math.inf(f64), std.math.nan(f64) }) |budget| {
         try std.testing.expectError(error.InvalidPerfSettings, perf_settings.Settings.validate(.{ .budget_ms = budget }));
     }

@@ -423,44 +423,31 @@ test "the guide stays inside its budget: it is read on every turn" {
     }
 }
 
-test "the guide sends many similar things to one spawner, never a spawn each" {
+test "the guide says what agents got wrong while nothing they read said it" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try test_project.createEmpty(&sandbox, "Many");
+    var project = try test_project.createEmpty(&sandbox, "Wrong");
     defer project.deinit();
     const guide = try readGuide(&project, "AGENTS.md");
     defer allocator.free(guide);
-    try expect(std.mem.indexOf(u8, guide, "many similar things are ONE `Spawner`**,\n   never a `spawn` each") != null);
-}
-
-test "the guide sends a question about zigame itself to how_to, and offers what the person lacks once, the answer kept where how_to reads it" {
-    // Asked "can I sell my game", an agent answered from memory; asked for a
-    // model of the person's own picture, it never said that Tripo makes one.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try test_project.createEmpty(&sandbox, "Questions");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    try expectSays("the guide", guide, &.{
-        "A question about zigame itself", "never to memory", "where to click", // a question
-        "offered once", "what it costs", "goes on without it", // an offer
-        "`" ++ offers.path ++ "`", "`" ++ offers.line ++ "`", // where the answer is kept, in the form `how_to` reads
-    });
-}
-
-test "the guide says a saved script's on_start does not run again, and where its setup goes instead" {
-    // Run 9 (round fixes11, stream r9bugs): a script hot-reloaded mid-play
-    // lost the table its `on_start` had built, and the next frame failed.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try test_project.createEmpty(&sandbox, "Reload");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    // As one line: the guide wraps its prose.
+    // Its prose is wrapped.
     std.mem.replaceScalar(u8, guide, '\n', ' ');
-    try expect(std.mem.indexOf(u8, guide, "Saving a script hot-reloads it: `on_start` does not run again, so keep setup in `self.state` or rebuild it in `on_reload`.") != null);
+    for ([_]struct { wrong: []const u8, says: []const []const u8 }{
+        .{ .wrong = "a hundred spawns for a hundred trees", .says = &.{ "many similar things are ONE `Spawner`**", "never a `spawn` each" } },
+        .{ .wrong = "\"can I sell my game\" answered from memory", .says = &.{ "A question about zigame itself", "never to memory", "where to click" } },
+        .{ .wrong = "not a word of Tripo for a model of one's own picture", .says = &.{ "offered once", "what it costs", "goes on without it", "`" ++ offers.path ++ "`", "`" ++ offers.line ++ "`" } },
+        .{ .wrong = "a table built in on_start, lost when the script was saved", .says = &.{"Saving a script hot-reloads it: `on_start` does not run again, so keep setup in `self.state` or rebuild it in `on_reload`."} },
+        .{ .wrong = "the person's game stopped to keep a change", .says = &.{"never stop the game to make a change stick"} },
+        .{ .wrong = "the lift's motion added a second time", .says = &.{ "drive a `CharacterBody` RELATIVE to what it stands on", "never add the platform's motion yourself" } },
+        // The editor's own instructions say it too, but an agent started in a terminal reads this guide alone.
+        .{ .wrong = "questions before a first look", .says = &.{ "A first idea for a game? Start with **first_look**", "The full art pass, a level or a big change? Start with **real_game**" } },
+    }) |row| {
+        errdefer std.debug.print("without it: {s}\n", .{row.wrong});
+        try expectSays("the guide", guide, row.says);
+    }
+    const behaviours = try readGuide(&project, agent_recipes.pathFor("behaviours") orelse return error.RecipeMissing);
+    defer allocator.free(behaviours);
+    try expectSays("the behaviours recipe", behaviours, &.{"A `CharacterBody` rides a `Mover` platform"});
 }
 
 test "every component is described in its drawer category's own file, each one Read takes, and the entry names every component and file but describes none" {
@@ -512,67 +499,6 @@ test "every component is described in its drawer category's own file, each one R
             return error.CategoryFileNotNamed;
         }
     }
-}
-
-test "the guide sends a first idea to the first-look recipe and the full pass to the real-game recipe, for a terminal that never reads the editor's instructions" {
-    // The editor's standing instructions (`.zigame/agent-system.md`) carry the
-    // craft rules; an agent CLI started in the project's folder by hand (or
-    // beside `zigame mcp`) reads only this guide.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try test_project.createEmpty(&sandbox, "Craft");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    // A first idea gets a first look before any question;
-    // the full pass, a level or a
-    // big change follows the real-game recipe.
-    const first_look = agent_recipes.find("first_look") orelse return error.FirstLookRecipeMissing;
-    const recipe = agent_recipes.find("real_game") orelse return error.RecipeMissing;
-    var first_buffer: [160]u8 = undefined;
-    const first_lead = try std.fmt.bufPrint(&first_buffer, "A first idea for a game? Start with **{s}**", .{first_look.key});
-    var buffer: [160]u8 = undefined;
-    const lead = try std.fmt.bufPrint(&buffer, "The full art pass, a level or a big change? Start with **{s}**", .{recipe.key});
-    const first_at = std.mem.indexOf(u8, guide, first_lead) orelse {
-        std.debug.print("the guide does not say \"{s}\"\n", .{first_lead});
-        return error.FirstLookLeadMissing;
-    };
-    const lead_at = std.mem.indexOf(u8, guide, lead) orelse {
-        std.debug.print("the guide does not say \"{s}\"\n", .{lead});
-        return error.CraftLeadMissing;
-    };
-    try expect(first_at < lead_at);
-    // The old lead sent a first idea straight to the full pass's questions.
-    try expect(std.mem.indexOf(u8, guide, "Asked for a game, a level or a big change?") == null);
-}
-
-test "the guide says an edit made while the game plays stays after Stop, so the game is never stopped to keep it" {
-    // The clean-account live gate (2026-09-27): asked "make it blue" while the
-    // game played, the agent stopped the person's game, believing "anything
-    // changed during play is lost on Stop" — false since D31.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try test_project.createEmpty(&sandbox, "Playing");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    try expect(std.mem.indexOf(u8, guide, "never stop the game to make a change stick") != null);
-}
-
-test "the guide and the recipes say a CharacterBody rides its platform by itself, so a script never adds the platform's motion" {
-    // An agent once added the lift's motion to its own, for nothing it read said that the engine carries a character: it rode at
-    // twice the platform's speed.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try test_project.createEmpty(&sandbox, "Lift");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    try expect(std.mem.indexOf(u8, guide, "drive a `CharacterBody` RELATIVE to what it stands on") != null);
-    try expect(std.mem.indexOf(u8, guide, "never add the platform's motion yourself") != null);
-    const behaviours = try readGuide(&project, agent_recipes.pathFor("behaviours") orelse return error.RecipeMissing);
-    defer allocator.free(behaviours);
-    try expect(std.mem.indexOf(u8, behaviours, "A `CharacterBody` rides a `Mover` platform") != null);
 }
 
 test "an old project's single RECIPES.md is replaced by a file per recipe, and a recipe this engine no longer has is taken away" {

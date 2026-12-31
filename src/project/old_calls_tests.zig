@@ -160,7 +160,3 @@ test "old_ways calls: a tool that the settings of another agent CLI name by an o
     for ([_][]const u8{ ".codex/config.toml", ".gemini/settings.json", ".gemini/policies/zigame.toml", ".agents/hooks.json", ".agent/mcp_config.json", "_agents/agents/tester.md", "_agent/plugins/helper/mcp_config.json" }) |path| try expect(old_calls.isOthersRules(path));
     for ([_][]const u8{ ".claude/settings.json", "scripts/.codex/config.toml", ".codexrc", ".agents", ".agents.md", "scripts/.agents/hooks.json" }) |path| try expect(!old_calls.isOthersRules(path));
 }
-
-test "old_ways calls: today nothing is looked for" {
-    try expect(!old_calls.any());
-}

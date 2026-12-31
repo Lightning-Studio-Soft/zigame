@@ -449,12 +449,11 @@ All in `src/project/project_tests.zig`, run by `tools/zig build test` (core, no 
 
 | Test | What it refuses |
 | --- | --- |
-| *every template has a manifest and a default scene that round-trips byte-for-byte* | a scene that is not in canonical saved form, a manifest whose name is not the template id |
-| *a template's scene only points at scripts and clips the template ships* | a `Script.path` or an `AudioSource.clip` with no file behind it, and a scripted template with no `controls` line |
-| *a fresh template project validates clean* | anything `zigame check` would report on a freshly created project |
-| per-template tests (*platformer: …*, *top_down_2d: …*) | the specific promises of one template: entity counts, tags, the camera's projection, a platform without a collider |
+| *every template has a manifest and a default scene that round-trips byte-for-byte* | a scene that is not in canonical saved form, a manifest whose name is not the template id, a scripted template with no `controls` line |
+| *every template creates a project that validates clean* | anything `zigame check` reports on a freshly created project: a `Script.path` or an `AudioSource.clip` with no file behind it too |
+| *platformer and top_down_2d have what their own play tests don't see*, *sandbox3d: …* | a platform without a collider, a top-down camera that does not look down, a counter that is not bound to its variable |
 | *there are at least two example projects…*, *every example opens as a copy that checks clean and passes its own play tests* (`src/ops/examples_tests.zig`) | an example list shorter than two, an example grown from a template that does not ship, a copy with a failing play test or any `check` diagnostic at all |
-| the round-trip, "only points at what it ships" and "validates clean" tests above | run over `templates.all ++ templates.examples`: an example is held to every rule a template is |
+| the round-trip and "validates clean" tests above | run over `templates.all ++ templates.examples`: an example is held to every rule a template is |
 | *every template and example ships three example prompts in its own prompts.json* (`prompts_tests.zig`) | a template with no `prompts.json`, with other than three, a blank or overlong one, two the same, or one that presumes what the template lacks ("the player" on `empty`) |
 
 `src/editor/welcome_tests.zig` (in `test:all`) covers the card: a description on every
