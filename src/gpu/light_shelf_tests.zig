@@ -271,7 +271,7 @@ fn bedroom(aside: f32) !*Live {
 const panel: components.MaterialComponent = .{ .base_color = .{ 0.8, 0.8, 0.8, 1 }, .roughness = 0.95, .emissive = .{ 1, 0.9, 0.75, 1 }, .emissive_strength = 12 };
 
 /// Somebody to look with, a black sky, and a picture of `width` by `height`.
-fn nightIn(live: *Live, quality: Quality) !void {
+pub fn nightIn(live: *Live, quality: Quality) !void {
     const eye = try live.world.createEntity();
     try live.world.setComponent(eye, Transform, Transform.ident);
     try live.world.setComponent(eye, components.CameraComponent, .{ .active = true });
@@ -589,7 +589,7 @@ const Changes = struct {
 
 /// Somebody rests at `begins` and then walks straight on to `ends`, at 1.4 metres a second. They look at the middle of `places`, which lie
 /// along `across` on one wall, and it is as large in the picture from everywhere. The first `hidden` metres of the way something is before it.
-fn walks(live: *Live, begins: [3]f32, ends: [3]f32, hidden: f32, places: [6][3]f32, across: [3]f32) !Changes {
+pub fn walks(live: *Live, begins: [3]f32, ends: [3]f32, hidden: f32, places: [6][3]f32, across: [3]f32) !Changes {
     var changes: Changes = .{};
     var were: [6][places.len]f64 = undefined;
     const from = math.vec3(begins[0], begins[1], begins[2]);

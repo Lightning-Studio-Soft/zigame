@@ -6,6 +6,7 @@ const math = @import("../math/vec.zig");
 const zm = @import("zmath");
 const Transform = @import("../math/transform.zig").Transform;
 const Live = @import("light_follow_tests.zig").Live;
+const shelf = @import("light_shelf_tests.zig");
 const headless = @import("headless.zig");
 const lab = support.lab;
 
@@ -547,6 +548,36 @@ test "light_toon: only a picture with something toon in it has a pass and room f
     try live.frames(2);
     try testing.expect(picture.held[0].toon != null and live.renderer.bounced.toon);
     try testing.expect(live.renderer.bounced.live.?.probes.byteCount() > without);
+}
+
+test "light_toon: past_a_door: over a door with a lamp outside no toon wall gets lighter or darker at a stroke for who walks through the room" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // What a toon wall asks the probes ends where the finest of them end, and those move on with who walks. Before those ends came in bit by bit
+    // the whole wall over the door had another tone within one picture, by 4 of 255.
+    const live = try Live.init();
+    defer live.deinit();
+    const plaster: components.MaterialComponent = .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95, .model = .toon };
+    _ = try live.build(.{ -80, -0.3, -80 }, .{ 80, 0, 80 }, .{ .base_color = .{ 0.3, 0.29, 0.26, 1 }, .roughness = 0.95, .model = .toon });
+    for ([_][2][3]f32{
+        .{ .{ -3.2, 0, -6.2 }, .{ -3, 2.8, 0.2 } }, .{ .{ 3, 0, -6.2 }, .{ 3.2, 2.8, 0.2 } },
+        .{ .{ -3, 0, -6.2 }, .{ 3, 2.8, -6 } },     .{ .{ -3.2, 2.8, -6.2 }, .{ 3.2, 3, 0.2 } },
+        .{ .{ -3, 0, 0 }, .{ -1.5, 2.8, 0.2 } },    .{ .{ 1.5, 0, 0 }, .{ 3, 2.8, 0.2 } },
+        .{ .{ -1.5, 2.1, 0 }, .{ 1.5, 2.8, 0.2 } },
+    }) |box| _ = try live.build(box[0], box[1], plaster);
+    for ([_]struct { [3]f32, f32, f32 }{ .{ .{ -3.5, 3, 5 }, 40, 25 }, .{ .{ 2, 2.4, -5 }, 0.6, 6 } }) |lamp| {
+        const at, const intensity, const range = lamp;
+        const entity = try live.lampAt(at, .{ 1, 0.85, 0.65 }, intensity);
+        try live.world.setComponent(entity, components.LightComponent, .{ .kind = .point, .color = .{ 1, 0.85, 0.65, 1 }, .intensity = intensity, .range = range });
+    }
+    try shelf.nightIn(live, .high);
+    var over_door: [6][3]f32 = undefined;
+    for (&over_door, 0..) |*place, index| place.* = .{ -1.4 + 0.16 * @as(f32, @floatFromInt(index)), 2.3, 0 };
+    const has = try shelf.walks(live, .{ 1.9, 1.5, -5.3 }, .{ -1.1, 1.5, -5.3 }, 0, over_door, .{ 1, 0, 0 });
+    const said = "a toon wall over a door changes by {d:.1} of 255 at most in a picture and {d:.1} within a tenth of a second, {d:.2} m on the way; {d:.0} to {d:.0}\n";
+    const told = .{ has.picture, has.tenth, has.where, has.darkest, has.lightest };
+    lab.say(said, told);
+    errdefer std.debug.print(said, told);
+    try testing.expect(has.picture < 1.5 and has.darkest > 30);
 }
 
 test "light_toon: a toon ball that comes back into view has no picture with its tone everywhere" {
