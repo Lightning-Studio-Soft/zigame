@@ -17,6 +17,7 @@ const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const gpu_errors = @import("../gpu/gpu_errors.zig");
 const api = @import("../ops/api.zig");
+const picture_errors = @import("../ops/picture_errors.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const Session = @import("../ops/ops.zig").Session;
 
@@ -1913,8 +1914,8 @@ pub const PreviewPane = struct {
         var path_buffer: [96]u8 = undefined;
         const path = std.fmt.bufPrint(&path_buffer, ".zigame/captures/{d}.png", .{now_ms}) catch return;
         const result = session.ops().capture(session.allocator, .{ .out = path, .width = photo_width, .height = photo_height, .camera = .editor, .video = false }) catch |err| {
-            var notice: [160]u8 = undefined;
-            self.setNotice(std.fmt.bufPrint(&notice, "Capture refused: {s}", .{@errorName(err)}) catch "Capture refused");
+            var notice: [256]u8 = undefined;
+            self.setNotice(std.fmt.bufPrint(&notice, "Capture refused: {s}", .{picture_errors.words(err)}) catch "Capture refused");
             return;
         };
         defer Session.freeCaptureResult(session.allocator, result);

@@ -11,7 +11,9 @@ const headless = @import("headless.zig");
 const support = @import("render_test_support.zig");
 const taa_jitter = @import("taa_jitter.zig");
 const reference_picture = @import("reference_picture.zig");
+const refused_stills = @import("refused_stills.zig");
 const world_camera = @import("world_camera.zig");
+const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
 const world_label = @import("../ui/world_label.zig");
 const png = @import("../image/png.zig");
@@ -335,11 +337,19 @@ test "effects: a fire burns on while the window takes one size after another" {
     };
 }
 
-/// A picture on a graphics card that may refuse something, and how much of the
-/// ready fire is in it.
+/// A window's frame, which nobody draws once more, on a graphics card that may refuse
+/// something, and how much of the ready fire is in it.
 fn pictureOfTrouble(studio: *Studio, fire: *usize) ![]u8 {
     studio.world.effects = studio.system;
-    const pixels = try headless.renderToPixels(allocator, &studio.renderer, studio.device.instance, &studio.world, studio.eye.camera(), 160, 100, studio.time, null);
+    const device = studio.device;
+    const renderer = &studio.renderer;
+    var target = try world_renderer.ColorTarget.create(device.device, 160, 100);
+    defer target.deinit();
+    const was_readback = renderer.readback;
+    renderer.readback = true;
+    defer renderer.readback = was_readback;
+    try renderer.renderWithSettings(&studio.world, studio.eye.camera(), &target, studio.time, .{});
+    const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
     fire.* = flamesIn(pixels);
     return pixels;
 }
@@ -404,6 +414,55 @@ test "effects: what the graphics card has no room for is left out, asked for aga
         if (own.rest == 0) return reference_picture.expectSame(whole, now);
     }
     return error.NeverAskedAgain;
+}
+
+test "effects: a window goes on from its last frame while the graphics card has no room for them" {
+    var studio = try Studio.init(.night);
+    defer studio.deinit();
+    _ = try studio.play(&.{ .name = "fire", .seed = 3 });
+    studio.run(60);
+    for (0..3) |_| try studio.frame(160, 100);
+    const renderer = &studio.renderer;
+    var target = try world_renderer.ColorTarget.create(studio.device.device, 160, 100);
+    defer target.deinit();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    renderer.effect_draw.simulation.letGo();
+    renderer.effect_draw.simulation.particles.least = 1 << 50;
+    var tries: usize = 0;
+    var begun: usize = 0;
+    for (0..world_effects.pictures_between_tries + 5) |_| {
+        const errors = gpu_errors.count();
+        const frame = renderer.view_frame;
+        studio.run(1);
+        try renderer.renderWithSettings(&studio.world, studio.eye.camera(), &target, studio.time, .{});
+        tries += @intFromBool(gpu_errors.count() != errors);
+        begun += @intFromBool(renderer.view_frame <= frame);
+    }
+    try testing.expectEqual(@as(usize, 3), tries);
+    // The first frame without the fire lacks what the one before it had, and none after it does.
+    try testing.expectEqual(@as(usize, 1), begun);
+}
+
+test "effects: a still has all of them, whichever piece of its work is refused" {
+    var studio = try Studio.init(.night);
+    defer studio.deinit();
+    studio.world.effects = studio.system;
+    // The ready fire has more pictures than their sheets begin with, and this one its own air: a small
+    // box, which every picture here reckons again.
+    try studio.put("small_box",
+        \\{"length": 2, "loop": true, "far": 400,
+        \\ "emitters": [{"name": "green", "rate": 0, "burst": 1, "life": 2, "size": 1.2, "shape": {"kind": "point"}, "speed": 0,
+        \\   "offset": [0, 0.8, 0], "color": "#00ff20", "lit": 0, "glow": 1, "sprite": "soft"}],
+        \\ "fluids": [{"name": "flames", "size": [1.6, 2.4, 1.6], "instead": "green", "lift": 14, "cooling": 5, "cells": 24,
+        \\   "pours": [{"radius": 0.3, "fuel": 14, "ragged": 1.2, "rags": 0.2, "flicker": 6}]}]}
+    );
+    _ = try studio.play(&.{ .name = "small_box", .seed = 2, .place = .{ .position = .{ 1, 0, 0 } } });
+    _ = try studio.play(&.{ .name = "fire", .seed = 3, .place = .{ .position = .{ -1, 0, 0 } } });
+    studio.run(30);
+    const stills: refused_stills.Scene = .{ .device = studio.device, .world = &studio.world, .camera = studio.eye, .time = studio.time };
+    try stills.expectWhole();
 }
 
 test "effects: a blast is the same picture among things that are kept, laid out by the GPU or left out behind a wall" {

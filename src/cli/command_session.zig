@@ -5,6 +5,7 @@
 const std = @import("std");
 const args_mod = @import("args.zig");
 const api = @import("../ops/api.zig");
+const picture_errors = @import("../ops/picture_errors.zig");
 const ops_mod = @import("../ops/ops.zig");
 const commands = @import("commands.zig");
 const harness = @import("../harness/harness.zig");
@@ -243,6 +244,7 @@ pub fn describeOpsError(err: api.Error, out: *Writer) !u8 {
         error.IoFailed => "file system failure (see the log above)",
         error.NotSupported => "not supported by this host",
         error.RenderFailed => "render failed",
+        error.CardRefused => picture_errors.refused,
         error.GitFailed => "git failed (see the log above)",
         error.OutOfMemory => "out of memory",
     };

@@ -117,6 +117,8 @@ pub const GpuParticles = struct {
     render_layout: ?wgpu.WGPUBindGroupLayout = null,
     states: std.AutoHashMapUnmanaged(Entity, State) = .empty,
     updates: u64 = 0,
+    /// The emitters of one `update` as they were before it.
+    before: std.ArrayList(struct { entity: Entity, state: State }) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) GpuParticles {
         return .{ .allocator = allocator, .device = device, .queue = queue };
@@ -126,6 +128,7 @@ pub const GpuParticles = struct {
         var states = self.states.valueIterator();
         while (states.next()) |state| state.release();
         self.states.deinit(self.allocator);
+        self.before.deinit(self.allocator);
         if (self.pipeline) |*pipeline| pipeline.deinit();
     }
 
@@ -152,6 +155,7 @@ pub const GpuParticles = struct {
     /// at their world position and rotation).
     pub fn update(self: *GpuParticles, world: *const World, matrices: *const world_matrices_mod.WorldMatrices, time: f32, particle_pipeline: *particle_pipeline_mod.ParticlePipeline) !void {
         self.updates +%= 1;
+        self.before.clearRetainingCapacity();
         var encoder: ?wgpu.WGPUCommandEncoder = null;
         var pass: ?wgpu.WGPUComputePassEncoder = null;
         errdefer {
@@ -169,6 +173,7 @@ pub const GpuParticles = struct {
             self.ensure(particle_pipeline);
             const state = try self.stateFor(entity, capacity);
             state.seen = self.updates;
+            try self.before.append(self.allocator, .{ .entity = entity, .state = state.* });
 
             var reset = false;
             var dt = time - state.last_time;
@@ -230,7 +235,10 @@ pub const GpuParticles = struct {
             wgpu.wgpuComputePassEncoderRelease(compute_pass);
         }
         if (encoder) |commands| {
-            submit.submitEncoder(self.queue, commands, "particles_gpu");
+            // A step the graphics card refused was not taken: the next picture takes it.
+            if (!submit.submitEncoderChecked(self.queue, commands, "particles_gpu")) {
+                for (self.before.items) |*one| self.states.getPtr(one.entity).?.* = one.state;
+            }
         }
         self.prune();
     }

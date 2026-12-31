@@ -8456,6 +8456,35 @@ changes nothing. A readback after a loss fails at once with `error.DeviceLost`
 run, and one whose copy was dropped fails with `error.CopyDropped` instead of reading a buffer the
 copy never filled.
 
+**A still has no next frame.** When a GPU error takes work out of a screenshot, a capture, a picture of
+a sequence or a checkpoint's (`headless.renderWithScreens`), it is drawn once more, of the same moment:
+no tick runs, no digest changes, and a sequence has as many pictures as before. The second one doesn't
+go on from the frames before it, so in a film it has no motion blur. When work is dropped again there
+is no picture but `error.CardRefused`, and the log, the CLI and a tool's result say what to do about it
+(`ops/picture_errors.zig`): close what fills the graphics card's memory, or ask for a smaller picture. A
+checkpoint is then made without its picture, and the log says so. Work that is submitted again at once
+by whoever recorded it, a piece of a path-traced picture, doesn't count (`gpu_errors.madeAgain`): a long
+picture never begins again for one piece.
+
+A photo that a game takes of itself is drawn in up to 32 samples, each onto those before it, so one that
+lacks something spoils the rest. It ends there and begins again from the first, with a time of its own to
+draw in. Refused again there is no photo, and the game's `photo` event has the reason in `error`. The
+window's own past stays as it was either way.
+
+**Nothing is kept whose work was dropped**, in a still or in a window's frame. What is made once and
+used from then on is made again by the next frame: the cards of a far crowd, the pictures of a ground's
+materials, the shapes the clouds are cut from, a model on a game's screen, the small waves
+of water, all that the effects keep. A GPU emitter takes the step it missed, and a reflection probe that
+goes over to its new capture does too.
+What a frame hands on to the next one is no different: after one that lacks something the next starts as a
+renderer's first does, without the past that TAA, the motion vectors, the picture rebuilt over time, the fog and the
+light of what is far away go on from (`frame_past.lost`). So a still that follows such a frame of the window is
+right, and so is the window. Only the first frame without the effects the card has no room for counts here: the
+ones after it lack nothing the frame before had, though the card refuses them again.
+A sheet that is baked is a file of its own, which nothing makes again: it is an error, and no file.
+Effects the card has no room for wait 30 pictures before they ask again, but never in a still, nor in a
+photo that a game takes of itself while its window goes without them: it has them, or it is an error.
+
 Every submit in `src/` goes through `submit.submitEncoder`, or `submitEncoderChecked` when the
 caller reads the work back; `submit_scan_tests.zig` fails on any other `wgpuQueueSubmit`
 (`src/web/` is left out: in the browser neither case is fatal). wgpu-native's poll, mapped-range
@@ -8749,6 +8778,13 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   right, a landscape with light that bounces and a shader that asks twice, in a `Weather` too. The one graphics card that has been tried,
   an NVIDIA RTX 4080 SUPER, drew them right as well, and water, with an earlier state of these shaders and a limit on every loop.
   Only a picture tells: after a change to how the sun's map is read run `sun_meets_render_tests` on Windows; WARP will do.
+- ⚠ **A loop in a shader has a most of its own.** A shader that doesn't end stops everything the card draws until
+  its driver restarts it, and a count out of a buffer is only as good as what filled it. So bound it where it is used:
+  `min(u32(veils.count.x), MOST_VEILS)`, or by `arrayLength` of what it runs over. `gpu/shader_loop_scan_tests.zig`
+  fails on a loop of the effects without one.
+- ⚠ **Vulkan waits for a time stamp that nobody wrote, for ever.** A pass whose work was dropped has none, and asking
+  for them hangs the card until its driver restarts it. A frame's stamps are only asked for when all its timed passes
+  were submitted (`passes.arrived`).
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

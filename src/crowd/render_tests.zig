@@ -13,6 +13,7 @@ const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const crowd = @import("crowd.zig");
 const reference_picture = @import("../gpu/reference_picture.zig");
+const refused_stills = @import("../gpu/refused_stills.zig");
 const render_support = @import("../gpu/render_test_support.zig");
 const crowd_draw_mod = @import("../gpu/crowd_draw.zig");
 const gpu_errors = @import("../gpu/gpu_errors.zig");
@@ -445,23 +446,24 @@ test "occlusion: the picture after one that a GPU error spoiled has the crowd an
     renderers[0].hiding.mode = .always;
     renderers[1].keep_draws = false;
     renderers[1].hiding.mode = .never;
-    var last = try allocator.alloc(u8, 0);
-    defer allocator.free(last);
+    var target = try world_renderer.ColorTarget.create(device.device, 320, 240);
+    defer target.deinit();
     for (0..4) |step| {
-        // The wall moves once, in the picture that is spoiled.
-        if (step == 2) scene.world.getComponentMut(wall, Transform).?.position[1] += 0.6;
+        // The wall moves once, in a window's frame that is spoiled: nobody draws that one again.
+        if (step == 2) {
+            scene.world.getComponentMut(wall, Transform).?.position[1] += 0.6;
+            for (&renderers) |*renderer| {
+                gpu_errors.report("validation", "one a test makes");
+                try renderer.renderWithSettings(&scene.world, camera.camera(), &target, 0, .{});
+            }
+            continue;
+        }
         var pictures: [2][]u8 = undefined;
         for (&renderers, &pictures) |*renderer, *picture| {
-            if (step == 2) gpu_errors.report("validation", "one a test makes");
             picture.* = try headless.renderToPixels(allocator, renderer, device.instance, &scene.world, camera.camera(), 320, 240, 0, null);
         }
-        defer allocator.free(pictures[1]);
-        defer {
-            allocator.free(last);
-            last = pictures[0];
-        }
-        // The spoiled one is the last again: nothing of it had come.
-        try reference_picture.expectSame(if (step == 2) last else pictures[1], pictures[0]);
+        defer for (pictures) |picture| allocator.free(picture);
+        try reference_picture.expectSame(pictures[1], pictures[0]);
     }
     try std.testing.expect(renderers[0].kept.gather != null);
     try std.testing.expectEqual(2, gpu_errors.droppedSubmits());
@@ -539,6 +541,16 @@ test "impostors: the far half of a crowd is cards, baked once, and the picture s
     const near_meshes = bandMean(meshes, wide, tall * 7 / 8, tall);
     const near_cards = bandMean(carded, wide, tall * 7 / 8, tall);
     for (near_meshes, near_cards) |mesh_channel, card_channel| try std.testing.expect(@abs(mesh_channel - card_channel) < 0.5);
+}
+
+test "impostors: a still has the far half, whichever piece of its work is refused" {
+    const device = try headless.sharedDevice();
+    var scene = try Scene.initSpread(400, 18, "orange");
+    defer scene.deinit();
+    scene.world.getComponentMut(scene.swarm, components.Crowd).?.impostor_distance = 24;
+    for (0..30) |_| try scene.crowds.tick(&scene.world, 1.0 / 30.0);
+    const stills: refused_stills.Scene = .{ .device = device, .world = &scene.world, .camera = .lookingAt(math.vec3(-3, 4, 22), math.vec3(-3, 0, 0)) };
+    try stills.expectWhole();
 }
 
 /// The row phase a vertex-animated unit needs to draw walk phase `drawn`:

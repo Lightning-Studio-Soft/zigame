@@ -20,6 +20,7 @@
 //! named version's always does.
 const std = @import("std");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const ops_mod = @import("ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
@@ -221,7 +222,7 @@ fn takeNext(self: *Session) void {
     const view = state.waiting.items[0].view;
     const file: ?[]const u8 = take(self, view) catch |err| blk: {
         // One line for the group; a device that fails says the rest itself.
-        log.warn("checkpoint picture not taken: {s}", .{@errorName(err)});
+        log.warn("checkpoint picture not taken: {s}", .{picture_errors.words(err)});
         break :blk null;
     };
     var index: usize = 0;

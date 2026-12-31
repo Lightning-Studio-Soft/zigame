@@ -7,7 +7,9 @@ const photos = @import("../ops/photo_ops.zig");
 const png = @import("../image/png.zig");
 const album = @import("../runtime/photo_album.zig");
 const Session = @import("../ops/ops.zig").Session;
+const gpu_errors = @import("gpu_errors.zig");
 const headless = @import("headless.zig");
+const reference_picture = @import("reference_picture.zig");
 const surface = @import("surface_format.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -133,6 +135,93 @@ test "player photo: a square frame settles the coat, keeps the post effect and d
         if (shown[0] > shown[1] +| 12) letters += 1;
     }
     try testing.expect(letters > 0);
+}
+
+/// The camera close to a coat, whose hairs are too fine for one sample: each of a photo's changes it.
+fn beforeCoat() !Scene {
+    var scene = try Scene.init();
+    errdefer scene.deinit();
+    const ops = scene.session.ops();
+    try ops.setComponent(.{ .entity = scene.session.findEntityByName("Camera").?, .component = "Transform", .fields_json =
+        \\{"position":[0,0,1.6],"rotation":[0,0,0,1]}
+    });
+    _ = try scene.spawn("Coat",
+        \\{"Transform":{},"MeshRenderer":{"mesh":"sphere","material":"#d24e0a"},"Fur":{"quality":"full","layers":16,"length":0.12,"root_tint":[0.08,0.02,0.01,1],"tip_tint":[1,0.48,0.1,1]}}
+    );
+    return scene;
+}
+
+/// What the next photo shows, freed by the caller. An error where there is none.
+fn taken(session: *Session) ![]u8 {
+    session.photos.limits = .{};
+    const slot = session.photos.album.next;
+    try testing.expectEqual(null, photos.request(session, .{ .width = 96, .height = 96, .save = false }));
+    photos.finishFrame(session);
+    if (session.photos.album.next == slot) return error.NoPhoto;
+    return testing.allocator.dupe(u8, session.photos.album.images[slot].?.pixels);
+}
+
+test "player photo: whichever of its samples the graphics card refuses, the photo is the same" {
+    defer gpu_errors.resetForTest();
+    var scene = try beforeCoat();
+    defer scene.deinit();
+    const session = scene.session;
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(1);
+    // The first one makes what the renderer keeps.
+    testing.allocator.free(try taken(session));
+    gpu_errors.refuseForTest(0, 0);
+    const good = try taken(session);
+    defer testing.allocator.free(good);
+    const count = gpu_errors.submitsForTest();
+    try testing.expect(count >= 32);
+    // Of the first sample, of one in the middle, of the last one and what is read back.
+    for ([_]u32{ 0, 1, count / 2, count - 2, count - 1 }) |submit| {
+        errdefer std.debug.print("\nrefused: {d} of {d}\n", .{ submit, count });
+        gpu_errors.refuseForTest(submit, 1);
+        const again = try taken(session);
+        defer testing.allocator.free(again);
+        try reference_picture.expectSame(good, again);
+        // It didn't go on with the samples after that one.
+        const drawn = gpu_errors.submitsForTest();
+        errdefer std.debug.print("\n{d} submits\n", .{drawn});
+        try testing.expect(drawn > count and drawn <= count + submit + 2 * (count / 32 + 1));
+        try testing.expect(!scene.renderer.world.past_of_readbacks and !scene.renderer.world.sampling_photo);
+    }
+}
+
+test "player photo: one that the graphics card refuses twice is none, the game is told, and the next one is right" {
+    defer gpu_errors.resetForTest();
+    var scene = try beforeCoat();
+    defer scene.deinit();
+    const session = scene.session;
+    try scene.write("scripts/refused.lua",
+        \\function on_start(self)
+        \\  zigame.on("photo_ready", function() error("there is no picture") end)
+        \\  zigame.on("photo", function(p)
+        \\    assert(not p.file and not p.texture and p.error:find("graphics card refused"), p.error)
+        \\    self:set_position(3, 0)
+        \\  end)
+        \\  assert(zigame.photo.take({width=96, height=96}))
+        \\end
+    );
+    const actor = try scene.spawn("Photographer",
+        \\{"Transform":{},"Script":{"path":"scripts/refused.lua"}}
+    );
+    gpu_errors.refuseForTest(0, std.math.maxInt(u32));
+    try session.ops().step(2);
+    try noErrors(session);
+    try testing.expectEqual(3, session.world.getComponent(actor, components.Transform).?.position[0]);
+    try testing.expect(session.photos.album.images[0] == null);
+    try testing.expectError(error.FileNotFound, scene.tmp.dir.access(testing.io, "measured/.zigame/test-out/photos", .{}));
+    // The script has nothing to say of the next ones.
+    session.world.destroyEntity(actor);
+    gpu_errors.refuseForTest(0, 0);
+    const next = try taken(session);
+    defer testing.allocator.free(next);
+    const after = try taken(session);
+    defer testing.allocator.free(after);
+    try reference_picture.expectSame(after, next);
 }
 
 test "player photo: a missing renderer and a blocked folder both reach the listener" {

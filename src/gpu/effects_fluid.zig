@@ -484,7 +484,7 @@ pub const Air = struct {
             .buffer = back,
             .layout = .{ .offset = 0, .bytesPerRow = @intCast(row_bytes), .rowsPerImage = @intCast(high) },
         }, &.{ .width = @intCast(wide), .height = @intCast(high), .depthOrArrayLayers = @intCast(deep) });
-        submit.submitEncoder(self.queue, encoder, "effects fluid back");
+        if (!submit.submitEncoderChecked(self.queue, encoder, "effects fluid back")) return error.CardRefused;
         const mapped = compute.mapBufferSync(instance, back, size) orelse return error.NothingRead;
         defer wgpu.wgpuBufferUnmap(back);
         const out = try allocator.alloc(f32, wide * high * deep * 4);

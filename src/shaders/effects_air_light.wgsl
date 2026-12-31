@@ -23,7 +23,7 @@ fn smoke_towards(here: vec3<f32>, way: vec3<f32>, far: f32, taps: i32) -> f32 {
     var sum = 0.0;
     var gone = 0.0;
     var stride = 1.2;
-    for (var tap = 0; tap < taps; tap = tap + 1) {
+    for (var tap = 0; tap < min(taps, 8); tap = tap + 1) {
         let long = min(stride, far - gone);
         if (long <= 0.0) {
             break;
@@ -82,7 +82,7 @@ fn cs_light_box(@builtin(global_invocation_id) cell: vec3<u32>) {
 
     let cluster = cluster_offsets[cluster_of(place)];
     var marched = 0;
-    for (var index = 0u; index < cluster.count; index = index + 1u) {
+    for (var index = 0u; index < min(cluster.count, arrayLength(&lights)); index = index + 1u) {
         let light_index = cluster_light_indices[cluster.offset + index];
         let arrives = light_at(light_index, place, vec3<f32>(wide, 0.0, 0.0), vec3<f32>(0.0, wide, 0.0));
         let most = max(arrives.bright.x, max(arrives.bright.y, arrives.bright.z));

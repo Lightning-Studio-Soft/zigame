@@ -1491,7 +1491,8 @@ pub const CrowdDraw = struct {
         wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, mesh.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, mesh.index_count) * 4);
         wgpu.wgpuRenderPassEncoderDrawIndexed(pass, mesh.index_count, atlas_yaw_cells * atlas_pitch_cells, 0, 0, 0);
         passes.endRender(pass);
-        submit.submitEncoder(self.queue, encoder, "crowd_bake");
+        // Baked once and kept: one the graphics card refused is baked again by the next frame.
+        if (!submit.submitEncoderChecked(self.queue, encoder, "crowd_bake")) return atlas.release();
         state.atlas = atlas;
         self.atlas_bakes += 1;
     }

@@ -3,6 +3,7 @@
 //! answer's blocks are, and what a refusal and a failure half way say.
 const std = @import("std");
 const api = @import("../ops/api.zig");
+const picture_errors = @import("../ops/picture_errors.zig");
 const tools = @import("tools.zig");
 const answer_budget = @import("answer_budget.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -146,4 +147,31 @@ test "play_look names the word it does not take, and which moment failed" {
     try expect(std.mem.startsWith(u8, textOf(half[0]), "Moment 2 of 3 FAILED: "));
     try expect(std.mem.indexOf(u8, textOf(half[0]), "no_such_action") != null);
     try expectEqualStrings("image", kindOf(half[2]));
+}
+
+/// A graphics card that refuses every picture.
+const Refusing = struct {
+    fn render(_: *anyopaque, _: std.mem.Allocator, _: *const World, _: api.CameraChoice, _: u32, _: u32, _: f32) anyerror![]u8 {
+        return error.CardRefused;
+    }
+    const vtable = ops_mod.Renderer.VTable{ .render = render };
+};
+
+test "a picture the graphics card refuses is an error that says what to do, from every tool that takes one" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    fixture.session.setRenderer(.{ .ctx = @ptrCast(&Flat.ctx), .vtable = &Refusing.vtable });
+    for ([_][2][]const u8{
+        .{ "screenshot", "{}" },
+        .{ "capture", "{}" },
+        .{ "probe_pixels", "{}" },
+    }) |case| {
+        var problem: []const u8 = "";
+        const answer = try fixture.call(case[0], case[1], &problem);
+        try expectEqualStrings("isError", problem);
+        try expect(std.mem.indexOf(u8, textOf(answer[0]), picture_errors.refused) != null);
+    }
+    var problem: []const u8 = "";
+    const half = try fixture.call("play_look", "{\"moments\":[{\"frames\":5}],\"width\":64,\"height\":36}", &problem);
+    try expect(std.mem.indexOf(u8, textOf(half[0]), picture_errors.refused) != null);
 }

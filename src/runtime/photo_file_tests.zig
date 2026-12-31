@@ -27,8 +27,8 @@ test "player photo: the album describes the two pictures side by side" {
     try testing.expectEqual(2, @import("photo_album.zig").names.len);
 }
 
-test "player photo: a computer or a program that cannot draw is named in words, not by an error's name" {
-    for ([_]anyerror{ error.NoRenderer, error.NoGpuAdapter, error.FailedToCreateInstance, error.FailedToGetDevice }) |err| {
+test "player photo: a computer or a program that cannot draw, and a card that refuses to, is named in words, not by an error's name" {
+    for ([_]anyerror{ error.CardRefused, error.NoRenderer, error.NoGpuAdapter, error.FailedToCreateInstance, error.FailedToGetDevice }) |err| {
         const words = files.reason(err);
         try testing.expect(!std.mem.eql(u8, words, @errorName(err)));
         try testing.expect(std.mem.indexOfScalar(u8, words, ' ') != null);

@@ -11,6 +11,7 @@ const std = @import("std");
 const zm = @import("zmath");
 const headless = @import("headless.zig");
 const reference_picture = @import("reference_picture.zig");
+const refused_stills = @import("refused_stills.zig");
 const passes = @import("passes.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
@@ -399,4 +400,13 @@ test "clouds: noon with a few, a storm and dusk from a hill each look like it" {
     try expect(looks[1][1] < looks[0][1] * 0.85);
     try expect(looks[1][2] - looks[1][0] < 20);
     try expect(looks[2][0] > looks[2][2] * 1.15);
+}
+
+test "clouds: a still has them, whichever piece of its work is refused" {
+    var stage = try Stage.init(noon);
+    defer stage.deinit();
+    try stage.land();
+    try stage.cloud(calm);
+    const stills: refused_stills.Scene = .{ .device = stage.device, .world = &stage.world, .camera = stage.view, .width = width, .height = height };
+    try stills.expectWhole();
 }

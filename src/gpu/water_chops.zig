@@ -93,10 +93,10 @@ pub const Chops = struct {
         self.squares.deinit();
     }
 
-    /// Have the squares show the waves at `time`, once for all that is drawn then.
+    /// Have the squares show the waves at `time`, once for all that is drawn then. After work the
+    /// graphics card refused they show none, and are drawn again for the same moment too.
     pub fn draw(self: *Chops, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, time: f32) void {
         if (self.time == time) return;
-        self.time = time;
         const waves = chop.onSquares(time);
         wgpu.wgpuQueueWriteBuffer(queue, self.numbers, 0, &waves, @sizeOf(@TypeOf(waves)));
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = screen_pass.label("water_chops") });
@@ -105,6 +105,6 @@ pub const Chops = struct {
         wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, self.group, 0, null);
         wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, side / 8, side / 8, chop.square_count);
         trace_pass.end(pass);
-        submit.submitEncoder(queue, encoder, "water_chops");
+        self.time = if (submit.submitEncoderChecked(queue, encoder, "water_chops")) time else null;
     }
 };
