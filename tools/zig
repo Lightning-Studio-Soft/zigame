@@ -67,10 +67,11 @@ wants_own() {
   echo "$need"
 }
 
-if [[ -z "${ZIG_PINNED:-}" && "${ZIGAME_OWN_ZIG:-}" != 0 && -f "$root/tools/zigame_zig.txt" ]]; then
+own="$(awk '$1 == "version" { print $2 }' "$root/tools/zigame_zig.txt" 2>/dev/null || true)"
+# A list made for another pin counts for nothing: that compiler is as old as the pin it was made for.
+if [[ -z "${ZIG_PINNED:-}" && "${ZIGAME_OWN_ZIG:-}" != 0 && "$own" == "$ver".zigame.* ]]; then
   need="$(wants_own "$@")"
   if [[ -n "$need" ]]; then
-    own="$(awk '$1 == "version" { print $2 }' "$root/tools/zigame_zig.txt")"
     for base in "${roots[@]}"; do
       for exe in "$base/zigame-zig-$own/zig.exe" "$base/zigame-zig-$own/zig"; do
         [[ -n "$base" && -x "$exe" ]] || continue

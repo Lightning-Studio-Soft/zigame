@@ -92,5 +92,11 @@ expect "named by hand" 0 "$own: build test" env ZIG_PINNED="$repo/home/.zig/ziga
 compiler other/zig "0.98.0"
 WITHOUT="0.98.0" expect "another version named by hand" 0 "$stock: build test" env ZIG_PINNED="$repo/other/zig" tools/zig build test
 
+# The pin moved and the list did not: the compiler made for the old one is left alone.
+echo "0.99.0-dev.8+def" > .zigversion
+compiler "home/.zig/zig-0.99.0-dev.8+def/zig-x86_64-linux-0.99.0-dev.8+def/zig" "0.99.0-dev.8+def"
+WITHOUT="zigame-zig" expect "a list for another pin" 0 "0.99.0-dev.8+def: build -Dtarget" tools/zig build -Dtarget=x86_64-windows-gnu
+expect "a list for another pin: installing" 1 "there is no zigame-zig for" tools/zig_bump.sh own
+
 echo "zig_own: $passed passed, $failed failed"
 [ "$failed" = 0 ]

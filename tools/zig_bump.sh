@@ -40,6 +40,7 @@ if [[ "$want" == own ]]; then
   version="$(awk '$1 == "version" { print $2 }' "$pin")"
   asset="zigame-zig-$arch-$os-$version.tar.xz"
   listed="$(awk -v asset="$asset" '$2 == asset { print $1 }' "$pin")"
+  [[ "$version" == "$(tr -d '[:space:]' < "$root/.zigversion")".zigame.* ]] || listed=""  # made for another pin
   [[ -n "$listed" ]] || { echo "there is no zigame-zig for $arch-$os: development builds use stock Zig here" >&2; exit 1; }
   dest="$install_root/zigame-zig-$version"
   runs() { [[ "$("$1/zig.exe" version 2>/dev/null || "$1/zig" version 2>/dev/null)" == "$version" ]]; }

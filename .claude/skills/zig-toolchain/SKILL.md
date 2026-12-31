@@ -88,7 +88,7 @@ development build, when it is installed, and stock Zig for all else:
   `ZIG_PINNED=<path>` names one by hand. `tools/zig.cmd` (cmd, PowerShell) always runs stock Zig.
 - **A new one:** commit in its tree and run `zigame/build.sh linux` and `windows` there. Each packs its archive and
   prints the SHA-256: write the version and both sums to `tools/zigame_zig.txt`. After a
-  bump of the pin its commits are rebased first; until then empty that file of its archives.
+  bump of the pin its commits are rebased first; until then a list made for the old pin counts for nothing.
 - Its Windows `.exe`s carry DWARF, not a `.pdb`: `std.debug`'s traces read it, a debugger that reads only
   PDBs sees no symbols. They are about 1.5 times LLVM's: debug info inside, and code about a fifth larger.
 - **macOS and other arm64:** LLVM stays. On this pin Zig's own arm64 backend cannot compile
