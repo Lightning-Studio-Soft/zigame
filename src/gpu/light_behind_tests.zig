@@ -7,6 +7,8 @@
 const std = @import("std");
 const components = @import("../components/mod.zig");
 const first_use = @import("first_use_render_tests.zig");
+const headless = @import("headless.zig");
+const held_memory = @import("held_memory.zig");
 const light_behind = @import("light_behind.zig");
 const Entity = @import("../ecs/world.zig").Entity;
 const math = @import("../math/vec.zig");
@@ -55,6 +57,16 @@ const Room = struct {
 
     fn deinit(self: *Room) void {
         self.window.deinit();
+    }
+
+    /// Textures and buffers that there are and the list of what the card holds doesn't have: the window's own.
+    fn unlisted(self: *Room) ![2]usize {
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        var list: held_memory.List = .init(arena.allocator());
+        try held_memory.collect(&list, &self.window.slab.renderer, &self.window.slab.world, &.{});
+        const all = headless.census((try headless.sharedDevice()).instance);
+        return .{ all.textures - list.textures, all.buffers - list.buffers };
     }
 
     /// What has the light from around by other rules than a matte surface: a polished floor, metal, glass and fog.
@@ -435,9 +447,12 @@ test "light_behind: a window that is closed or asks for something else meanwhile
     room.turn(.medium);
     try room.window.frame();
     try expectEqual(Quality.medium, room.behind().coming.?.field.quality);
+    const meanwhile = try room.unlisted();
     room.turn(.off);
     try room.window.frame();
     try expect(room.behind().coming == null and !room.behind().isAtWork());
+    // What the light had made was in the list of what the card holds.
+    try expectEqual(try room.unlisted(), meanwhile);
     room.turn(.low);
     try room.window.frame();
     try expect(room.behind().isAtWork());

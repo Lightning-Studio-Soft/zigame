@@ -240,6 +240,46 @@ test "the handler reports a signal, puts back the action it replaced and sends t
     try expect(now.handler.handler == posix.SIG.IGN);
 }
 
+/// Who called this, as a report tells it from the registers a processor has at the start of a
+/// function: no frame of its own yet, its caller's frame pointer, and where it returns to on the
+/// stack (x86_64) or in the link register (arm64).
+noinline fn toldAtTheStart(writer: *std.Io.Writer) void {
+    var registers: std.debug.cpu_context.Native = .current();
+    const frame: *const [2]usize = @ptrFromInt(@frameAddress());
+    switch (builtin.cpu.arch) {
+        .x86_64 => {
+            registers.gprs.set(.rbp, frame[0]);
+            registers.gprs.set(.rsp, @intFromPtr(&frame[1]));
+        },
+        .aarch64 => {
+            registers.x[29] = frame[0];
+            registers.x[30] = frame[1];
+            registers.sp = @intFromPtr(frame) + @sizeOf(@TypeOf(frame.*));
+        },
+        else => comptime unreachable,
+    }
+    fatal_signal.writeCalls(writer, &registers);
+}
+
+noinline fn callsIt(writer: *std.Io.Writer) void {
+    toldAtTheStart(writer);
+    std.mem.doNotOptimizeAway(writer);
+}
+
+test "a function that has no frame of its own does not hide who called it" {
+    if (builtin.os.tag != .linux and !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    defer fatal_signal.resetForTest();
+    fatal_signal.findImage();
+    var buffer: [8 * 1024]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    callsIt(&writer);
+    var addresses = try addressesIn(writer.buffered());
+    defer addresses.deinit(allocator);
+    var found: usize = 0;
+    for (addresses.items) |address| found += @intFromBool(inFunction(address, &callsIt));
+    try expectEqual(1, found);
+}
+
 test "Windows: an exception nobody handles is reported, and left to Windows" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     const windows = std.os.windows;

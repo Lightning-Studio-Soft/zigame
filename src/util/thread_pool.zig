@@ -76,6 +76,9 @@ pub fn ThreadPool(comptime Context: type, comptime Result: type) type {
             // Completion queue (producer: workers, consumer: poll)
             completion_queue: std.Deque(CompletionType),
             completion_mutex: std.Io.Mutex,
+            /// How many tasks there can be from `submit` until their result is polled: a full queue and one
+            /// with each worker. The completion queue has room for them all.
+            most: usize,
         };
 
         shared: *Shared,
@@ -99,8 +102,9 @@ pub fn ThreadPool(comptime Context: type, comptime Result: type) type {
                 .task_queue = try std.Deque(TaskType).initCapacity(allocator, queue_capacity),
                 .task_mutex = .init,
                 .task_cond = .init,
-                .completion_queue = try std.Deque(CompletionType).initCapacity(allocator, queue_capacity),
+                .completion_queue = try std.Deque(CompletionType).initCapacity(allocator, queue_capacity + num_threads),
                 .completion_mutex = .init,
+                .most = queue_capacity + num_threads,
             };
             errdefer {
                 shared.task_queue.deinit(allocator);
@@ -128,10 +132,14 @@ pub fn ThreadPool(comptime Context: type, comptime Result: type) type {
             return .{ .shared = shared, .threads = threads, .allocator = allocator };
         }
 
-        /// Submit a task to the pool. Returns false if the queue is full.
+        /// Submit a task to the pool. Returns false if the queue is full, or if so many results wait to be
+        /// polled that this one could find no room: every task that is taken hands its result in.
         pub fn submit(self: *Self, context: Context, func: *const fn (Context) Result) bool {
             self.shared.task_mutex.lockUncancelable(self.shared.io);
             defer self.shared.task_mutex.unlock(self.shared.io);
+            // The workers' first: one that hands its result in meanwhile counts twice then, and not never.
+            const working = self.shared.in_flight.load(.acquire);
+            if (self.shared.task_queue.len + working + self.completedCount() >= self.shared.most) return false;
 
             const gen = self.shared.generation.load(.acquire);
             self.shared.task_queue.pushBackBounded(.{
@@ -161,7 +169,13 @@ pub fn ThreadPool(comptime Context: type, comptime Result: type) type {
             while (self.shared.task_queue.popFront()) |_| {}
         }
 
-        /// Number of pending + in-flight tasks.
+        fn completedCount(self: *Self) usize {
+            self.shared.completion_mutex.lockUncancelable(self.shared.io);
+            defer self.shared.completion_mutex.unlock(self.shared.io);
+            return self.shared.completion_queue.len;
+        }
+
+        /// Number of pending + in-flight tasks. None: every result there will be can be polled.
         pub fn pendingCount(self: *Self) u32 {
             self.shared.task_mutex.lockUncancelable(self.shared.io);
             const queued: u32 = @intCast(self.shared.task_queue.len);
@@ -213,21 +227,18 @@ pub fn ThreadPool(comptime Context: type, comptime Result: type) type {
                 // reads zero with work still to do.
                 _ = shared.in_flight.fetchAdd(1, .release);
                 shared.task_mutex.unlock(shared.io);
+                // And until its result is in the other queue, or is dropped.
+                defer _ = shared.in_flight.fetchSub(1, .release);
 
                 // Check if task is still valid (not cancelled)
                 const current_gen = shared.generation.load(.acquire);
-                if (task.generation < current_gen) {
-                    _ = shared.in_flight.fetchSub(1, .release);
-                    continue;
-                }
+                if (task.generation < current_gen) continue;
 
                 // Execute
                 const result = task.func(task.context);
 
                 // Check generation again after execution
                 const final_gen = shared.generation.load(.acquire);
-                _ = shared.in_flight.fetchSub(1, .release);
-
                 if (task.generation < final_gen) {
                     continue; // Result is stale, discard
                 }
@@ -238,15 +249,7 @@ pub fn ThreadPool(comptime Context: type, comptime Result: type) type {
                     .context = task.context,
                     .result = result,
                     .generation = task.generation,
-                }) catch {
-                    // Queue full — drop oldest completion
-                    _ = shared.completion_queue.popFront();
-                    shared.completion_queue.pushBackBounded(.{
-                        .context = task.context,
-                        .result = result,
-                        .generation = task.generation,
-                    }) catch {};
-                };
+                }) catch unreachable; // `submit` keeps it a place.
                 shared.completion_mutex.unlock(shared.io);
             }
         }

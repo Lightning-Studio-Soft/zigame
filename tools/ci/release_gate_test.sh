@@ -144,6 +144,16 @@ gpu success success missing > "$scratch/jobs-2"
 MINUTES=0 gate "$mid"
 check "the parts are over, and the shaders' job is not listed yet" 1 "still going after 0 minutes"
 
+# GitHub lists a job only once what it waits for is over.
+clear_all
+printf '2 workflow_dispatch in_progress %s/2\n' $url > "$scratch/runs-$mid"
+{ gpu success | grep -v '^gpu windows'; printf 'core windows 1/5\tgoing\n'; } > "$scratch/jobs-2"
+MINUTES=0 gate "$mid"
+check "Linux's parts and the shaders are over, and no Windows part is listed yet" 1 "still going after 0 minutes"
+printf '2 workflow_dispatch completed %s/2\n' $url > "$scratch/runs-$mid"
+gate "$mid"
+check "a run that ended without a Windows part did not pass" 1 "the GPU tier failed on $mid"
+
 touch "$scratch/down"
 gate "$mid"
 check "no answer is no release" 1 "GitHub did not list its CI runs"

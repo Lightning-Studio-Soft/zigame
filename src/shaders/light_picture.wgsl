@@ -1167,10 +1167,12 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     let forgets = probe_far_view.moved.w / select(select(1.0, PROBE_FAR_NEAR_LASTS, wider <= 0.0), PROBE_FAR_WITHIN_LASTS, knew.looks.y < 0.5 * knew.looks.z);
     let most = knew.looks.z / max(knew.weights, 1.0e-6) * (1.0 - forgets);
     let looks = found.z + most;
-    if (looks <= 0.0) {
-        return;
-    }
-    let share = (found.xy + knew.looks.xy / max(knew.looks.z, 1.0e-6) * most) / looks;
+    // ⚠ What has just come into view where the group rests has had no look yet. It is taken to stand in the open, as most does: left as it
+    // was it had the light of probes on the other side of a wall, and beside a lit garage that was a bright fleck for a picture. And the looks of
+    // others may count for less than a millionth: held to more than they are, all of a street seemed to be indoors.
+    let nobody_looked = looks <= 0.0;
+    let heard = (found.xy + knew.looks.xy / max(knew.looks.z, 1.0e-6) * most) / select(looks, 1.0, nobody_looked);
+    let share = select(heard, vec2<f32>(0.0, 1.0), nobody_looked);
     let young = knew.weights <= 0.0 || (knew.youth > 0.5 * knew.weights && probe_far_chance_at(cell) >= 1.0 / PROBE_FAR_YOUTH);
     // Somebody who walks brings places out to where only the wide grids are. One that is taken over there sends no rays, so it
     // stays new and asks in the next picture. ⚠ Known from now on it would have one ray at a time in place of the eight of a new
@@ -1559,19 +1561,24 @@ fn probe_far_kept(light: vec4<f32>, keeps: f32) -> vec4<f32> {
     return vec4<f32>(light.rgb * keeps, 1.0 - (1.0 - light.w) * keeps);
 }
 
-// The one whose finds a texel has: itself, or where every other one asks the one beside it that shows its surface. ⚠ Always the one in its
-// own cell, that was the wall of a lit garage for a texel of the dark lawn right behind it, and where the lawn is a few texels wide it had
-// next to no rays: a bright dot came and went there while one walked past.
+// The one whose finds a texel has: itself, or where every other one asks the nearest one beside it that shows its surface. ⚠ Always the one
+// in its own cell, that was the wall of a lit garage for a texel of the dark lawn right behind it, and where the lawn is a few texels wide it
+// had next to no rays: a bright dot came and went there while one walked past. Nor any that shows it: along a wall seen from the side the next
+// texel of a row is metres farther on, too far to count, and those had the light of the garage behind them as a bright line.
 fn probe_far_beside_on(texel: vec2<i32>, place: vec3<f32>, faces: vec3<f32>) -> vec2<i32> {
     var cell = probe_far_own(texel);
-    if (((texel.x + texel.y) & 1) != 0 && probe_every_other() && !probe_far_on(cell, place, faces)) {
+    if (((texel.x + texel.y) & 1) != 0 && probe_every_other()) {
         let sides = vec2<i32>(textureDimensions(probe_far_tests));
+        var nearest = 1.0e20;
         for (var turn = 0; turn < 4; turn++) {
-            let beside = texel + vec2<i32>(select(0, 1, turn < 2), select(1, 0, turn < 2)) * ((turn & 1) * 2 - 1);
+            let beside = probe_beside_at(texel, turn);
             let at = probe_far_own(beside);
             if (all(beside >= vec2<i32>(0)) && all(at < sides) && probe_far_on(at, place, faces)) {
-                cell = at;
-                break;
+                let off = probe_open_place(vec2<f32>(beside * probe_texel_pixels()), textureLoad(probe_far_known, at, 0).x) - place;
+                if (dot(off, off) < nearest) {
+                    nearest = dot(off, off);
+                    cell = at;
+                }
             }
         }
     }

@@ -2473,6 +2473,53 @@ test "bounced_light: the lawn's last row before a house far away isn't black" {
     try testing.expect(darkest > 0.7);
 }
 
+test "bounced_light: the lawn's last row before a low deck far away isn't black" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Rays from what looks under a deck's edge would begin in the deck. In the bar of a fence they begin closer then
+    // (`probe_far_begins`); here that is the gap under it.
+    var renderer = try newRenderer();
+    defer renderer.deinit();
+    const across = 640;
+    const down = 360;
+    var world = World.init(allocator);
+    defer world.deinit();
+    const white = painted(.{ 0.82, 0.8, 0.76 }, 0, 0.95);
+    try build(&world, .{ -60, -0.3, -80 }, .{ 60, 0, 120 }, painted(.{ 0.45, 0.44, 0.42 }, 0, 0.95));
+    // In the shade of a house, one of fourteen centimetres and one of thirty side by side, two centimetres over the lawn.
+    try build(&world, .{ -6, 0, -8 }, .{ 6, 5, -3 }, white);
+    try build(&world, .{ -6, 0.02, -3 }, .{ 0, 0.16, 0 }, white);
+    try build(&world, .{ 0, 0.02, -3 }, .{ 6, 0.32, 0 }, white);
+    const eye = try world.createEntity();
+    try world.setComponent(eye, components.PostProcess, .{ .exposure = 0.3 });
+    try shine(&world, .directional, aimed(.{ 0, 20, 0 }, -12, 180), .{ 1, 0.92, 0.78 }, 20);
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.55, 0.85, 1.7, 1 }, .horizon_color = .{ 1.5, 1.7, 2, 1 }, .ground_color = .{ 0.45, 0.42, 0.36, 1 } });
+    const half_angle: f32 = math.toRadians(20.0);
+    var darkest: f64 = 1;
+    for ([_]components.EnvironmentBouncedLight{ .low, .medium }) |quality| {
+        world.getComponentMut(sky, components.Environment).?.bounced_light = quality;
+        // So many rows below the middle one looks under the edge, a centimetre over the lawn there: from 24 to 95 metres away.
+        for ([_]f32{ 33.5, 24.5, 20.5, 16.5, 14.5, 12.5, 8.5 }) |rows| {
+            const metres = 1.64 / (rows / 180.0 * @tan(half_angle));
+            var view: world_renderer.EntityCamera = .lookingAt(math.vec3(0, 1.65, metres), math.vec3(0, 1.65, 0));
+            view.fov_y = 2 * half_angle;
+            const seen = math.mul(view.viewMatrix(), view.projectionMatrix(@as(f32, across) / @as(f32, down)));
+            const drawn = try pixelsAt(&renderer, &world, view, across, down, null);
+            defer allocator.free(drawn);
+            const foot = placeOf(seen, across, down, .{ 0, 0, 0 }).?;
+            var least: [2]f64 = @splat(1);
+            for ([_]usize{ across / 2 - 24, across / 2 + 4 }, &least) |from, *share| {
+                const lawn = channelOf(drawn, across, from, foot[1] + 6, 20, 1, 1);
+                for (foot[1] - 1..foot[1] + 3) |row| share.* = @min(share.*, channelOf(drawn, across, from, row, 20, 1, 1) / lawn);
+            }
+            lab.say("deck {t}, {d:.1} m: the darkest row has {d:.2} of the lawn's light before the thin one, {d:.2} before the thick one\n", .{ quality, metres, least[0], least[1] });
+            darkest = @min(darkest, least[0], least[1]);
+        }
+    }
+    errdefer std.debug.print("a row has {d:.2} of the lawn's light\n", .{darkest});
+    try testing.expect(darkest > 0.75);
+}
+
 test "bounced_light: the side of a niche far away has its own light, and not that of the wall beside it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var renderer = try newRenderer();

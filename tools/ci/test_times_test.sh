@@ -68,9 +68,17 @@ cat > "$scratch/times/all-2-of-2.tsv.cpu" <<EOF
 61000000000${tab}1000${tab}0${tab}100${tab}$((350 * mb))${tab}$((400 * mb))${tab}b.after the crash
 EOF
 
+# Two threads of a processor with AVX-512, its lines as Linux and Git Bash write them.
+printf 'processor\t: %d\nmodel name\t: INTEL(R) XEON(R) PLATINUM 8573C\nflags\t\t: fpu avx2 avx512f avx512dq\n\n' 0 1 > "$scratch/wide"
+printf 'processor\t: 0\nmodel name\t: AMD EPYC 7763 64-Core Processor                \nflags\t\t: fpu avx2 fma\n' > "$scratch/narrow"
+export CPUINFO="$scratch/wide"
+
 bash tools/ci/test_times.sh "$scratch/times" > "$scratch/out" 2>&1
 code=$?
 if [ "$code" = 0 ]; then passed=$((passed + 1)); else echo "FAIL a summary exits 0, not $code"; failed=$((failed + 1)); fi
+expect "the processor is named" "measured on: INTEL(R) XEON(R) PLATINUM 8573C, with AVX-512"
+expect "the slowest say what they were measured on" "the slowest 25, on INTEL(R) XEON(R) PLATINUM 8573C, with AVX-512:"
+if [ "$(cat "$scratch/times/processor.txt")" = "INTEL(R) XEON(R) PLATINUM 8573C, with AVX-512" ]; then passed=$((passed + 1)); else echo "FAIL the files that are kept say the processor too"; failed=$((failed + 1)); fi
 expect "a shard cut short names the test it was in" "all-2-of-2: stopped in b.never ends (2 tests before it)"
 expect "a test that a restart followed is named as one that ended its process" "all-2-of-2: ended its process: b.crashes"
 expect "a shard that finished says how many tests it ran" "all-1-of-2: finished, 3 tests"
@@ -135,6 +143,15 @@ bash tools/ci/test_times.sh "$scratch/none" > "$scratch/out" 2>&1
 code=$?
 if [ "$code" = 0 ]; then passed=$((passed + 1)); else echo "FAIL a missing folder exits 0, not $code"; failed=$((failed + 1)); fi
 expect "a missing folder is named" "no test times in $scratch/none: no test ran"
+
+# The other kind, one that says no name (ARM), and no such file (a Mac, or nothing that knows).
+CPUINFO="$scratch/narrow" bash tools/ci/test_times.sh "$scratch/times" > "$scratch/out" 2>&1
+expect "a processor without AVX-512 says so" "measured on: AMD EPYC 7763 64-Core Processor, without AVX-512"
+CPUINFO=/dev/null bash tools/ci/test_times.sh "$scratch/times" > "$scratch/out" 2>&1
+expect "a processor that says no name" "measured on: a processor without a name"
+CPUINFO="$scratch/none" bash tools/ci/test_times.sh "$scratch/times" > "$scratch/out" 2>&1
+code=$?
+if [ "$code" = 0 ] && grep -q '^measured on: .' "$scratch/out"; then passed=$((passed + 1)); else echo "FAIL a system without /proc has its summary all the same"; failed=$((failed + 1)); fi
 
 echo "tools/ci/test_times_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

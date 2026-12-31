@@ -12,6 +12,7 @@ const fixtures = @import("../assets/fixtures.zig");
 const cooked = @import("../assets/cooked.zig");
 const mip_chain = @import("../assets/mip_chain.zig");
 const texture_mod = @import("../assets/texture.zig");
+const color_vision = @import("../runtime/color_vision.zig");
 const report = @import("../harness/memory_report.zig");
 const components = @import("../components/mod.zig");
 const download_check = @import("../project/download_check.zig");
@@ -355,6 +356,34 @@ test "the maps of many lamps and the contact shadows are in the list too" {
     _ = try find(list.held.items, .picture, "the picture before its contact shadows");
 }
 
+test "what a game's own shader reads, the photos a player took and water one sees into are in the list too" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    try scene.write("assets/look.wgsl", "fn screen(in: Screen) -> vec3f { return in.color; }");
+    const world = &scene.session.world;
+    var look: components.PostProcess = .{ .shader_stage = .before_tonemap };
+    look.setShader("assets/look.wgsl");
+    try world.setComponent(world.entitiesWith(components.CameraComponent)[0], components.PostProcess, look);
+    _ = try scene.spawn("Lake", "{\"Transform\":{\"position\":[0,0.2,0]},\"Water\":{\"resolution\":8,\"clarity\":2}}");
+    for (0..2) |_| _ = scene.session.photos.album.keep(.{ .pixels = try std.heap.page_allocator.alloc(u8, 64 * 36 * 4), .width = 64, .height = 36 });
+    const drawn = &scene.renderer.world;
+    // As a window does before each of its frames.
+    drawn.assets.showPhotos(&scene.session.photos.album);
+    const renderer = scene.session.renderer.?;
+    for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+    try testing.expect(drawn.pipeline.water.made != null);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const list = try scene.renderer.heldMemory(arena.allocator(), world, &.{});
+    try expectAll(before, headless.census(device.instance), &list);
+    // Eight bytes a pixel before the tone curve, four in a photo.
+    const read = try find(list.held.items, .picture, "the picture before the game's own shader");
+    try testing.expectEqual(width * height * 8 + wgpu.wgpuBufferGetSize(drawn.screen_shaders.buffer), read.room.card);
+    try testing.expectEqual(2 * 64 * 36 * 4, (try find(list.held.items, .picture, "the photos the player took")).room.card);
+}
+
 test "what a soft sun's shadows in blocks are made with is in the list too" {
     const device = try headless.sharedDevice();
     const before = headless.census(device.instance);
@@ -380,8 +409,10 @@ test "what a soft sun's shadows in blocks are made with is in the list too" {
     _ = try find(list.held.items, .picture, "the sun's shadows in blocks");
 }
 
-test "the 3D models on a screen, and what draws them, are in the list too" {
+test "the 3D models on a screen, what draws them and a player's own colours are in the list too" {
     const device = try headless.sharedDevice();
+    var window: ColorTarget = try .create(device.device, width, height);
+    defer window.deinit();
     // A video driver that has no HUD draws no screens either.
     const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
     overlay.destroy();
@@ -401,8 +432,15 @@ test "the 3D models on a screen, and what draws them, are in the list too" {
     }
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+    const screens = scene.renderer.overlay.?;
+    var list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
     try expectAll(before, headless.census(device.instance), &list);
+    // As a window does with each of its frames once the player has chosen it.
+    screens.changeColors(window.view, width, height, &color_vision.correction(.deutan, 0.8));
+    list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+    try expectAll(before, headless.census(device.instance), &list);
+    const colors = try find(list.held.items, .picture, "the picture in the player's own colours");
+    try testing.expectEqual(width * height * 4 + wgpu.wgpuBufferGetSize(screens.colors.?.uniforms), colors.room.card);
     _ = try find(list.held.items, .picture, "the 3D models on the screens");
     _ = try find(list.held.items, .picture, "what draws the 3D models on the screens");
     // The model itself is the game's own, and there once.

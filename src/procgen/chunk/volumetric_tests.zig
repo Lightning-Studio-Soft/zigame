@@ -13,6 +13,7 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const vol_chunk = @import("volumetric.zig");
 const octree_mod = @import("octree.zig");
+const core = @import("../sdf/core.zig");
 const planet_mod = @import("../generators/planet.zig");
 const Patience = @import("../../harness/patience.zig").Patience;
 
@@ -73,6 +74,59 @@ test "VolumetricChunkManager generates chunks on update" {
     // A planet of radius 12 crosses the chunks around the origin, so at least
     // one of them came back with a surface in it.
     try expect(mgr.meshCount() > 0);
+}
+
+/// `planet`, and which pieces of it somebody asked for.
+const Made = struct {
+    count: std.atomic.Value(u32) = .init(0),
+    places: [1024][4]f32 = undefined,
+
+    fn generator(self: *Made) core.Generator {
+        return .{ .ctx = @ptrCast(self), .generateFn = generate };
+    }
+
+    fn generate(ctx: *const anyopaque, allocator: std.mem.Allocator, params: core.GeneratorParams) anyerror!core.SdfVolume {
+        const self: *Made = @ptrCast(@alignCast(@constCast(ctx)));
+        self.places[self.count.fetchAdd(1, .acq_rel)] = placeOf(params);
+        return planet.generate(allocator, params);
+    }
+
+    fn has(self: *const Made, params: core.GeneratorParams) bool {
+        for (self.places[0..self.count.load(.acquire)]) |place| if (std.meta.eql(place, placeOf(params))) return true;
+        return false;
+    }
+
+    fn placeOf(params: core.GeneratorParams) [4]f32 {
+        return .{ params.bounds.min[0], params.bounds.min[1], params.bounds.min[2], params.bounds.max[0] };
+    }
+};
+
+test "VolumetricChunkManager makes every piece, also those the pool had no room for at first" {
+    const Case = struct { depth: u8, then: f32 };
+    // Far more pieces than places in the queue. And as many as there are places, all of them done and waiting to
+    // be fetched when the eye goes on to where there are others.
+    for ([_]Case{ .{ .depth = 3, .then = 16 }, .{ .depth = 1, .then = 48 } }) |case| {
+        var made: Made = .{};
+        var mgr = try vol_chunk.VolumetricChunkManager.init(std.testing.allocator, .{
+            .num_workers = 4,
+            .max_queue = 64,
+            .resolution = 8,
+            .generator = made.generator(),
+            .lod = .{ .max_depth = case.depth, .base_chunk_size = 16.0 },
+        });
+        defer mgr.deinit();
+        try mgr.update(16, 16, 16);
+        for (0..20) |_| {
+            drain(&mgr);
+            try mgr.update(case.then, 16, 16);
+        }
+        const pieces = mgr.octree_lod.getRenderList();
+        try expect(pieces.len >= 64);
+        var missing: usize = 0;
+        for (pieces) |key| missing += @intFromBool(!made.has(mgr.paramsForNode(key)));
+        errdefer std.debug.print("a tree {d} deep, seen from {d} m: {d} of {d} pieces are never made\n", .{ case.depth, case.then, missing, pieces.len });
+        try expectEqual(0, missing);
+    }
 }
 
 test "VolumetricChunkManager cancel clears pending" {
