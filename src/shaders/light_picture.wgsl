@@ -1608,6 +1608,9 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     let reach = PROBE_FAR_REACH * probe_far_wide(own.line);
     // Close to something that glows what the probes have is what is wrong: a few rays are enough to say so.
     let is_close = probe_far_is_close(first.x);
+    if (is_close && !thin) {
+        own.light = vec4<f32>(own.light.rgb * (f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0), own.light.w);
+    }
     let lit = select(probe_far_lit_by_few(own.light.rgb, place), 0.0, is_close);
     // Seen from indoors all are counted that are remembered: fewer said too little of an end wall four times too light.
     let within = probe_far_within(first.x);

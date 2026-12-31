@@ -5525,6 +5525,9 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
     holds half of it: as somebody walked up to a window the finest grid took over the wall under its sill, the steps halved,
     the lamp in the ceiling was too many of them away at once, and at `low` the wall was 40 of 255 lighter from one picture to
     the next.
+  - ⚠ Where two grids share a place each loses its own part of the light to the rays (`probe_far_beside_keeps`), the coarse one all of it where
+    it is a step of its own from the flame: it has a flame's light much too strong there. While both lost as much, a pillar beside its
+    torch was 29 of 255 too light for a moment for who ran through a hall, whenever the finest grid came to it.
   - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
     chose, a hall's ceiling had an edge.
   - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand
