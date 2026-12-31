@@ -11,7 +11,8 @@
 #   3. its upgrade is taken, and its tests pass on this build.
 #
 # Each of them: `zigame upgrade --try` plays it on both, and nothing breaks, plays differently or
-# looks different. Speed is printed and never judged: a shared runner stalls where it likes. 1.0.0
+# looks different, but for the pictures 1.0.0 drew wrong (`expected` below). Speed is printed and
+# never judged: a shared runner stalls where it likes. 1.0.0
 # ends where it has to draw and cannot (a Windows runner without a graphics card), and one play test
 # that asks for a picture then takes the others of its game with it: such a game has its recording
 # alone, and more than half of the games may not.
@@ -35,6 +36,30 @@ trap 'rm -rf "$work"' EXIT
 failed=0
 # Games of which no play test could be compared, as 1.0.0 cannot draw here.
 undrawn=()
+
+# **Pictures that may look different**, because the release that made the game drew them wrong. Each has
+# the reason, and how far it may go, a little over what it does (0 to 1): the share of its pixels that
+# differ, how much the one that differs the most does, and how much all do on average. So close, a
+# picture is past one of them when the camera stands a pixel elsewhere, the sun is a twentieth brighter
+# or one thing is gone. Only looks are let through, never what breaks or plays differently. Look at both
+# pictures before adding one (`old_path` and `new_path` of `zigame upgrade <game> --try --json`).
+expected='[
+  { "from": "1.0.0", "game": "mushroom_forest", "kind": "picture", "name": "scenes/main.json", "share": 0.95, "most": 0.33, "average": 0.0103,
+    "why": "an orthographic camera lights the ground evenly and has each highlight in its place (#183)" },
+  { "from": "1.0.0", "game": "top_down_2d", "kind": "picture", "name": "scenes/main.json", "share": 0.18, "most": 0.55, "average": 0.0004,
+    "why": "an orthographic camera lights the ground evenly and has each highlight in its place (#183)" },
+  { "from": "1.0.0", "game": "top_down_2d_paused", "kind": "picture", "name": "scenes/main.json", "share": 0.18, "most": 0.55, "average": 0.0004,
+    "why": "an orthographic camera lights the ground evenly and has each highlight in its place (#183)" }
+]'
+# For jq: the entry of a difference, and whether it goes no further than that.
+allowed='
+def entry($game; $from): . as $found
+    | first($expected[] | select(.game == $game and .from == $from and .kind == $found.kind and .name == $found.name)) // null;
+def within($entry): .severity == "looks" and $entry != null and .apart != null
+    and .apart.share <= $entry.share and .apart.most <= $entry.most and .apart.average <= $entry.average;
+def percent: . * 10000 | round / 100 | "\(.)%";
+def bounds: "\(.share | percent) of the pixels, \(.most | percent) at most, \(.average | percent) on average";
+'
 fail() {
     echo "::error::$1"
     failed=1
@@ -86,11 +111,20 @@ judge() {
         cat "$2"
         return
     fi
-    jq -r --arg game "$1" '.report
+    jq -r --arg game "$1" --argjson expected "$expected" "$allowed"'.report as $report | $report
         | "\($game), \(.from) and \(.to): pictures \(.compared.pictures), screens \(.compared.screens), tests \(.compared.tests), recordings \(.compared.replays), not compared \(.compared.missed)",
-          (.differences[] | "    \(.severity): \(.kind) \(.name): \(.what)")' "$2"
+          (.differences[] | entry($game; $report.from) as $entry | "    \(.severity): \(.kind) \(.name): \(.what)",
+              if within($entry) then "        expected: \($entry.why)"
+              elif .severity == "looks" and $entry != null then "        further than expected: \(.apart // {} | if .share then bounds else "not measured" end), where the list has \($entry | bounds)"
+              else empty end),
+          # A runner that cannot draw compares no picture, and says nothing of them.
+          (select(.compared.pictures > 0) | $expected[] | select(.game == $game and .from == $report.from)
+              | select(. as $entry | any($report.differences[]; .kind == $entry.kind and .name == $entry.name) | not)
+              | "::notice::\($game): \(.kind) \(.name) looks as it did on \(.from) again: take it off the list in tools/ci/old_games.sh")' "$2"
     jq -e '.report.one_sided | not' "$2" >/dev/null || fail "$1: only one side played: $(jq -r .report.one_sided_reason "$2")"
-    jq -e '[.report.differences[] | select(.severity | IN("broken", "diverged", "looks"))] | length == 0' "$2" >/dev/null ||
+    jq -e --arg game "$1" --argjson expected "$expected" "$allowed"'.report as $report
+        | [$report.differences[] | select(.severity | IN("broken", "diverged", "looks"))
+            | select(within(entry($game; $report.from)) | not)] | length == 0' "$2" >/dev/null ||
         fail "$1: this zigame changes the game"
     jq -e '.report.compared.replays > 0' "$2" >/dev/null || fail "$1: no recording was compared"
     if jq -e '.report.compared.tests == 0' "$2" >/dev/null; then
