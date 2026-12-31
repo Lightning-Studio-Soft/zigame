@@ -51,7 +51,7 @@ const had_format = wgpu.WGPUTextureFormat_R32Uint;
 const tests_format = wgpu.WGPUTextureFormat_RG32Uint;
 
 const source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++
-    @embedFile("../shaders/contact_view.wgsl") ++ @embedFile("../shaders/light_far_view.wgsl") ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/light_contact.wgsl") ++ @embedFile("../shaders/light_picture.wgsl") ++ @embedFile("../shaders/light_keep.wgsl");
+    @embedFile("../shaders/contact_view.wgsl") ++ @embedFile("../shaders/light_far_view.wgsl") ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/light_contact.wgsl") ++ @embedFile("../shaders/light_movers.wgsl") ++ @embedFile("../shaders/light_picture.wgsl") ++ @embedFile("../shaders/light_keep.wgsl");
 
 /// What finds the light of what is far away (light_far.wgsl): the probes' rays, and the scene they meet.
 const far_source = light_probes.shader ++ @embedFile("../shaders/contact_view.wgsl") ++ @embedFile("../shaders/light_far_view.wgsl") ++ @embedFile("../shaders/light_far.wgsl");
