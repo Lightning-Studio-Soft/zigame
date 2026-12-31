@@ -1358,6 +1358,57 @@ test "light_far: no twig has a dot for a picture while somebody walks" {
     try testing.expect(good);
 }
 
+/// Upright slats three centimetres wide and as far apart, on a lawn.
+fn slats(now: *Live, quality: Quality) !void {
+    _ = try now.build(.{ -60, -0.3, -80 }, .{ 60, 0, 40 }, live_tests.painted(.{ 0.42, 0.4, 0.34 }, 0.95));
+    for (0..100) |number| {
+        const across = -3 + 0.06 * @as(f32, @floatFromInt(number));
+        _ = try now.build(.{ across - 0.015, 0, -0.02 }, .{ across + 0.015, 1.6, 0.02 }, live_tests.painted(.{ 0.82, 0.8, 0.76 }, 0.95));
+    }
+    try now.daylightFrom(quality, 200);
+}
+
+test "light_far: a fence of slats has no dark stripes, standing before it or walking" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // From twenty metres away the rays of a slat's side would begin in the next slat. Only what was new was asked for that: the
+    // others went on sending them from there, and every seventh pixel of a fence like this was too dark, up to 95 of 255.
+    const size = [2]u32{ 1280, 720 };
+    const at = struct {
+        fn at(steps: usize) world_renderer.EntityCamera {
+            const x = -12 + 1.4 * @as(f32, @floatFromInt(steps)) / 60;
+            var from = world_renderer.EntityCamera.lookingAt(math.vec3(x, 1.65, 16), math.vec3(x + 12, 0.8, 0));
+            from.fov_y = math.toRadians(50.0);
+            return from;
+        }
+    }.at;
+    var good = true;
+    for ([_]Quality{ .low, .medium }) |quality| {
+        const now = try Both.view(slats, quality, size, at(0));
+        defer now.deinit();
+        for ([_][]const u8{ "stands", "walks" }) |does| {
+            if (does[0] == 'w') for (1..41) |step| {
+                now.from = at(step);
+                try now.frames(1);
+            } else try now.frames(30);
+            const picture = try now.shown();
+            defer allocator.free(picture);
+            // The middle of the fence: the darkest side of a slat has 186 there.
+            var dark: usize = 0;
+            for (332..381) |row| for (540..716) |column| {
+                dark += @intFromBool(Both.grey(picture, row * size[0] + column) < 170);
+            };
+            const said = "slats {t}, one {s}: {d} of 8624 pixels are too dark\n";
+            const told = .{ quality, does, dark };
+            lab.say(said, told);
+            if (dark == 0) continue;
+            std.debug.print(said, told);
+            try lab.showPictures(if (quality == .low) "slats, low" else "slats, medium", size[0], size[1], &.{picture});
+            good = false;
+        }
+    }
+    try testing.expect(good);
+}
+
 /// And where one of the probes three metres apart is between the two.
 fn besideIt(now: *Live, quality: Quality) !void {
     _ = try darkLawn(now, quality, -3.6);
