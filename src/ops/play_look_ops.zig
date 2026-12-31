@@ -22,6 +22,7 @@
 //! unknown camera, too many pictures) is refused before the game is touched.
 const std = @import("std");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const ops_mod = @import("ops.zig");
 const events_mod = @import("../harness/events.zig");
 const variables_mod = @import("../components/variables.zig");
@@ -314,7 +315,7 @@ const Drive = struct {
             if (entry.seq < lines_from.seq) break;
             if (entry.level == .err) return drive.arena.dupe(u8, entry.slice());
         }
-        return std.fmt.allocPrint(drive.arena, "{s}: {s}", .{ what, @errorName(err) });
+        return std.fmt.allocPrint(drive.arena, "{s}: {s}", .{ what, picture_errors.words(err) });
     }
 };
 

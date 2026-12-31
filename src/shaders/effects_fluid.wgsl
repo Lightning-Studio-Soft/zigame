@@ -24,6 +24,9 @@ struct Source {
     rags: vec4<f32>,
 };
 
+// `most_sources`, `effects/flow.zig`.
+const MOST_SOURCES: u32 = 4u;
+
 struct Fluid {
     // Cells across, up and deep; 1 when the floor is closed.
     cells: vec4<u32>,
@@ -49,7 +52,7 @@ struct Fluid {
     // Which way the light comes from in the box; how much of it one metre of
     // smoke stops.
     light: vec4<f32>,
-    sources: array<Source, 4>,
+    sources: array<Source, MOST_SOURCES>,
 };
 
 @group(0) @binding(0) var<uniform> fluid: Fluid;
@@ -270,7 +273,7 @@ fn cs_sharpen(@builtin(global_invocation_id) cell: vec3<u32>) {
     speed = mix(fluid.wind.xyz, speed, exp(-fluid.wind.w * seconds));
     speed = speed * exp(-fluid.rise.z * seconds);
 
-    for (var index = 0u; index < u32(fluid.moved.w); index = index + 1u) {
+    for (var index = 0u; index < min(u32(fluid.moved.w), MOST_SOURCES); index = index + 1u) {
         let source = fluid.sources[index];
         if (source.gives.w <= 0.0) {
             continue;

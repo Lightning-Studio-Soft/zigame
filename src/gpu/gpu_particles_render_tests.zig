@@ -10,6 +10,7 @@ const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const particles = @import("../particles/particles.zig");
 const reference_picture = @import("reference_picture.zig");
+const refused_stills = @import("refused_stills.zig");
 const wgpu = @import("wgpu");
 const compute = @import("compute.zig");
 const submit = @import("submit.zig");
@@ -197,4 +198,16 @@ test "GPU simulation: the weather's wind carries a particle as far as it does on
         try std.testing.expect(@abs(ends[0][along] - start[along]) > 1);
         for (ends[0], ends[1]) |cpu, gpu| try std.testing.expectApproxEqAbs(cpu, gpu, 0.05);
     }
+}
+
+test "a still has a GPU emitter's particles, whichever piece of its work is refused" {
+    const device = try headless.sharedDevice();
+    var emitter = streamEmitter();
+    emitter.burst = 200;
+    emitter.shape = .sphere;
+    emitter.shape_size = math.vec3(1.5, 0, 0);
+    var scene = try Scene.init(emitter);
+    defer scene.deinit();
+    const stills: refused_stills.Scene = .{ .device = device, .world = &scene.world, .camera = camera() };
+    try stills.expectWhole();
 }

@@ -11,6 +11,7 @@
 //! in `tool_args.zig`.
 const std = @import("std");
 const api = @import("../ops/api.zig");
+const picture_errors = @import("../ops/picture_errors.zig");
 const resources = @import("resources.zig");
 const codex_hook = @import("../agent/codex_hook.zig");
 const permissions = @import("../project/permissions.zig");
@@ -1294,6 +1295,7 @@ pub fn describeOpsError(err: api.Error) []const u8 {
         error.IoFailed => "IoFailed: file system failure (see logs)",
         error.NotSupported => "NotSupported: the running engine cannot do this (e.g. screenshot without a GPU device)",
         error.RenderFailed => "RenderFailed: GPU render or readback failed",
+        error.CardRefused => "CardRefused: " ++ picture_errors.refused,
         error.GitFailed => "GitFailed: git is missing or the command failed",
         error.OutOfMemory => "OutOfMemory",
     };

@@ -20,6 +20,7 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const submit = @import("submit.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
@@ -369,6 +370,8 @@ pub const Capture = struct {
     }
 
     /// From what the panorama has now to what the cube has, from the picture at `time` on (`goOn`).
+    /// When the graphics card refuses the copy there is nothing to go over from: it stays as it is, and the
+    /// capture is one that a piece was dropped of, which is taken again.
     pub fn goOver(self: *Capture, prefilter: *const Prefilter, time: f32) void {
         self.shows = 0;
         self.shown_at = time;
@@ -383,16 +386,28 @@ pub const Capture = struct {
                 .depthOrArrayLayers = 1,
             });
         }
-        submit.submitEncoder(prefilter.queue, encoder, "probe_before");
+        if (!submit.submitEncoderChecked(prefilter.queue, encoder, "probe_before")) {
+            wgpu.wgpuTextureDestroy(panorama);
+            wgpu.wgpuTextureRelease(panorama);
+            self.before = null;
+            return self.whole();
+        }
         const view = wgpu.wgpuTextureCreateView(panorama, null);
         self.before = .{ .panorama = panorama, .view = view, .group = groupOf(prefilter, self.cube_view, self.rotation_buffer, view) };
     }
 
-    /// The panorama of the picture at `time`, `more` of the cube than in the one before.
+    /// The panorama of the picture at `time`, `more` of the cube than in the one before. A step the
+    /// graphics card refused was not taken: the next picture takes it.
     pub fn goOn(self: *Capture, prefilter: *const Prefilter, cos_yaw: f32, sin_yaw: f32, time: f32, more: f32) void {
-        self.shows = @min(self.shows + more, 1);
-        self.shown_at = time;
+        const dropped = gpu_errors.droppedSubmits();
+        const shows = self.shows;
+        self.shows = @min(shows + more, 1);
         prefilter.run(self, cos_yaw, sin_yaw);
+        if (gpu_errors.droppedSubmits() != dropped) {
+            self.shows = shows;
+            return;
+        }
+        self.shown_at = time;
         if (self.shows >= 1) self.whole();
     }
 

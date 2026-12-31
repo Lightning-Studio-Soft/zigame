@@ -4,6 +4,7 @@ const Studio = @import("effects_studio.zig").Studio;
 const support = @import("render_test_support.zig");
 const reference_picture = @import("reference_picture.zig");
 const effects_screen = @import("effects_screen.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
 const world_camera = @import("world_camera.zig");
 const components = @import("../components/mod.zig");
@@ -190,4 +191,29 @@ test "effects: whoever takes no flashes sees neither the white star of a blast n
     errdefer std.debug.print("brighter by {any}\n", .{brighter});
     try testing.expect(brighter[0] > 30 and brighter[1] < brighter[0]);
     try testing.expect(brighter[2] < 0.12 * brighter[0]);
+}
+
+test "effects: what bends the picture or lies over it is drawn again after the graphics card refused a frame" {
+    defer gpu_errors.resetForTest();
+    for ([_][]const u8{
+        \\{"length": 0.8, "emitters": [{"name": "front", "burst": 1, "life": 0.8, "offset": [0, 1.2, 0], "sprite": "wave", "size": 3, "speed": 0, "distort": 1}]}
+        ,
+        \\{"length": 1, "screens": [{"name": "hurt", "over_time": 1, "lasts": 1, "edge": 1, "color": "#900000"}]}
+    }) |text| {
+        var studio = try Studio.init(.day);
+        defer studio.deinit();
+        try posts(&studio);
+        try studio.put("one", text);
+        _ = try studio.play(&.{ .name = "one", .seed = 2 });
+        studio.run(12);
+        const good = try studio.picture(160, 100);
+        defer allocator.free(good);
+        // They give back all they had on the card.
+        gpu_errors.refuseForTest(0, std.math.maxInt(u32));
+        try studio.frame(160, 100);
+        gpu_errors.refuseForTest(0, 0);
+        const again = try studio.picture(160, 100);
+        defer allocator.free(again);
+        try reference_picture.expectSame(good, again);
+    }
 }

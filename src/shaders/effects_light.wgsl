@@ -82,7 +82,7 @@ fn cs_light(@builtin(global_invocation_id) at: vec3<u32>) {
     var from_back = ambient_from(-front, known) * (even * open_to(cloud, puff, -front));
 
     let cluster = cluster_offsets[cluster_of(place)];
-    for (var index = 0u; index < cluster.count; index = index + 1u) {
+    for (var index = 0u; index < min(cluster.count, arrayLength(&lights)); index = index + 1u) {
         let light_index = cluster_light_indices[cluster.offset + index];
         let arrives = light_at(light_index, place, half_right, half_up);
         if (all(arrives.bright <= vec3<f32>(0.0))) {

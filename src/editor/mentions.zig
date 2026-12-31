@@ -23,6 +23,7 @@ const std = @import("std");
 /// The platform's primary modifier in a hint: `Cmd` on macOS, `Ctrl` elsewhere.
 const mod_name = @import("shortcuts.zig").primary_name;
 const ops_api = @import("../ops/api.zig");
+const picture_errors = @import("../ops/picture_errors.zig");
 const Session = @import("../ops/ops.zig").Session;
 const conversation = @import("conversation.zig");
 const slash_commands = @import("slash_commands.zig");
@@ -575,7 +576,7 @@ fn writeSection(arena: Allocator, writer: *std.Io.Writer, session: *Session, ent
             };
             var lacks_light = false;
             session.ops().screenshot(.{ .path = path, .lacks_light = &lacks_light }) catch |err| {
-                try writer.print("screenshot: unavailable ({s})\n", .{@errorName(err)});
+                try writer.print("screenshot: unavailable ({s})\n", .{picture_errors.words(err)});
                 return;
             };
             try writer.print("fresh screenshot: {s}\n", .{path});

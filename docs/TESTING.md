@@ -1380,7 +1380,8 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   beside `triangles` are what the renderer held on the GPU ("GPU memory" in the text).
 - **`screen_models`** is all that draws the 3D models on the game's screens (docs/UI.md → "A 3D
   model on a screen"): each is a picture of its own, with passes of its own.
-- **`gpu` is null** where nothing was timed: no render, a GPU or a browser without timestamp
+- **`gpu` is null** where nothing was timed: no render, a frame the GPU refused a part of (the stamps of
+  that part are never written, and asking for them would halt the GPU), a GPU or a browser without timestamp
   queries, or the preview with the overlay closed (it times passes only while the overlay is
   open).
 - **`not measured`** (null in JSON) is a time the GPU did not give: a pass with no time in any

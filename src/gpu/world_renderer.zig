@@ -1900,7 +1900,10 @@ pub const WorldRenderer = struct {
         self.pipeline.renderWithSky(opaque_view, main_draws, &frame, hdr, environment != null and !self.hide_sky);
         self.laidOut(self.pipeline.arrived);
         self.endShadowMaps(self.pipeline.arrived);
-        if (!self.pipeline.arrived) world_downfall.lost(self);
+        if (!self.pipeline.arrived) {
+            world_downfall.lost(self);
+            world_clouds.lost(self);
+        }
         if (paths) |options| {
             try bounced_light.paintPaths(self, arena, .{
                 .world = world,

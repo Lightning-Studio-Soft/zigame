@@ -2,6 +2,7 @@
 //! the light its window shows, and the window goes on as if there had been none.
 const std = @import("std");
 const api = @import("../ops/api.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const headless = @import("headless.zig");
 const photos = @import("../ops/photo_ops.zig");
 const reference_picture = @import("reference_picture.zig");
@@ -202,4 +203,41 @@ test "player photo: with no window it has all the light of its moment, which is 
     std.debug.print("[photo light] photo {d:.2}, still {d:.2}\n", .{ taken, brightness(still) });
     try testing.expect(brightness(still) > 4);
     try testing.expectApproxEqRel(brightness(still), taken, 0.06);
+}
+
+test "player photo: the window goes on as if there had been none when the graphics card refuses a sample, or all of them" {
+    defer gpu_errors.resetForTest();
+    // Once, in the middle of its samples, and for good.
+    for ([_][2]u32{ .{ 40, 1 }, .{ 0, std.math.maxInt(u32) } }) |refused| {
+        var rooms: [2]Rooms = undefined;
+        try rooms[0].start();
+        defer rooms[0].deinit();
+        try rooms[1].start();
+        defer rooms[1].deinit();
+        for (&rooms) |*one| {
+            // Each of the window's pictures goes on from the one before.
+            const camera = one.scene.session.findEntityByName("Camera").?;
+            try one.scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"taa\":true}" });
+            allocator.free(try one.show(20));
+            try one.shine(12);
+            allocator.free(try one.show(2));
+        }
+        const session = rooms[0].scene.session;
+        const taken = session.photos.album.next;
+        session.photos.limits = .{};
+        gpu_errors.refuseForTest(refused[0], refused[1]);
+        try testing.expectEqual(null, photos.request(session, .{ .width = 96, .height = 54, .save = false }));
+        photos.finishFrame(session);
+        try testing.expect(gpu_errors.submitsForTest() > refused[0]);
+        gpu_errors.refuseForTest(0, 0);
+        try testing.expectEqual(refused[1] == 1, session.photos.album.next != taken);
+        for (0..8) |number| {
+            errdefer std.debug.print("\nrefused: {d} from {d} on, the window's picture {d} after it\n", .{ refused[1], refused[0], number });
+            const after = try rooms[0].show(1);
+            defer allocator.free(after);
+            const without = try rooms[1].show(1);
+            defer allocator.free(without);
+            try reference_picture.expectExact(rooms[0].scene.device.repeats, without, after);
+        }
+    }
 }

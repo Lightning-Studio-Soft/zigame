@@ -28,7 +28,7 @@ fn cs_cloud(@builtin(workgroup_id) group: vec3<u32>) {
         return;
     }
     let first = emitters[which].places.x;
-    let places = emitters[which].places.y;
+    let places = min(emitters[which].places.y, arrayLength(&particles));
     let stride = max((places + MOST_LOOKS - 1u) / MOST_LOOKS, 1u);
     var much = 0.0;
     var sum = vec3<f32>(0.0);

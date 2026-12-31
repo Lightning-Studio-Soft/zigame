@@ -4,6 +4,7 @@ const std = @import("std");
 const adapter_class = @import("adapter_class.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const components = @import("../components/mod.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const headless = @import("headless.zig");
 const hud_dvui = @import("hud_dvui.zig");
 const kit_mod = @import("../ops/screen_test_kit.zig");
@@ -219,6 +220,35 @@ test "gpu.model_views: it is drawn again when it would look different, and only 
         bench.prepare(&walking);
     }
     try expectEqual(before + 3, bench.views.drawn);
+}
+
+test "gpu.model_views: one of whose work the graphics card refused a piece is drawn again, and then rests" {
+    defer gpu_errors.resetForTest();
+    const looks = [_]Look{.{ .model = "cube" }};
+    const bench = try Bench.init();
+    defer bench.deinit();
+    var nodes = [_]Node{widget(&looks[0], 0)};
+    gpu_errors.refuseForTest(0, 0);
+    bench.prepare(&nodes);
+    const pieces = gpu_errors.submitsForTest();
+    var good = try bench.shot(nodes[0]);
+    defer good.deinit();
+    try expect(good.covered() > 0.1);
+    for (0..pieces) |piece| {
+        errdefer std.debug.print("\nrefused: {d} of {d}\n", .{ piece, pieces });
+        const other = try Bench.init();
+        defer other.deinit();
+        gpu_errors.refuseForTest(@intCast(piece), 1);
+        other.prepare(&nodes);
+        gpu_errors.refuseForTest(0, 0);
+        other.prepare(&nodes);
+        var again = try other.shot(nodes[0]);
+        defer again.deinit();
+        try reference_picture.expectSame(good.pixels, again.pixels);
+        try expectEqual(@as(u64, 2), other.views.drawn);
+        other.prepare(&nodes);
+        try expectEqual(@as(u64, 2), other.views.drawn);
+    }
 }
 
 test "gpu.model_views: a model is loaded once, by the game, and the game has its models back" {

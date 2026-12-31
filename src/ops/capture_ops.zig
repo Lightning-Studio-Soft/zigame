@@ -22,6 +22,7 @@
 //! the picture and not the file size).
 const std = @import("std");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const ops_mod = @import("ops.zig");
 const png = @import("../image/png.zig");
 const harness = @import("../harness/harness.zig");
@@ -128,8 +129,8 @@ pub fn renderFrame(renderer: ops_mod.Renderer, allocator: Allocator, target: *Se
             return error.NotSupported;
         },
         else => {
-            log.err("capture: render failed ({s})", .{@errorName(err)});
-            return error.RenderFailed;
+            log.err("capture: render failed ({s})", .{picture_errors.words(err)});
+            return picture_errors.of(err);
         },
     };
 }
@@ -549,7 +550,7 @@ pub fn screenshotPixels(self: *Session, request: api.ScreenshotRequest) api.Erro
     return rendered catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.NotSupported => opsFail("screenshot", "this renderer cannot draw a saved camera view", error.NotSupported),
-        else => opsFail("screenshot: render", @errorName(err), error.RenderFailed),
+        else => opsFail("screenshot: render", picture_errors.words(err), picture_errors.of(err)),
     };
 }
 

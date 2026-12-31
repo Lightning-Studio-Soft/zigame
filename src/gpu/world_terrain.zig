@@ -10,6 +10,7 @@ const math = @import("../math/vec.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const components = @import("../components/mod.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const gpu_types = @import("gpu_types.zig");
 const forward = @import("forward_pipeline.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
@@ -321,7 +322,10 @@ fn groundOf(self: *WorldRenderer, world: *const World, entity: Entity, terrain: 
     if (ground.key != key) {
         ground.key = key;
         ground.numbers = numbers;
+        const dropped = gpu_errors.droppedSubmits();
         self.pipeline.ground.build(self.allocator, self.device, self.queue, ground, params, &pictures, &sources);
+        // Its pictures are copied once: refused by the graphics card, they are copied again.
+        if (gpu_errors.droppedSubmits() != dropped) ground.key = 0;
     } else if (ground.numbers != numbers) {
         ground.numbers = numbers;
         height_ground.GroundPipelines.rewrite(self.queue, ground, params);

@@ -25,6 +25,7 @@ const Session = @import("../ops/ops.zig").Session;
 const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const ThisComputer = @import("../ops/this_computer.zig");
 const api = @import("../ops/api.zig");
+const picture_errors = @import("../ops/picture_errors.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const theme_dvui = @import("theme_dvui.zig");
@@ -139,7 +140,7 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             defer self.allocator.free(path);
             // What the person sees, without a wait for light that is still on its way.
             var lacks_light = false;
-            ops.screenshot(.{ .path = path, .lacks_light = &lacks_light }) catch |err| break :blk try self.convo.ownFmt("/screenshot failed: {s}", .{@errorName(err)});
+            ops.screenshot(.{ .path = path, .lacks_light = &lacks_light }) catch |err| break :blk try self.convo.ownFmt("/screenshot failed: {s}", .{picture_errors.words(err)});
             self.noteScreenshot(path);
             break :blk try self.convo.ownFmt("Screenshot: {s}", .{path});
         },

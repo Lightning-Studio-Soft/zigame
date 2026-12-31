@@ -331,7 +331,7 @@ pub const PathTracer = struct {
         wgpu.wgpuQueueWriteBuffer(self.queue, self.frame, 0, frame, @sizeOf(Frame));
         // A GPU error, whoever's work it was in, has the next submission dropped:
         // without a second try the picture had a hole there.
-        for (0..tries) |_| {
+        for (0..tries) |refused| {
             if (gpu_errors.deviceLost()) break;
             const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = text("path_tracer") });
             const pass = trace_pass.begin(encoder, "path_tracer");
@@ -344,6 +344,7 @@ pub const PathTracer = struct {
             // One piece at a time: a queue of them would hold up everything else.
             _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
             if (gpu_errors.deviceLost()) break;
+            gpu_errors.madeAgain(@intCast(refused));
             return;
         }
         if (gpu_errors.deviceLost()) {

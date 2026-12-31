@@ -570,6 +570,7 @@ test {
     _ = @import("gpu/shader_write_scan_tests.zig");
     // And one that is wrong before a camera without perspective.
     _ = @import("gpu/eye_scan_tests.zig");
+    _ = @import("gpu/shader_loop_scan_tests.zig");
     _ = @import("gpu/shader_files.zig");
     _ = @import("ops/environment_ops.zig");
     // The art styles as data (docs/RENDERING.md -> "Art styles"): the

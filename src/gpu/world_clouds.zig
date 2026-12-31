@@ -141,6 +141,11 @@ fn recordClouds(context: *anyopaque, encoder: wgpu.WGPUCommandEncoder, pipeline:
     clouds.record(encoder, pipeline);
 }
 
+/// The frame did not reach the card, nor did what it made for the clouds.
+pub fn lost(self: *WorldRenderer) void {
+    if (self.clouds) |*state| state.clouds.lost();
+}
+
 /// The mean light of the sky over the clouds, from the maps' first coefficient.
 /// Half of its colour is lost among so much water, more of it in a closed sky.
 fn lightAround(mean: [3]f32, intensity: f32, closed: f32) [3]f32 {

@@ -8,6 +8,7 @@ const stage_fixture = @import("sky_stage_fixture.zig");
 const reference_picture = @import("reference_picture.zig");
 const support = @import("render_test_support.zig");
 const first_use = @import("first_use_render_tests.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
@@ -112,6 +113,39 @@ test "water detail: a lower picture quality has the same water, its small waves 
             stage.time -= 0.2;
             try reference_picture.expectNotSame(pixels, later);
         }
+    }
+}
+
+test "water detail: small waves the graphics card refused are drawn again, in a still of the same moment too" {
+    var stage = try fixture.day();
+    defer stage.deinit();
+    defer gpu_errors.resetForTest();
+    try fixture.slope(&stage, 0.15, fixture.sand);
+    _ = try fixture.water(&stage, 0, .{ .size = .{ 400, 400, 0, 0 }, .resolution = 2, .wave_height = 0.1, .clarity = 5, .foam = 0, .chop = 0.6, .caustics = 0.8, .wetness = 0 });
+    stage.view = fixture.lookingFrom(.{ 4, 1.6, 2.5 }, .{ 5, -0.4, 0 });
+    stage.settings.resolution = .{ .quality = .low };
+    stage.renderer.film = false;
+    allocator.free(try stage.picture());
+    const waters = &stage.renderer.pipeline.water;
+    stage.time = 4.2;
+    const good = try stage.picture();
+    defer allocator.free(good);
+    gpu_errors.refuseForTest(0, 0);
+    allocator.free(try stage.picture());
+    // It is the moment of the picture before, so the waves were not drawn: one more with them.
+    const count = gpu_errors.submitsForTest() + 1;
+    for (0..count) |refused| {
+        errdefer std.debug.print("\n[water detail] refused: {d} of {d}\n", .{ refused, count });
+        gpu_errors.refuseForTest(0, 0);
+        // Before each try the squares have the waves of another moment.
+        stage.time = 4;
+        allocator.free(try stage.picture());
+        try testing.expectEqual(4, waters.chops.?.time.?);
+        stage.time = 4.2;
+        gpu_errors.refuseForTest(@intCast(refused), 1);
+        const again = try stage.picture();
+        defer allocator.free(again);
+        try reference_picture.expectSame(good, again);
     }
 }
 
