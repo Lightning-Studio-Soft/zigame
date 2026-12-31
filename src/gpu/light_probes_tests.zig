@@ -93,6 +93,14 @@ fn probeLook(stage: *Stage, probes: *LightProbes, eye: [3]f32, target: [3]f32, n
     return support.readBuffer(allocator, [4]f32, device, looked, @as(usize, side) * side);
 }
 
+/// The end of probes that a test has only moved. ⚠ With a submit of its own: until the next one wgpu keeps what was written into a new buffer, and
+/// the buffer with it. A test that made 240 of them left ten gigabytes to whoever drew after it.
+fn letGo(probes: *LightProbes, device: anytype) void {
+    probes.deinit();
+    submit.submitEncoder(device.queue, wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = trace_pass.text("probes_gone") }), "probes_gone");
+    _ = wgpu.wgpuDevicePoll(device.device, @intFromBool(true), null);
+}
+
 /// The bounced light that really gets there: with every bounce, less what comes straight.
 fn tracedLook(stage: *Stage, eye: [3]f32, target: [3]f32, narrow: f32, side: u32, samples: u32) ![][4]f32 {
     const whole = try stage.sumsOf(eye, target, narrow, side, .{ .samples = samples, .bounces = 24, .matte = true, .jitter = false });
@@ -1718,7 +1726,7 @@ test "light_probes: who goes backwards keeps the finest level on what they look 
         var goes_with: f32 = 100;
         for (0..16) |start| {
             var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
-            defer probes.deinit();
+            defer letGo(&probes, device);
             var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
             const looks: f32 = if (start < 8) 1 else -1;
             probes.looks[axis] = looks;
@@ -1753,7 +1761,7 @@ test "light_probes: who leaps has the finest level like who comes from nowhere, 
         var off: f32 = 0;
         for ([_]f32{ -6, -4, -1.6, 1.6, 2.5, 4, 6 }) |leap| for ([_]f32{ -1, 0, 1 }) |looks| {
             var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
-            defer probes.deinit();
+            defer letGo(&probes, device);
             var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
             probes.looks[axis] = looks;
             var eye = [3]f32{ 0.3, 1.2, 0.7 };
@@ -1797,6 +1805,80 @@ test "light_probes: who leaps has the finest level like who comes from nowhere, 
     };
 }
 
+test "light_probes: who dashes and then stands has all of the finest level that is there, and keeps it on what they look at" {
+    const device = try headless.sharedDevice();
+    // So many pictures of so many metres: five metres in a tenth of a second and in a fifth, at sixty and at thirty pictures a second, and farther.
+    const dashes = [_]struct { usize, f32 }{ .{ 6, 0.834 }, .{ 12, 0.417 }, .{ 3, 1.67 }, .{ 5, 1.1 }, .{ 5, 1.6 }, .{ 5, 3 } };
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for (dashes) |dash| {
+        // How much less than it has to the finest level reaches where they look, in its steps, and how much more for who dashes backwards.
+        var lacks: f32 = -100;
+        var keeps: f32 = 100;
+        for ([_]usize{ 0, 2 }) |axis| for ([_]f32{ -1, 0, 1 }) |looks| {
+            var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+            defer letGo(&probes, device);
+            var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
+            probes.looks[axis] = looks;
+            var eye = [3]f32{ 0.3, 1.2, 0.7 };
+            for (0..40) |_| probes.follow(eye);
+            for (0..dash[0]) |_| {
+                eye[axis] += dash[1];
+                probes.follow(eye);
+            }
+            for (0..3) |_| probes.follow(eye);
+            probes.describe(&uniforms);
+            const has_to = @as(f32, @floatFromInt(quality.shape().size[axis])) / 2 - 0.75 - light_probes.sway[axis];
+            const away = [2]f32{ eye[axis] - uniforms.probe_ends_low[axis], uniforms.probe_ends_high[axis] - eye[axis] };
+            // Nobody sees the end behind their back.
+            for (away, [2]bool{ looks <= 0, looks >= 0 }) |end, seen| if (seen) {
+                lacks = @max(lacks, has_to - end / probes.spacingOf(0));
+                if (looks < 0) keeps = @min(keeps, end / probes.spacingOf(0) - has_to);
+            };
+        };
+        const said = "{t}, {d} pictures of {d} metres and then they stand: the finest level reaches {d:.2} steps less far than it has to, and {d:.2} farther for who dashes backwards\n";
+        say(said, .{ quality, dash[0], dash[1], lacks, keeps });
+        errdefer std.debug.print(said, .{ quality, dash[0], dash[1], lacks, keeps });
+        try testing.expect(lacks < 0.01);
+        // What they look at has the finer light longer, and a leap leaves nobody looking.
+        if (dash[1] < 1.5) try testing.expect(keeps > 1);
+    };
+}
+
+test "light_probes: who dashes aside, stands and walks on never comes to the end of the finest level" {
+    const device = try headless.sharedDevice();
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| {
+        // How near that end comes, in metres.
+        var nearest: f32 = 100;
+        // From far away both sides are seen by who dashes backwards, too.
+        for ([_]bool{ false, true }) |far_away| for ([_]usize{ 0, 2 }) |axis| for ([_]f32{ 1, -1 }) |sign| for ([_]usize{ 3, 6 }) |pictures| for (0..4) |start| {
+            var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+            defer letGo(&probes, device);
+            var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
+            if (far_away) {
+                probes.ahead = 40;
+                probes.looks[axis] = -sign;
+            } else probes.looks[2 - axis] = 1;
+            var eye = [3]f32{ 0.3, 1.2, 0.7 };
+            eye[axis] += @as(f32, @floatFromInt(start)) / 4 * light_probes.strides[axis] * probes.spacingOf(0);
+            for (0..40) |_| probes.follow(eye);
+            for (0..pictures) |_| {
+                eye[axis] += sign;
+                probes.follow(eye);
+            }
+            for (0..20) |_| probes.follow(eye);
+            for (0..240) |_| {
+                eye[axis] += 0.025 * sign;
+                probes.follow(eye);
+                probes.describe(&uniforms);
+                const end = if (sign > 0) uniforms.probe_ends_high[axis] else uniforms.probe_ends_low[axis];
+                nearest = @min(nearest, (end - eye[axis]) * sign);
+            }
+        };
+        say("{t}, a dash aside and on at a walk: the finest level ends {d:.2} metres away at least\n", .{ quality, nearest });
+        errdefer std.debug.print("{t}, a dash aside and on at a walk: the finest level ends {d:.2} metres away at least\n", .{ quality, nearest });
+        try testing.expect(nearest > 2);
+    }
+}
+
 test "light_probes: who drives fast has an end of the finest level go along with them, and no picture is a leap" {
     const device = try headless.sharedDevice();
     // So many metres in one picture and in the next: 1.5 is 160 kilometres an hour at 30 pictures a second.
@@ -1809,7 +1891,7 @@ test "light_probes: who drives fast has an end of the finest level go along with
         var lacks: f32 = -100;
         for ([_]usize{ 0, 2 }) |axis| {
             var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
-            defer probes.deinit();
+            defer letGo(&probes, device);
             var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
             probes.looks[axis] = looks;
             var eye = [3]f32{ 0.3, 1.2, 0.7 };
@@ -1866,7 +1948,7 @@ test "light_probes: no place comes into the finest level or out of it faster tha
             var reaches: [2]f32 = .{ 100, 100 };
             for (0..4) |start| {
                 var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
-                defer probes.deinit();
+                defer letGo(&probes, device);
                 var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
                 const spacing = probes.spacingOf(0);
                 var eye = [3]f32{ 0.3 + @as(f32, @floatFromInt(start)) / 2 * spacing, 1.2, 0.7 };
