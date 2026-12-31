@@ -5908,7 +5908,9 @@ pixel looks at eight probes, at sixteen where two grids meet. A pixel in a gap l
 as the picture, and as dear in every scene. In the first 300 pictures after loading all of it together
 adds 3.0 ms a frame at `low`, 4.3 at `medium` and 6.8 at `high` in a furnished room, 2.5, 3.5 and 4.7 in a kitchen, and 4.5,
 5.7 and 7.7 where four figures stand in the room (a Radeon RX 6800M at 1920x1080). About a quarter of that is the learning,
-and goes once the light has settled. A Mac's built-in graphics pay clearly more.
+and goes once the light has settled. An Apple M5, whose graphics are built into the processor, pays clearly more: at `medium` and
+1920x1080 the light's own passes take about two thirds of a picture's time in the furnished room (9 to 10 of 13 to 15 ms) and five
+sixths in the kitchen (9 to 13 of 10 to 15 ms), walking and standing.
 On the processor what moves counts, not what is there: ten thousand things that stand still
 cost next to nothing, and most of what five hundred moving ones cost goes to finding out which
 probes they light.
