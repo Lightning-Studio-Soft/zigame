@@ -385,9 +385,17 @@ fn probe_far_inside(place: vec3<f32>, normal: vec3<f32>, leaves: vec3<f32>) -> b
     return contact.eye.w <= 0.5 && trace_closest_out(leaves, -place / far, max(along, PROBE_FAR_LONG)).behind;
 }
 
-// Whether `inner` is in a twig or a bar: something slim along `normal` and to one side as well. A board, a deck or a lamp panel isn't.
+// Whether a thing gives light of its own, by its material and without the picture on it.
+fn probe_far_glows(instance: u32) -> bool {
+    let record = instance * TRACE_INSTANCE_WORDS;
+    return (trace_world[record + 3u].w & TRACE_UNLIT) != 0u || any(bitcast<vec3<f32>>(trace_world[record + 5u].xyz) > vec3<f32>(0.0));
+}
+
+// Whether `inner` is in a twig or a bar: something slim along `normal` and to one side as well. A board, a deck or a lamp panel isn't,
+// and nothing that glows is: a tube under a ceiling has the same gap over it as a panel.
 fn probe_far_slim(inner: vec3<f32>, normal: vec3<f32>) -> bool {
-    if (!trace_closest_out(inner, normal, PROBE_FAR_SLIM).behind) {
+    let over = trace_closest_out(inner, normal, PROBE_FAR_SLIM);
+    if (!over.behind || probe_far_glows(over.instance)) {
         return false;
     }
     var side = normalize(cross(normal, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal.y) > 0.75)));
@@ -403,8 +411,8 @@ fn probe_far_slim(inner: vec3<f32>, normal: vec3<f32>) -> bool {
 
 // Where the rays of a place begin, and in .w whether they do. The next bar of a fence far away, or the next twig of a tree, is closer than the
 // centimetres they begin off a surface, and its side had none of its light. So there they begin closer. ⚠ Not in a house or a deck over its
-// lawn: there that is the gap under it. Nor in a lamp panel flat under a ceiling: that gap has so much light that the ceiling around the lamp
-// was white after a turn.
+// lawn: there that is the gap under it. Nor in a lamp right under a ceiling: that gap has so much light that the ceiling around the lamp was
+// white after a turn.
 fn probe_far_begins(place: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     let leaves = probe_far_leaves(place, normal);
     if (!probe_far_inside(place, normal, leaves)) {

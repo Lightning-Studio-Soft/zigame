@@ -1186,8 +1186,18 @@ fn lawnBefore(now: *Live, size: [2]u32) !f64 {
     return sum;
 }
 
-/// A garage with a lamp a centimetre under its ceiling.
+/// Five garages with a lamp a centimetre under each ceiling.
 fn lampsUnderCeilings(now: *Live, quality: Quality) !void {
+    try garagesWith(now, quality, .{ 0.3, 0.3 }, .{ 0.3, 0.3 });
+}
+
+/// Those with a tube ten centimetres wide in place of the lamp, one across its garage and the next along it.
+fn tubesUnderCeilings(now: *Live, quality: Quality) !void {
+    try garagesWith(now, quality, .{ 0.6, 0.05 }, .{ 0.05, 0.6 });
+}
+
+/// `even` and `odd` are half as wide and as deep as the lamps of every other garage.
+fn garagesWith(now: *Live, quality: Quality, even: [2]f32, odd: [2]f32) !void {
     const plaster = live_tests.painted(.{ 0.82, 0.8, 0.76 }, 0.95);
     var panel = live_tests.painted(.{ 0.8, 0.8, 0.8 }, 0.9);
     panel.emissive = .{ 1, 0.93, 0.82, 1 };
@@ -1199,7 +1209,8 @@ fn lampsUnderCeilings(now: *Live, quality: Quality) !void {
         _ = try now.build(.{ x + 1.6, 0, -6.2 }, .{ x + 1.8, 2.4, 0 }, plaster);
         _ = try now.build(.{ x - 1.6, 0, -6.2 }, .{ x + 1.6, 2.4, -6 }, plaster);
         _ = try now.build(.{ x - 1.8, 2.4, -6.2 }, .{ x + 1.8, 2.6, 0 }, plaster);
-        _ = try now.build(.{ x - 0.3, 2.35, -3.3 }, .{ x + 0.3, 2.39, -2.7 }, panel);
+        const half = if (number % 2 == 0) even else odd;
+        _ = try now.build(.{ x - half[0], 2.35, -3 - half[1] }, .{ x + half[0], 2.39, -3 + half[1] }, panel);
     }
     // One that has none is given a sun.
     const sun = try now.world.createEntity();
@@ -1241,6 +1252,59 @@ test "light_far: no light comes and goes in garages with a lamp right under the 
         const told = .{ quality, most };
         lab.say(said, told);
         if (most <= 10) continue;
+        std.debug.print(said, told);
+        good = false;
+    }
+    try testing.expect(good);
+}
+
+test "light_far: the ceiling around a slim lamp isn't white after a turn" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // A centimetre over a tube the ceiling has a hundred times the light it has beside it. The rays of a place there begin in the tube and are
+    // left out, but beside a twig or a bar they begin closer, and with those the tube was half as long again.
+    const size = [2]u32{ 1280, 720 };
+    const eye = [3]f32{ 0, 1, 20 };
+    const high = @tan(math.toRadians(16.0));
+    var good = true;
+    for ([_]Quality{ .low, .medium }) |quality| {
+        const away = world_renderer.EntityCamera.lookingAt(math.vec3(eye[0], eye[1], eye[2]), math.vec3(400, eye[1], eye[2]));
+        const now = try Both.view(tubesUnderCeilings, quality, size, away);
+        defer now.deinit();
+        now.from = .lookingAt(math.vec3(eye[0], eye[1], eye[2]), math.vec3(eye[0], eye[1], -400));
+        now.from.fov_y = math.toRadians(32.0);
+        try now.frames(30);
+        const picture = try now.shown();
+        defer allocator.free(picture);
+        // What is bright and farther than three pixels from the lamps.
+        var white: usize = 0;
+        for (0..size[1]) |y| for (0..size[0]) |x| {
+            if (Both.grey(picture, y * size[0] + x) < 160) continue;
+            const is_lamp = for (0..5) |number| {
+                const middle = 5 * @as(f32, @floatFromInt(number)) - 10;
+                const half: [2]f32 = if (number % 2 == 0) .{ 0.6, 0.05 } else .{ 0.05, 0.6 };
+                var least: [2]f32 = @splat(1e9);
+                var most: [2]f32 = @splat(-1e9);
+                for (0..8) |corner| {
+                    const ahead = eye[2] + 3 + if (corner & 1 == 0) half[1] else -half[1];
+                    const at = [2]f32{
+                        (0.5 + (middle + (if (corner & 2 == 0) half[0] else -half[0]) - eye[0]) / ahead / (2 * high) * 720 / 1280) * 1280,
+                        (0.5 - ((if (corner & 4 == 0) @as(f32, 2.35) else 2.39) - eye[1]) / ahead / (2 * high)) * 720,
+                    };
+                    for (0..2) |axis| {
+                        least[axis] = @min(least[axis], at[axis]);
+                        most[axis] = @max(most[axis], at[axis]);
+                    }
+                }
+                const pixel = [2]f32{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+                if (pixel[0] > least[0] - 3 and pixel[0] < most[0] + 3 and pixel[1] > least[1] - 3 and pixel[1] < most[1] + 3) break true;
+            } else false;
+            white += @intFromBool(!is_lamp);
+        };
+        try lab.showPictures("tubes", size[0], size[1], &.{picture});
+        const said = "tubes under ceilings {t}: {d} pixels beside them are white\n";
+        const told = .{ quality, white };
+        lab.say(said, told);
+        if (white <= 10) continue;
         std.debug.print(said, told);
         good = false;
     }

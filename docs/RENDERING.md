@@ -5673,8 +5673,8 @@ is the same as if every texel asked**, and four things see to that:
   is asked in every picture. Asked only of what is new or shows more than 25 cm of its surface, a fence of slats three
   centimetres apart had brown stripes for whoever stood 20 metres before it: the side of a slat sent its rays out of the next
   one. Beside something that narrow, a slat or a twig, up to 15 cm, they begin at a quarter of that way (`probe_far_begins`):
-  all of the fence would have the light of others. Not beside what is only thin. Under a deck that would be the gap over the
-  lawn, and over a lamp panel the gap to its ceiling, which was white around it after a turn.
+  all of the fence would have the light of others. Not beside what is only thin: under a deck that would be the gap over the
+  lawn. Nor beside what glows, however slim: over a lamp that is the gap to its ceiling, which was white around it after a turn.
 
 ### The shade where things touch
 
