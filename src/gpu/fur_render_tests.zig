@@ -191,6 +191,96 @@ test "Fur stands in the shadow of what hangs over it, under a hard sun and a sof
     };
 }
 
+test "Fur that is turned from the sun has none of it, and the light ends without an edge" {
+    // The underside of a jaw was as bright as its sunny side, up to 33 degrees past the line where the skin turns away, and there it broke off.
+    const device = try headless.sharedDevice();
+    const eye = math.vec3(0, 1, 2.4);
+    const middle = math.vec3(0, 1, 0);
+    const radius = 0.5;
+    var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer painter.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    const ball = try world.createEntity();
+    try world.setComponent(ball, components.Transform, .{ .position = middle });
+    var mesh: components.MeshRenderer = .{};
+    mesh.setMesh("sphere");
+    try world.setComponent(ball, components.MeshRenderer, mesh);
+    const sun = try world.createEntity();
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2.5, .cast_shadows = true });
+    // From the side and low, from the front and high as over a jaw, and half behind the ball.
+    const suns = [_]math.Vec{ math.vec3(0.97, 0.17, 0.17), math.vec3(0.45, 0.77, 0.45), math.vec3(0.71, 0.57, -0.41) };
+    var good = true;
+    // What the sun adds where it falls straight on the coat. The one behind the ball lights none of what is seen that well.
+    var full: f32 = 0;
+    for ([_]f32{ 0.01, 0.07 }) |length| for (suns, 0..) |toward, which| {
+        const to_sun = math.normalize3(toward);
+        try world.setComponent(ball, components.Fur, .{ .length = length, .gravity = 0 });
+        try world.setComponent(sun, components.Transform, .{ .rotation = @import("../environment/presets.zig").rotationToward(-to_sun) });
+        var pictures: [2][]u8 = undefined;
+        for (&pictures, [_]f32{ 2.5, 0 }) |*picture, intensity| {
+            world.getComponentMut(sun, components.LightComponent).?.intensity = intensity;
+            picture.* = try frame(device, &painter, &world);
+        }
+        defer for (pictures) |picture| allocator.free(picture);
+        // How much the sun adds, by how far the skin faces it: the sine, in steps of a twentieth.
+        var sums: [40]f32 = @splat(0);
+        var seen: [40]f32 = @splat(0);
+        for (0..side) |y| for (0..side) |x| {
+            const wide = 2.0 * @tan(math.toRadians(27.5)) / @as(f32, side);
+            const way = math.normalize3(math.vec3((@as(f32, @floatFromInt(x)) + 0.5 - side / 2) * wide, (side / 2 - @as(f32, @floatFromInt(y)) - 0.5) * wide, -1));
+            const from = eye - middle;
+            const half = math.dot3(from, way)[0];
+            const under = half * half - math.dot3(from, from)[0] + radius * radius;
+            // Near the edge of the ball a pixel sees the hair of skin that lies behind it.
+            if (under < 0.15 * radius * radius) continue;
+            const normal = (from + way * @as(math.Vec, @splat(-half - @sqrt(under)))) * @as(math.Vec, @splat(1.0 / radius));
+            const bin: usize = @intFromFloat(std.math.clamp((math.dot3(normal, to_sun)[0] + 1) * 20, 0, 39));
+            const at = 4 * (y * side + x);
+            sums[bin] += @as(f32, @floatFromInt(pictures[0][at])) - @as(f32, @floatFromInt(pictures[1][at]));
+            seen[bin] += 1;
+        };
+        if (which == 0) {
+            full = 0;
+            for (sums[30..], seen[30..]) |sum, count| {
+                if (count >= 40) full = @max(full, sum / count);
+            }
+            try std.testing.expect(full > 60);
+        }
+        // So far round the body the light comes to hair that long (`turned` in `fur_light.wgsl`), further where one looks against it. Hair that is turned
+        // 24 degrees away takes none (`strand_light`).
+        const against = std.math.clamp(-to_sun[2], 0, 1);
+        const round = @min(3.5 * @sqrt(length) * (1 + 0.5 * against), 0.4);
+        var away: f32 = 0;
+        var fall: f32 = 0;
+        var last: ?f32 = null;
+        var edge: f32 = 0;
+        for (sums, seen, 0..) |sum, count, bin| {
+            if (count < 40) {
+                last = null;
+                continue;
+            }
+            const share = sum / count / full;
+            const faces = (@as(f32, @floatFromInt(bin)) + 1) / 20 - 1;
+            if (faces < -round) away = @max(away, share);
+            if (bin == 19) edge = share;
+            if (last) |before| fall = @max(fall, share - before);
+            last = share;
+            if (@import("render_test_support.zig").printMode()) std.debug.print(" {d:.2}:{d:.2}", .{ faces, share });
+        }
+        if (@import("render_test_support.zig").printMode()) std.debug.print("\nFur {d} m, sun {d}: turned away {d:.2}, steepest fall in a twentieth {d:.2}, at the edge {d:.2}\n", .{ length, which, away, fall, edge });
+        // Long hair at the edge stands in the light: that is the bright rim against the sun.
+        const least: f32 = if (length > 0.05) 0.4 else 0;
+        // Short hair there is on its way into the dark.
+        const most: f32 = if (length > 0.05) 1 else 0.5;
+        if (!(away <= 0.07 and fall <= 0.25 and edge >= least and edge <= most)) {
+            std.debug.print("hair of {d} m under sun {d}: {d:.2} of the light where the skin is turned well away, it falls by {d:.2} in a twentieth, and at the edge {d:.2} is left\n", .{ length, which, away, fall, edge });
+            good = false;
+        }
+    };
+    try std.testing.expect(good);
+}
+
 test "Fur pictures are independent for two wearers even at identical paths" {
     const device = try headless.sharedDevice();
     var painter = renderer.WorldRenderer.init(allocator, device.device, device.queue);

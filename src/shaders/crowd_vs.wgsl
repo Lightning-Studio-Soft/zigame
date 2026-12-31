@@ -327,6 +327,7 @@ fn fs_impostor(in: ImpostorOut) -> @location(0) vec4<f32> {
     }
     let surface = impostor_surface(in, texel, look);
     sun_see(surface.world_normal, surface.world_position, in.clip_position.xy, sun_tent_of(surface.style), surface.receive_shadows > 0.5 && surface.unlit <= 0.5);
+    toon_see(surface);
     let shaded = shade(surface);
     var color = shaded.color;
     if (!shaded.unlit) {
@@ -357,6 +358,7 @@ fn fs_impostor_hdr(in: ImpostorOut) -> @location(0) vec4<f32> {
     }
     let surface = impostor_surface(in, texel, look);
     sun_see(surface.world_normal, surface.world_position, in.clip_position.xy, sun_tent_of(surface.style), surface.receive_shadows > 0.5 && surface.unlit <= 0.5);
+    toon_see(surface);
     let shaded = shade(surface);
     var color = shaded.color;
     if (shaded.fog > 0.0) {

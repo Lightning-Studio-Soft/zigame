@@ -239,12 +239,18 @@ jobs:
           OWN: ${{ needs.changes.outputs.near_own }}
         run: |
           printf '%s\n' "$OWN" > "$RUNNER_TEMP/own.txt"
+          mkdir "$RUNNER_TEMP/shaders" && export ZIGAME_SHADER_TEXTS="$RUNNER_TEMP/shaders"
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
           bash tools/ci/retry.sh --hang-after 1500 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-planned -Dtest-own="$RUNNER_TEMP/own.txt" -Dtest-own-seconds=240 -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
         run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times" 25 "$RUNNER_TEMP/own.txt"
+
+      # wgpu-native takes shaders that a browser refuses (docs/WEB.md -> "Shaders").
+      - name: The shaders these tests drew with, read by Chrome
+        timeout-minutes: 5
+        run: node tools/web/shader_check.mjs "$RUNNER_TEMP/shaders"
 
   # Everything else a change can need, on Linux, what fails most often first. It saves Linux's build
   # cache, so on the runs that save it (tools/ci/modes.sh) it builds all of this.
@@ -543,7 +549,9 @@ jobs:
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=24 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: |
+          mkdir "$RUNNER_TEMP/shaders" && export ZIGAME_SHADER_TEXTS="$RUNNER_TEMP/shaders"
+          bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=24 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       # Every test's time, and the test a shard was in if it was stopped (tools/ci/test_times.sh).
       - name: Test times
@@ -558,14 +566,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shaders-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/shaders
+          retention-days: 1
+
+  # Every shader the GPU tier drew with, read by a real browser: wgpu-native takes some that Chrome
+  # refuses, and then a web game shows nothing (docs/WEB.md -> "Shaders").
+  shaders:
+    name: gpu ubuntu shaders
+    needs: [changes, gpu-linux]
+    if: ${{ !cancelled() && needs.changes.outputs.gpu == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Chrome finds no adapter without them, not even its own software one.
+      - name: Mesa's software Vulkan driver (lavapipe)
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: shaders-*
+          path: ${{ runner.temp }}/shaders
+          merge-multiple: true
+      # A part that failed leaves out what only its tests draw with.
+      - run: node tools/web/shader_check.mjs "$RUNNER_TEMP/shaders" ${{ needs.gpu-linux.result == 'success' && '--every' || '' }}
+
   # WARP draws about eight times slower than lavapipe, so on Windows a run by hand runs one job of
   # the tier's tests whose code is Windows' own (tools/ci/gpu-windows-own.txt), in Windows' own
   # windows; the nightly run, and a run by hand with `windows_full`, run all of the tier in ten jobs
   # of three shards, dealt by what each file costs on WARP (tools/test_runner/slow-tests-warp.tsv),
   # with SDL's offscreen driver, as on Linux. Three shards, not four: four ran a runner out of
-  # memory. The slowest job is the one with gpu.d3d12_fxc_pipelines_tests, a single file that
-  # takes about two hours there with its compiling, and longer with every new shader: hence the time
-  # limit of four and a half hours.
+  # memory. A file is never split, so a job takes at least as long as its heaviest one, up to an hour
+  # there: hence a file for each of the renderer's kinds of shaders (gpu.d3d12_fxc_*_tests). The
+  # longest job takes about two hours with its compiling, and the time limit is twice that.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
@@ -775,7 +815,7 @@ jobs:
   # each system's lists of tests, and Linux starts no program with a variable of 128 KB or more.
   ubuntu-latest:
     name: ubuntu-latest
-    needs: [changes, near, linux, core-linux, gpu-linux, fuzz]
+    needs: [changes, near, linux, core-linux, gpu-linux, shaders, fuzz]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

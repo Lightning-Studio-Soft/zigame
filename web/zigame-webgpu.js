@@ -708,14 +708,15 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
     wgpuAdapterRelease: release,
     wgpuAdapterGetInfo(adapterHandle, info) {
       const L = layout.WGPUAdapterInfo;
-      const source = get(adapterHandle).info ?? {};
+      const adapter = get(adapterHandle);
+      const source = adapter.info ?? {};
       for (const field of ["vendor", "architecture", "device", "description"]) {
         const string = writeString(source[field] ?? "");
         setU32(info + L[field], string.address);
         setU32(info + L[field] + 4, string.length);
       }
       setU32(info + L.backendType, K.WGPUBackendType_WebGPU);
-      setU32(info + L.adapterType, source.isFallbackAdapter ? K.WGPUAdapterType_CPU : K.WGPUAdapterType_Unknown);
+      setU32(info + L.adapterType, source.isFallbackAdapter ?? adapter.isFallbackAdapter ? K.WGPUAdapterType_CPU : K.WGPUAdapterType_Unknown);
       setU32(info + L.vendorID, 0);
       setU32(info + L.deviceID, 0);
       setU32(info + L.subgroupMinSize, source.subgroupMinSize ?? 0);

@@ -1525,7 +1525,7 @@ test "a game's shader that asks the sun several times, for its own place and for
     // And as water has it: the light on its surface and on its bed.
     try files.dir.writeFile(std.testing.io, .{ .sub_path = "assets/water.wgsl", .data = start ++ "return vec4<f32>(0.5 * (direct_light(in) + direct_light(bed)), 1.0); }\n" });
     // Twice for its own, once lit by the engine. That compiler has it right until light bounces: then the floor had no sun.
-    try files.dir.writeFile(std.testing.io, .{ .sub_path = "assets/sides.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { if (in.world_position.x > 0.0) { return vec4<f32>(direct_light(in), 1.0); } return vec4<f32>(0.5 * pbr_lighting(in), 1.0); }\n" });
+    try files.dir.writeFile(std.testing.io, .{ .sub_path = "assets/sides.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { if (in.world_position.x > 0.0) { return vec4<f32>(direct_light(in), 1.0); } return vec4<f32>(0.5 * pbr_lighting(in), 1.0); } // not for a browser: it reads textures after a branch\n" });
     // And twice, with the film that rain leaves as a third: that floor was black.
     try files.dir.writeFile(std.testing.io, .{ .sub_path = "assets/looks.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { var t = in; t.base_color *= 0.5; return vec4<f32>(0.5 * (pbr_lighting(in) + pbr_lighting(t)), 1.0); }\n" });
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;

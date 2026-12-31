@@ -41,6 +41,7 @@ pub const gpu = struct {
     pub const hud_dvui = @import("gpu/hud_dvui.zig");
     pub const model_views = @import("gpu/model_views.zig");
     pub const surface_format = @import("gpu/surface_format.zig");
+    pub const adapter_class = @import("gpu/adapter_class.zig");
     pub const surface_present = @import("gpu/surface_present.zig");
     pub const submit = @import("gpu/submit.zig");
 

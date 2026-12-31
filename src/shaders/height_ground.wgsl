@@ -368,6 +368,7 @@ fn fs_ground(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
     }
     sun_normal_see(surf.world_normal, surf.world_position);
     sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
+    toon_see(surf);
     let shaded = shade_ground(surf);
     var color = shaded.color;
     if (!shaded.unlit) {
@@ -392,6 +393,7 @@ fn fs_ground_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
     }
     sun_normal_see(surf.world_normal, surf.world_position);
     sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
+    toon_see(surf);
     let shaded = shade_ground(surf);
     var color = shaded.color;
     if (shaded.fog > 0.0) {

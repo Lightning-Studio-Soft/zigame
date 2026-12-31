@@ -133,8 +133,8 @@ test "the cascade window is snapped to whole texels" {
     const sphere = shadow.frustumSphere(camera.inv_view_proj, shadow.splitDepthNdc(camera, constants.SUN_SHADOW_DISTANCE));
     const sun = shadow.buildSunShadow(sandbox_sun_dir, sphere, constants.CSM_CASCADE_SIZE);
 
-    // The window's centre is `floor(centre / texel) * texel` in light space, so the
-    // sphere centre sits between zero and one texel to the right of it. Without the
+    // The window's centre is every second texel in light space, so the sphere centre
+    // is a texel from it at the most. Without the
     // snap that offset would be an arbitrary fraction that changes every frame, and
     // every shadow edge would shimmer as the camera moves.
     const radius = sun.texel_world * @as(f32, @floatFromInt(constants.CSM_CASCADE_SIZE)) / 2.0;
@@ -154,6 +154,21 @@ test "visual quality: sun shadow texels stay anchored to world space as the came
     inline for (0..2) |axis| {
         const pixels = (after[axis] - before[axis]) * 1024;
         try std.testing.expectApproxEqAbs(@round(pixels), pixels, 0.001);
+    }
+}
+
+test "the texels of a map half as wide stay anchored too, wherever the window is" {
+    const first = shadow.buildSunShadow(sandbox_sun_dir, .{ .center = math.vec3(0, 0, 0), .radius = 20 }, 4096);
+    const point = math.vec3(1, 0, -1);
+    const before = projectIntoSun(first, point);
+    for (1..40) |step| {
+        const away = first.texel_world * 0.61 * @as(f32, @floatFromInt(step));
+        const next = shadow.buildSunShadow(sandbox_sun_dir, .{ .center = math.vec3(away, 0, -0.7 * away), .radius = 20 }, 4096);
+        const after = projectIntoSun(next, point);
+        inline for (0..2) |axis| {
+            const pixels = (after[axis] - before[axis]) * 1024;
+            try std.testing.expectApproxEqAbs(@round(pixels), pixels, 0.01);
+        }
     }
 }
 

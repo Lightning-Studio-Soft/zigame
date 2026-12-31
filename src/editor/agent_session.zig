@@ -280,6 +280,11 @@ pub const AgentSession = struct {
     /// **`--dangerously-skip-permissions`** for this run, from
     /// `Options.skip_permissions`; Turn off clears it. Never written down.
     session_bypass: std.atomic.Value(bool) = .init(false),
+    /// **The person picked Ask first, and the file does not say so yet**: this
+    /// run asks all the same. Another zigame was writing the file, and a later
+    /// frame does it (`saveAsksFirst`), or it cannot be written.
+    asks_first: std.atomic.Value(bool) = .init(false),
+    saves_asks_first: bool = false,
     /// **Whether every permission prompt is skipped right now**: a
     /// trusted project with the person's switch on, or this run's flag — as
     /// `refreshPolicy` last read it. The composer's agent pill and
@@ -522,6 +527,7 @@ pub const AgentSession = struct {
     pub fn destroy(self: *AgentSession) void {
         _ = self.stopTurbo();
         self.stop();
+        self.saveAsksFirst(true);
         self.host.destroy();
         self.dropClaudeSettings();
         if (self.claude_settings_folder) |folder| self.allocator.free(folder);
@@ -585,6 +591,7 @@ pub const AgentSession = struct {
         const generation = permissions.generation();
         self.approvals_mutex.lockUncancelable(self.storeIo());
         var fresh = permissions.policyIn(self.allocator, self.storeIo(), self.permissions_file, self.project.root);
+        if (self.asks_first.load(.acquire)) fresh.bypass = false;
         std.mem.swap(permissions.Policy, &self.policy, &fresh);
         self.policy_generation = generation;
         self.approvals_mutex.unlock(self.storeIo());
@@ -612,15 +619,33 @@ pub const AgentSession = struct {
     /// **Turn off** (the agent picker's Ask first): this run's flag and the
     /// project's switch both. The next prompt asks; a running CLI started in
     /// its no-ask mode is restarted on its conversation once its turn ends
-    /// (`followPermissions`).
-    pub fn turnOffBypass(self: *AgentSession) void {
+    /// (`followPermissions`). Whether that is in the file, comes into it on a
+    /// later frame, or holds for this run alone.
+    pub fn turnOffBypass(self: *AgentSession) enum { saved, later, this_run } {
         self.session_bypass.store(false, .release);
-        if (self.permissions_file) |file| {
-            permissions.setBypassIn(self.allocator, self.storeIo(), file, self.project.root, false) catch |err|
-                log.warn("the switch to skip every prompt was not turned off in {s} ({s}); this run asks again all the same", .{ file, @errorName(err) });
-        }
+        // Whatever the file says, for the bridge's thread too.
+        self.asks_first.store(true, .release);
+        self.saves_asks_first = true;
+        self.saveAsksFirst(false);
         self.refreshPolicy();
         log.info("every permission prompt asks again in this project", .{});
+        if (!self.asks_first.load(.acquire)) return .saved;
+        return if (self.saves_asks_first) .later else .this_run;
+    }
+
+    /// Ask first goes into the file, unless it is in it. Only the `last` time waits for another zigame that is writing.
+    fn saveAsksFirst(self: *AgentSession, last: bool) void {
+        if (!self.saves_asks_first) return;
+        if (self.permissions_file) |file| {
+            const written = if (last) permissions.setBypassIn(self.allocator, self.storeIo(), file, self.project.root, false) else permissions.setBypassNow(self.allocator, self.storeIo(), file, self.project.root, false);
+            written catch |err| {
+                if (err == error.AnotherZigameIsWriting and !last) return;
+                self.saves_asks_first = false;
+                return log.warn("the switch to skip every prompt was not turned off in {s} ({s}); only this run asks again", .{ file, @errorName(err) });
+            };
+        }
+        self.saves_asks_first = false;
+        self.asks_first.store(false, .release);
     }
 
     /// What a CLI is started with: whether every prompt is skipped, and what
@@ -646,6 +671,7 @@ pub const AgentSession = struct {
     /// list. A change made by another process is read at the next spawn and
     /// turn, and by the bridge at the next prompt.
     pub fn followPermissions(self: *AgentSession, busy: bool) void {
+        self.saveAsksFirst(false);
         if (permissions.generation() != self.policy_generation) self.refreshPolicy() else self.updateBypassShown();
         if (busy or !self.isRunning()) return;
         if (self.policySignature() == self.spawned_policy) return;
@@ -701,6 +727,8 @@ pub const AgentSession = struct {
     /// itself, the plan card and a question are never skipped
     /// (`permissions.skippable`). One read of the file. Thread-safe.
     fn storeAnswer(self: *AgentSession, key: permissions.Key) StoreAnswer {
+        // Read before the file, which says so once this is over.
+        const asks_first = self.asks_first.load(.acquire);
         self.approvals_mutex.lockUncancelable(self.storeIo());
         defer self.approvals_mutex.unlock(self.storeIo());
         var switched = false;
@@ -712,7 +740,7 @@ pub const AgentSession = struct {
                 .allow => return .allow,
                 .ask => {},
             }
-            switched = store.bypass(self.project.root);
+            switched = !asks_first and store.bypass(self.project.root);
         }
         if (permissions.isRememberable(key)) for (self.session_allowed.items) |remembered| {
             if (!std.mem.eql(u8, remembered.tool, key.tool)) continue;

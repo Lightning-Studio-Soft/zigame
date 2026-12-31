@@ -72,22 +72,17 @@ fn water_near() -> f32 {
     return 2.0 + water_data.size.y / 70.0;
 }
 
-/// The plane that what the picture shows at `uv` lies in: .xyz the way it looks, .w how far
-/// along that it is. From places a few pixels off to both sides and up, so that what begins
-/// there counts with it: a rock is steeper than floor (.y under 0.8), and so is what lies right
-/// beside one. What is over `at` looks nowhere.
-fn water_floor_plane(uv: vec2<f32>, at: vec3<f32>) -> vec4<f32> {
+/// The plane that `place` lies in, which the picture shows at `uv`: .xyz the way it looks, .w how
+/// far along that it is. From places a few pixels off to both sides, `left` and `right`, and up,
+/// so that what begins there counts with it: a rock is steeper than floor (.y under 0.8), and so
+/// is what lies right beside one. What is over `at` looks nowhere.
+fn water_floor_plane(uv: vec2<f32>, place: vec3<f32>, at: vec3<f32>, left: ptr<function, vec3<f32>>, right: ptr<function, vec3<f32>>) -> vec4<f32> {
     let pixels = water_near() * water_data.size.zw;
-    let aside = vec2<f32>(pixels.x, 0.0);
-    let place = water_floor(uv).xyz;
+    *left = water_floor(uv - vec2<f32>(pixels.x, 0.0)).xyz;
+    *right = water_floor(uv + vec2<f32>(pixels.x, 0.0)).xyz;
     let over = water_floor(uv - vec2<f32>(0.0, pixels.y)).xyz - place;
-    let looks = normalize(cross(water_floor(uv + aside).xyz - water_floor(uv - aside).xyz, over));
+    let looks = normalize(cross(*right - *left, over));
     return vec4<f32>(looks, dot(looks, place)) * select(1.0, 0.0, place.y >= at.y + 0.01);
-}
-
-/// Whether the picture shows at `uv` floor as deep as `end`, where a ray from `at` ends.
-fn water_like(uv: vec2<f32>, at: vec3<f32>, end: vec3<f32>) -> bool {
-    return abs(water_floor(uv).y - end.y) <= 0.25 * (at.y - end.y) && water_floor_plane(uv, at).y >= 0.8;
 }
 
 /// Whether a ray from `at` to `end` stays before the side of what the picture shows at `uv`:
@@ -152,7 +147,8 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
     var uv = screen;
     var under = straight;
     var beside = vec4<f32>(0.0);
-    if (place.z > 0.05) {
+    // The least has the floor where it would be without the water, only darker.
+    if (WATER_DETAIL < 2u && place.z > 0.05) {
         // Where it ends if the floor is as deep there as straight ahead.
         let ends = place.xy;
         let near = water_even(max(dot(at - scene.camera_pos, water_data.forward.xyz), 1e-3));
@@ -279,9 +275,12 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
             var lies = vec4<f32>(0.0);
             var goes = select(0.0, max(seen_to, 0.5 * down / steepness), alone);
             var stands = alone;
+            var left = vec3<f32>(0.0);
+            var right = vec3<f32>(0.0);
             for (var i = select(0u, 1u, alone); i < 3u && (stands || lies.y < 0.8); i = i + 1u) {
                 stands = i > 0u;
-                let plane = water_floor_plane(begin + aside * ways[i], at);
+                let look = begin + aside * ways[i];
+                let plane = water_floor_plane(look, water_floor(look).xyz, at, &left, &right);
                 let to = (dot(plane.xyz, at) - plane.w) / max(-dot(plane.xyz, bent), 0.1);
                 if (plane.y >= 0.8 && to >= goes) {
                     lies = plane;
@@ -308,11 +307,19 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
             while (turn < 4u) {
                 let way = aside * ways[max(turn, 1u) - 1u];
                 let place = select(begin + way * look, uv, turn == 1u);
-                var like = turn == 0u || water_like(place, at, end);
-                for (var side = select(-1.0, 1.0, turn == 0u); side < 2.0 && like && sunny; side = side + 2.0) {
-                    // A few pixels to both sides: a shadow's edge is softer than one question tells.
-                    let beside_it = water_floor(place + vec2<f32>(side * water_near() * water_data.size.z, 0.0)).xyz;
-                    let lit = water_sun_past_things(select(beside_it, end + vec3<f32>(0.0, 0.03 * (at.y - end.y), 0.0), turn == 0u));
+                // As deep as the end, and as flat as floor.
+                var like = turn == 0u;
+                if (!like) {
+                    let there = water_floor(place).xyz;
+                    if (abs(there.y - end.y) <= 0.25 * (at.y - end.y)) {
+                        like = water_floor_plane(place, there, at, &left, &right).y >= 0.8;
+                    }
+                }
+                // And as much in the sun, a few pixels to both sides: a shadow's edge is softer than one
+                // question tells. First on the side that what hides the floor is on.
+                for (var i = select(0u, 1u, turn == 0u); i < 2u && like && sunny; i = i + 1u) {
+                    let beside_it = select(left, right, (i == 0u) == (way.x < 0.0));
+                    let lit = water_sun_past_things(select(beside_it, end + vec3<f32>(0.0, 0.03 * (at.y - end.y), 0.0), turn == 0u), false);
                     like = turn == 0u || abs(lit - sun) < 0.35;
                     sun = select(sun, lit, turn == 0u);
                 }
@@ -384,24 +391,33 @@ fn shade_water(in: Water, chop: vec3<f32>, waded: vec4<f32>) -> vec3<f32> {
 
     // The sun through the small waves, where it reaches the floor.
     if (water_data.sun.w >= 0.0 && water_data.sun.y > 0.05 && water_data.look.w * max(water_data.look.z, water_data.ripples.w) > 0.0 && under.w < 1.0) {
-        let into = refract(-water_data.sun.xyz, vec3<f32>(0.0, 1.0, 0.0), 1.0 / WATER_INDEX);
-        // Where the bent ray comes down, and not where the picture had it: near the
-        // picture's edge that is another place, and the pattern would be drawn out.
-        let floor_at = at + bent * (depth / steepness);
-        let came_in = floor_at - into * (depth / max(-into.y, 0.2));
-        let bright = water_caustics(floor_at.xz, depth, into, footprint) * water_rings_light(came_in, (1.0 - 1.0 / WATER_INDEX) * min(depth, 1.5));
-        let share = water_data.look.w * water_sun_at(under.xyz) * smoothstep(0.0, 0.1, depth) * exp(-depth / (water_data.color.w + 0.5));
-        seen = seen * max(1.0 + share * (bright - 1.0), 0.3);
+        let fades = water_data.look.w * smoothstep(0.0, 0.1, depth) * exp(-depth / (water_data.color.w + 0.5));
+        // Four times as bright at most: where that is no step of what the screen shows, the
+        // water having taken the rest, nothing is asked.
+        if (fades * max(left.r, max(left.g, left.b)) > 0.0003) {
+            let into = refract(-water_data.sun.xyz, vec3<f32>(0.0, 1.0, 0.0), 1.0 / WATER_INDEX);
+            // Where the bent ray comes down, and not where the picture had it: near the
+            // picture's edge that is another place, and the pattern would be drawn out.
+            let floor_at = at + bent * (depth / steepness);
+            let came_in = floor_at - into * (depth / max(-into.y, 0.2));
+            let bright = water_caustics(floor_at.xz, depth, into, footprint) * water_rings_light(came_in, (1.0 - 1.0 / WATER_INDEX) * min(depth, 1.5));
+            seen = seen * max(1.0 + fades * water_sun_at(under.xyz, false) * (bright - 1.0), 0.3);
+        }
     }
 
     // The surface: what the water itself scatters, and foam where there is some.
     let cover = max(water_shore(at.xz, down), min(waded.w, 1.0));
     let foam = water_foam_drawn(at.xz, cover, footprint);
     var own = water_lit(in, mix(water_data.color.rgb * (1.0 - left), WATER_FOAM_COLOR, foam), normal, mix(roughness, 0.9, foam));
-    if (foam < 0.9 && roughness < 0.45) {
+    // The sky and the light around it alone at the least.
+    if (WATER_DETAIL < 2u && foam < 0.9 && roughness < 0.45) {
         own.color = water_with_mirrored(in, normal, roughness, foam, own.color);
     }
-    let through = left * (1.0 - water_fresnel(max(dot(normal, view_dir), 0.0))) * (1.0 - foam);
+    // `left` again, written another way, and not kept while the lights are gone through: with
+    // three numbers more there a Radeon shades ten groups side by side, not twelve. It needs
+    // 119 registers with a hard sun and bounced light and one for scalars past 104, and 120 are
+    // the most that give twelve: count again after a change to this function (`RADV_DEBUG=nocache,shaderstats`).
+    let through = exp2(water_takes() * (-1.442695 * (depth / steepness))) * ((1.0 - water_fresnel(max(dot(normal, view_dir), 0.0))) * (1.0 - foam));
     return water_together(own, at, seen, through);
 }
 

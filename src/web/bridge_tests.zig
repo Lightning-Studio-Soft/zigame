@@ -125,6 +125,18 @@ test "a page has every WebGPU function that the engine calls in a browser" {
     try std.testing.expectEqual(@as(usize, 0), wrong);
 }
 
+test "whatever opens a device for a game says what it draws on" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    // Without that the engine asks a software driver for what it can't draw.
+    for ([_][]const u8{ "src/gpu/device.zig", "src/gpu/headless.zig", "src/web/canvas_view.zig" }) |path| {
+        const source = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, allocator, most_bytes);
+        defer allocator.free(source);
+        errdefer std.debug.print("{s} opens a device and never tells gpu/adapter_class.zig on what\n", .{path});
+        try std.testing.expect(std.mem.indexOf(u8, source, "wgpuAdapterRequestDevice(") != null);
+        try std.testing.expect(std.mem.indexOf(u8, source, "note(.{ .type = info.adapterType") != null or std.mem.indexOf(u8, source, "adapter_class.noteOf(adapter)") != null);
+    }
+}
+
 test "a call and a function of the page are known by how they are written" {
     var called: Names = .empty;
     defer free(&called);

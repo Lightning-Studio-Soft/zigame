@@ -222,7 +222,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.sees_through = false;
     self.outline_draws.clearRetainingCapacity();
     self.fur_draws.clearRetainingCapacity();
-    self.fur_cache.begin(world, self.assets.generation);
+    self.fur_cache.begin(self.allocator, world, self.assets.models_gone);
     const stores = Stores.of(world);
     self.surfaces.begin(world);
     self.decal_marks.clear();
@@ -231,6 +231,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     if (self.kept.ready) {
         try self.collectKept(arena, world, &stores, camera_pos);
     } else for (world.entitiesWith(components.MeshRenderer)) |entity| try self.collectEntity(arena, world, &stores, entity, camera_pos);
+    try dressWaiting(self, arena, world, &stores, camera_pos);
     // A morphed copy nobody drew this frame is released. Not by a probe's capture:
     // what it does not see, the frame after it may, coming from the copy's shape.
     if (!self.capturing) self.pruneMorphBuffers();
@@ -405,18 +406,28 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     // As wide on the screen wherever it stands.
     const line_width = if (outline) |line| line.effectiveWidth() else 0;
     const requested = if (fur != null and fur.?.active()) fur else null;
+    // Its coat has its turn (`dressWaiting`): it is made ready, and nothing is drawn of it now.
+    const dressing = self.fur_cache.turn == entity;
 
     if (Primitive.fromName(mesh_name)) |primitive| {
         const coat = if (requested != null and requested.?.part_len == 0) requested else null;
         if (requested != null and coat == null) warnFurPart(self, entity, mesh_name, requested.?.partName());
         const mesh = try self.meshBuffer(primitive);
+        if (dressing) {
+            if (coat) |active| _ = try dressFur(self, arena, world, entity, mesh, model, active, null, 0, primitive, null);
+            return;
+        }
         var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
         if (glow != 1) material.params.emissive *= math.splat(glow);
         self.stylizeMaterial(&material, overrides, face, head_model, flash, false);
         const bounds = self.mesh_bounds[@backingInt(primitive)];
         const padded = withFur(self.withLine(bounds, model, line_width), model, coat);
         const visibility = try self.pushDrawWithin(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, bounds, padded);
-        if (visibility != .culled) if (coat) |active| try pushFur(self, arena, world, entity, mesh, model, previous_model, active, null, 0, flags, .{ .primitive = primitive, .box = padded, .casts = renderer.cast_shadows, .visibility = visibility });
+        if (coat) |active| {
+            if (visibility != .culled) {
+                try pushFur(self, arena, world, entity, mesh, model, previous_model, active, null, 0, flags, .{ .primitive = primitive, .box = padded, .casts = renderer.cast_shadows, .visibility = visibility });
+            } else if (recorder == null) try self.fur_cache.wait(self.allocator, world, entity, active, mesh.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
+        }
         if (visibility == .drawn) {
             entity_triangles += meshTriangles(mesh.*);
             if (outline) |line| try self.pushOutline(mesh, model, previous_model, line, null, 0, fade);
@@ -506,6 +517,12 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             // draws through the unskinned pipeline at its rest pose —
             // the mesh's own vertex positions are already the bind pose.
             const animated = shared_buffer.skin_vertex_buffer != null and primitive.skin != null and plan != null;
+            if (dressing) {
+                const active = coat orelse continue;
+                const joint = if (animated) self.skinnedJointOffset(arena, ref.path, asset, primitive.skin.?, &plan.?, ik) else null;
+                _ = try dressFur(self, arena, world, entity, shared_buffer, placed, active, if (joint != null) shared_buffer.skin_vertex_buffer else null, joint orelse 0, null, primitive.mesh);
+                continue;
+            }
             // Where it is, in whatever pose: nobody sees it, nor its shadow,
             // and it is neither posed nor morphed (docs/RENDERING.md →
             // "Unseen characters").
@@ -522,6 +539,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                     _ = try self.partsOf(entity, primitive_index, shared_buffer, if (detailed) box else null, placed, fade);
                     self.askTextures(shared_buffer, &material, placed, bounds, false);
                     if (morphs) self.motion.noteUnseen(self, .{ .shape = .morph, .entity = entity, .part = @intCast(primitive_index) });
+                    if (coat) |active| try self.fur_cache.wait(self.allocator, world, entity, active, shared_buffer.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
                     continue;
                 }
             }
@@ -553,7 +571,11 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             for (parts.meshes[0..parts.len], parts.fades[0..parts.len], 0..) |*part, part_fade, part_index| {
                 const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade, .receiver = receiver };
                 const visibility = try self.pushDrawWithin(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, box, withFur(bounds, placed, coat));
-                if (visibility != .culled) if (coat) |active| try pushFur(self, arena, world, entity, part, placed, placed_previous, active, skin_vertex_buffer, skinned_offset orelse 0, part_flags, .{ .mesh = primitive.mesh, .box = withFur(bounds, placed, coat), .casts = renderer.cast_shadows and parts.casts(part_index), .visibility = visibility });
+                if (coat) |active| {
+                    if (visibility != .culled) {
+                        try pushFur(self, arena, world, entity, part, placed, placed_previous, active, skin_vertex_buffer, skinned_offset orelse 0, part_flags, .{ .mesh = primitive.mesh, .box = withFur(bounds, placed, coat), .casts = renderer.cast_shadows and parts.casts(part_index), .visibility = visibility });
+                    } else if (recorder == null) try self.fur_cache.wait(self.allocator, world, entity, active, part.outline_normal_buffer, math.length3(model[3] - camera_pos)[0]);
+                }
                 if (visibility == .drawn) {
                     entity_triangles += meshTriangles(part.*);
                     if (outline) |line| try self.pushOutline(part, placed, placed_previous, line, skin_vertex_buffer, skinned_offset orelse 0, part_fade);
@@ -1193,10 +1215,50 @@ const FurPart = struct {
     visibility: culling.Visibility,
 };
 
+/// How long a unit is in the space `matrix` leads to.
+fn basis(matrix: Mat) f32 {
+    return (math.length3(matrix[0])[0] + math.length3(matrix[1])[0] + math.length3(matrix[2])[0]) / 3;
+}
+
+/// How long the coats that nobody sees may hold up a world's first picture: whoever presses Play waits for it.
+const dress_at_first = 60 * std.time.ns_per_ms;
+
+/// Make coats ready that wait out of view, the nearest first: for a while in a world's first picture, then one a picture. The clock only says when a
+/// coat's buffers are made, and no picture shows that.
+fn dressWaiting(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, stores: *const Stores, camera_pos: Vec) !void {
+    const cache = &self.fur_cache;
+    const Waiting = @TypeOf(cache.*).Waiting;
+    std.mem.sort(Waiting, cache.waiting.items, {}, Waiting.isNearer);
+    defer cache.turn = null;
+    const io = @import("../util/blocking_io.zig").io();
+    const from = std.Io.Timestamp.now(io, .awake).nanoseconds;
+    for (cache.waiting.items) |one| {
+        cache.turn = one.id;
+        try collectEntity(self, arena, world, stores, one.id, camera_pos);
+        if (!cache.first or std.Io.Timestamp.now(io, .awake).nanoseconds - from > dress_at_first) return;
+    }
+}
+
+/// Have what a coat needs before it is drawn over one mesh: its maps, its undercoat, and the edges of its map, which it returns. Null: it has none.
+fn dressFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, entity: Entity, mesh: *const forward.MeshBuffer, model: Mat, coat: *const components.Fur, skin: ?wgpu.WGPUBuffer, joint: u32, primitive: ?Primitive, cpu: ?@import("../scene/mesh/mesh.zig").Mesh) !?wgpu.WGPUBuffer {
+    const normals = mesh.outline_normal_buffer orelse return null;
+    if (self.fur_cache.turn == entity and self.fur_cache.isPainted(world, entity, coat)) {
+        _ = try self.fur_cache.placesOf(self, arena, .{ .hull = normals, .primitive = primitive, .mesh = cpu });
+        return try self.fur_cache.neighbours(self, arena, normals, primitive, cpu);
+    }
+    const maps = try self.fur_cache.pictures(self, world, entity, coat) orelse return null;
+    var scale = basis(model);
+    if (skin != null) for (self.joint_uploads.items) |*upload| if (upload.offset == joint and upload.joints.len > 0) {
+        scale *= basis(upload.joints[0]);
+        break;
+    };
+    try self.fur_cache.undercoat(self, arena, entity, maps, .{ .hull = normals, .primitive = primitive, .mesh = cpu }, coat.length, scale);
+    return try self.fur_cache.neighbours(self, arena, normals, primitive, cpu);
+}
+
 fn pushFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, entity: Entity, mesh: *const forward.MeshBuffer, model: Mat, previous: Mat, coat: *const components.Fur, skin: ?wgpu.WGPUBuffer, joint: u32, flags: InstanceData.Flags, part: FurPart) !void {
-    const normals = mesh.outline_normal_buffer orelse return;
-    const maps = try self.fur_cache.pictures(self, world, entity, coat) orelse return;
-    const edges = try self.fur_cache.neighbours(self, arena, normals, part.primitive, part.mesh);
+    const edges = try dressFur(self, arena, world, entity, mesh, model, coat, skin, joint, part.primitive, part.mesh) orelse return;
+    try self.fur_cache.drawn.append(self.allocator, .{ .entity = entity, .hull = @intFromPtr(mesh.outline_normal_buffer.?) });
     const bounds = if (part.box) |local| culling.transformBox(local, model) else null;
     const metre = if (bounds) |box| blk: {
         const middle = box.center();
@@ -1237,7 +1299,8 @@ fn pushFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, 
         .cast_shadows = part.casts,
         .shadow_only = part.visibility == .shadow_only,
         .shadow_box = bounds,
-        .material_bind_group = maps,
+        // `fur_maps.Cache.bind` gives it its groups.
+        .material_bind_group = null,
         // The optional colour slot carries four UV taps for this pipeline.
         .color_buffer = edges,
         .vertex_buffer = mesh.vertex_buffer,
@@ -1249,7 +1312,7 @@ fn pushFur(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, 
         .instance_count = count,
         .skin_vertex_buffer = skin,
         .joint_offset = joint,
-        .outline_normal_buffer = normals,
+        .outline_normal_buffer = mesh.outline_normal_buffer,
         .previous_vertex_buffer = mesh.previous_vertex_buffer,
         .previous_joint_offset = if (skin != null) self.motion.pose_before else null,
     });

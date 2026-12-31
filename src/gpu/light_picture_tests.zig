@@ -189,6 +189,12 @@ test "light_picture: a texel of the light is a few pixels wide, as the picture's
         // One larger than there is room for has larger texels, and all of it fits.
         const room = light_picture.Room.of(100, light_probes.largest_side, light_probes.largest_side, shape.coarse, shape.coarsest, light_probes.largest_side);
         try testing.expect(room.sides()[0] <= light_probes.largest_side and 100 + room.sides()[1] <= light_probes.largest_side);
+        // What toon surfaces ask is of twice as many pixels, and of more in a picture that has little room for it below its light: that is as fine as it was.
+        for ([_][2]u32{ .{ 1920, 1080 }, .{ 3840, 2160 }, .{ 3840, 2400 }, .{ 4096, 2304 } }, [_]u32{ 4, 6, 12, 9 }) |size, toon| {
+            if (quality != .high) break;
+            const large = light_picture.Room.of(shape.texels()[1], size[0], size[1], shape.coarse, shape.coarsest, light_probes.largest_side);
+            try testing.expectEqual([2]u32{ 2, toon }, .{ large.step, large.toon });
+        }
     }
 }
 
@@ -207,6 +213,9 @@ test "light_picture: of the largest pictures too every list fits into a binding 
             const top = shape.texels()[1];
             const room = light_picture.Room.of(top, across, down, shape.coarse, shape.coarsest, largest);
             try testing.expect(room.sides()[0] <= largest and top + room.sides()[1] <= largest);
+            // And below it what toon surfaces ask, but for a picture so high that nothing is left.
+            try testing.expect(room.toon > 0 or down >= 7680);
+            try testing.expect(room.sidesWithToon()[0] <= largest and top + room.sidesWithToon()[1] <= largest);
             const texels = room.texels();
             const all = @as(u64, texels[0]) * texels[1];
             for ([_]u64{ light_picture.fewBytes(room), light_picture.farBytes(room, shape.asks.every_other), light_picture.farBytes(room, false) }) |bytes| try testing.expect(bytes <= most_bytes);
@@ -1199,6 +1208,37 @@ test "light_picture: asked plainly first, and again where that can't tell, the l
             // Without some that are asked again this would hold for a plain pass that never says so.
             if (place == .field) try testing.expect(two.lists[1] > two.texels / 40);
         }
+    }
+}
+
+test "light_picture: the plain looks tell the light of nearly every place in a room, whatever compiles them" {
+    // No card is needed for it: Direct3D 12's FXC had dropped the branch that leads to the plain looks, in Windows' software driver as well. All of the
+    // texels were asked with all looks from the beginning, and the picture was right.
+    const device = try headless.sharedDevice();
+    for ([_]components.EnvironmentBouncedLight{ .low, .high }) |quality| {
+        var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.bounced.rounds = 4;
+        var world = World.init(allocator);
+        defer world.deinit();
+        try roomWithDoor(&world);
+        try world.setComponent(try world.createEntity(), components.Environment, .{ .sky = .gradient, .bounced_light = quality });
+        const camera = world_renderer.EntityCamera.lookingAt(math.vec3(3.4, 1.5, 3.3), math.vec3(0, 1, 1.4));
+        const counted = compute.createStorageBuffer(device.device, "light_counted", light_picture.counted_bytes) orelse return error.OutOfMemory;
+        defer wgpu.wgpuBufferRelease(counted);
+        for (0..2) |_| {
+            allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 320, 180, 0, null));
+            renderer.light_picture.?.counted = counted;
+        }
+        const sides = renderer.light_picture.?.held[0].room.?.texels();
+        const lists = try support.readBuffer(allocator, u32, device, counted, 4);
+        defer allocator.free(lists);
+        const texels = sides[0] * sides[1];
+        const asked = if (quality == .low) texels / 2 else texels;
+        errdefer std.debug.print("{t}: of {d} texels {d} are asked plainly, and {d} with all looks\n", .{ quality, asked, lists[3], lists[1] });
+        try testing.expect(lists[3] * 10 > asked * 9);
+        // Four times as many as on Vulkan, which has 409 at `high` and 423 at `low`.
+        try testing.expect(lists[1] < 1700);
     }
 }
 

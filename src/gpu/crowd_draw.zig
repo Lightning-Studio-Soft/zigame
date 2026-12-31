@@ -699,7 +699,7 @@ pub const Recipe = struct {
         defer if (own) |module| pipeline_share.releaseShaderModule(module);
         const card = self.stage == .impostor;
         const fragment = if (card) (if (self.hdr) "fs_impostor_hdr" else "fs_impostor") else if (self.hdr) "fs_main_hdr" else "fs_main";
-        return createLitPipeline(self.device, own orelse self.module, &self.lit, &self.layouts, self.stage.vertexEntry(), fragment, &.{self.format}, !card, if (card) .none else .back);
+        return createLitPipeline(self.device, own orelse self.module, &self.lit, &self.layouts, self.stage.vertexEntry(), fragment, &.{self.format}, !card, if (card) .none else .back, .whole);
     }
 };
 
@@ -718,19 +718,20 @@ pub const CrowdDraw = struct {
     /// Depth-only: a closed primitive's back faces culled (its light-facing
     /// side is the whole shadow), an open one's (a `plane`) kept, and a
     /// vertex-animated model's kept (a stranger's mesh need not be closed).
-    shadow: ?wgpu.WGPURenderPipeline = null,
-    shadow_open: ?wgpu.WGPURenderPipeline = null,
-    shadow_vat: ?wgpu.WGPURenderPipeline = null,
+    /// Each for the lights' maps and, from the first coat of hair in view on, for those that hair asks (`shadowsOnCoats`).
+    shadow: ShadowPair = @splat(null),
+    shadow_open: ShadowPair = @splat(null),
+    shadow_vat: ShadowPair = @splat(null),
     /// A closed vertex-animated model's (`vat.Vat.closed`): back faces culled,
     /// as a closed primitive's are.
-    shadow_vat_closed: ?wgpu.WGPURenderPipeline = null,
+    shadow_vat_closed: ShadowPair = @splat(null),
     /// The mid-distance mesh's shadow, open and closed.
-    shadow_vat_lod: ?wgpu.WGPURenderPipeline = null,
-    shadow_vat_lod_closed: ?wgpu.WGPURenderPipeline = null,
+    shadow_vat_lod: ShadowPair = @splat(null),
+    shadow_vat_lod_closed: ShadowPair = @splat(null),
     /// One line, once: a mid-distance mesh that plays other frames.
     warned_lod: bool = false,
     /// A card's shadow: the unit's box outline turned to the sun, depth only.
-    shadow_card: ?wgpu.WGPURenderPipeline = null,
+    shadow_card: ShadowPair = @splat(null),
     /// The depth and the way it faces, for the picture of the bounced light (`IndirectDraw.seen`):
     /// of a mesh, of a vertex-animated model and of its mid-distance mesh. Made with such light on.
     seen: ?wgpu.WGPURenderPipeline = null,
@@ -774,7 +775,10 @@ pub const CrowdDraw = struct {
         for (&self.main) |*targets| for (targets) |*shadings| for (shadings) |*sets| for (sets) |*lights| for (lights) |*suns| for (suns) |*set| {
             for (&set.values) |*slot| slot.release();
         };
-        inline for (.{ &self.shadow, &self.shadow_open, &self.shadow_vat, &self.shadow_vat_closed, &self.shadow_vat_lod, &self.shadow_vat_lod_closed, &self.shadow_card, &self.seen, &self.seen_vat, &self.seen_vat_lod, &self.bake }) |slot| {
+        inline for (throwers) |thrower| for (@field(self, thrower.slot)) |slot| {
+            if (slot) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        };
+        inline for (.{ &self.seen, &self.seen_vat, &self.seen_vat_lod, &self.bake }) |slot| {
             if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
         if (self.cull_pipeline) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
@@ -1064,6 +1068,7 @@ pub const CrowdDraw = struct {
         const cards = look_now.impostor_distance > 0;
         const card_shadows = cards or look_now.lod != null;
         const toon = look_now.material.style > 0;
+        if (toon) pipeline.drew_toon = true;
         const holes = look_now.material.alpha_cutoff > 0;
         const main = self.ensurePipelines(pipeline, hdr, toon, holes, look_now.vat != null, look_now.lod != null, cards, card_shadows);
         if (look_now.model_look) {
@@ -1131,7 +1136,7 @@ pub const CrowdDraw = struct {
             .args = state.args,
             .main_offset = section_mesh * args_words * 4,
             .indexed = true,
-            .shadow = if (look_now.vat) |vat| (if (vat.closed) self.shadow_vat_closed else self.shadow_vat) else if (look_now.closed) self.shadow else self.shadow_open,
+            .shadow = if (look_now.vat) |vat| (if (vat.closed) &self.shadow_vat_closed else &self.shadow_vat) else if (look_now.closed) &self.shadow else &self.shadow_open,
             .seen = if (!pipeline.probes) null else if (look_now.vat != null) self.seen_vat else self.seen,
             .stage = if (look_now.vat != null) .vat else .mesh,
             .has_further = look_now.lod != null or cards,
@@ -1161,7 +1166,7 @@ pub const CrowdDraw = struct {
                 .args = state.args,
                 .main_offset = section_lod * args_words * 4,
                 .indexed = true,
-                .shadow = if (lod.closed) self.shadow_vat_lod_closed else self.shadow_vat_lod,
+                .shadow = if (lod.closed) &self.shadow_vat_lod_closed else &self.shadow_vat_lod,
                 .seen = if (pipeline.probes) self.seen_vat_lod else null,
                 .stage = .vat_lod,
                 .has_further = cards,
@@ -1191,7 +1196,7 @@ pub const CrowdDraw = struct {
                 .args = state.args,
                 .main_offset = section_impostor * args_words * 4,
                 .indexed = false,
-                .shadow = self.shadow_card,
+                .shadow = &self.shadow_card,
                 .stage = .card,
                 .shadow_copies = state.counts.card_shadow,
             };
@@ -1599,19 +1604,10 @@ pub const CrowdDraw = struct {
             const there = pipeline.eitherOf(own, other, pipeline.misses(soft_sun), .{ .crowd = one });
             drawn.set(stage, if (there != null) there else null);
         }
-        const needs_shadow = self.shadow == null or self.shadow_open == null or (vat and (self.shadow_vat == null or self.shadow_vat_closed == null)) or (lod and (self.shadow_vat_lod == null or self.shadow_vat_lod_closed == null)) or (card_shadows and self.shadow_card == null);
-        if (needs_shadow) {
-            const module = createShaderModule(self.device, "crowd_shadow", shadow_source);
-            defer pipeline_share.releaseShaderModule(module);
-            const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.shadow_bind_group_layout, self.render_layout.? };
-            if (vat and self.shadow_vat == null) self.shadow_vat = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow_vat", null, &.{}, true, .none);
-            if (vat and self.shadow_vat_closed == null) self.shadow_vat_closed = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow_vat", null, &.{}, true, .back);
-            if (lod and self.shadow_vat_lod == null) self.shadow_vat_lod = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow_vat_lod", null, &.{}, true, .none);
-            if (lod and self.shadow_vat_lod_closed == null) self.shadow_vat_lod_closed = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow_vat_lod", null, &.{}, true, .back);
-            if (self.shadow == null) self.shadow = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow", null, &.{}, true, .back);
-            if (self.shadow_open == null) self.shadow_open = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow", null, &.{}, true, .none);
-            if (card_shadows and self.shadow_card == null) self.shadow_card = createRenderPipeline(self.device, module, &layouts, "vs_card_shadow", null, &.{}, false, .none);
-        }
+        const casters = [throwers.len]bool{ true, true, vat, vat, lod, lod, card_shadows };
+        self.ensureShadows(pipeline, .whole, casters);
+        // With a coat in the scene the same for its maps, before it is in view (`warmCoatShadows`).
+        if (pipeline.short_shadow_pipelines != null) self.ensureShadows(pipeline, .short, casters);
         if ((pipeline.probes or pipeline.ahead.waits) and ((if (vat) self.seen_vat == null else self.seen == null) or (lod and self.seen_vat_lod == null))) {
             const module = createShaderModule(self.device, "crowd_seen", seen_source);
             defer pipeline_share.releaseShaderModule(module);
@@ -1622,6 +1618,29 @@ pub const CrowdDraw = struct {
             if (lod and self.seen_vat_lod == null) self.seen_vat_lod = createRenderPipeline(self.device, module, &layouts, "vs_crowd_seen_vat_lod", "fs_crowd_seen", &.{light_depth.faces_format}, true, .back);
         }
         return drawn;
+    }
+
+    /// Have what draws the casters that `wanted` names (`throwers`) into maps of one kind.
+    fn ensureShadows(self: *CrowdDraw, pipeline: *const forward.ForwardPipeline, map: forward.MapDepth, wanted: [throwers.len]bool) void {
+        var module: wgpu.WGPUShaderModule = null;
+        defer if (module != null) pipeline_share.releaseShaderModule(module);
+        inline for (throwers, wanted) |thrower, wants| {
+            const slot = &@field(self, thrower.slot)[@backingInt(map)];
+            if (wants and slot.* == null) {
+                if (module == null) module = createShaderModule(self.device, "crowd_shadow", shadow_source);
+                const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.shadow_bind_group_layout, self.render_layout.? };
+                slot.* = createLitPipeline(self.device, module, &.{}, &layouts, thrower.vertex, null, &.{}, thrower.mesh, thrower.cull, map);
+            }
+        }
+    }
+
+    /// The crowds' shadows on hair: the same casters for the maps that a hair asks, once there are any
+    /// (`ForwardPipeline.ensureCoatMaps`). After the frame's draws are collected.
+    pub fn shadowsOnCoats(self: *CrowdDraw, pipeline: *const forward.ForwardPipeline) void {
+        if (pipeline.coat_maps.layers == 0) return;
+        var wanted: [throwers.len]bool = undefined;
+        inline for (throwers, &wanted) |thrower, *wants| wants.* = @field(self, thrower.slot)[@backingInt(forward.MapDepth.whole)] != null;
+        self.ensureShadows(pipeline, .short, wanted);
     }
 
     fn ensureBakePipeline(self: *CrowdDraw) void {
@@ -1636,6 +1655,20 @@ pub const CrowdDraw = struct {
 const common_source = @embedFile("../shaders/crowd_common.wgsl");
 const placed_source = @embedFile("../shaders/crowd_placed.wgsl");
 const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++ depth_pyramid.hidden_source ++ @embedFile("../shaders/crowd_cull.wgsl");
+/// What draws one kind of caster, for each kind of map.
+const ShadowPair = [forward.MapDepth.count]?wgpu.WGPURenderPipeline;
+
+/// The kinds of caster: the field that holds each one's pipelines, and how it is drawn.
+const throwers = [_]struct { slot: []const u8, vertex: []const u8, mesh: bool = true, cull: FaceCull }{
+    .{ .slot = "shadow", .vertex = "vs_crowd_shadow", .cull = .back },
+    .{ .slot = "shadow_open", .vertex = "vs_crowd_shadow", .cull = .none },
+    .{ .slot = "shadow_vat", .vertex = "vs_crowd_shadow_vat", .cull = .none },
+    .{ .slot = "shadow_vat_closed", .vertex = "vs_crowd_shadow_vat", .cull = .back },
+    .{ .slot = "shadow_vat_lod", .vertex = "vs_crowd_shadow_vat_lod", .cull = .none },
+    .{ .slot = "shadow_vat_lod_closed", .vertex = "vs_crowd_shadow_vat_lod", .cull = .back },
+    .{ .slot = "shadow_card", .vertex = "vs_card_shadow", .mesh = false, .cull = .none },
+};
+
 const shadow_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_shadow.wgsl");
 const seen_source = shadow_source ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/crowd_seen.wgsl");
 const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_bake.wgsl");
@@ -1943,7 +1976,7 @@ fn createRenderPipeline(
     mesh: bool,
     cull_mode: FaceCull,
 ) wgpu.WGPURenderPipeline {
-    return createLitPipeline(device, module, &.{}, layouts, vertex_entry, fragment_entry, formats, mesh, cull_mode);
+    return createLitPipeline(device, module, &.{}, layouts, vertex_entry, fragment_entry, formats, mesh, cull_mode, .whole);
 }
 
 /// `createRenderPipeline` with the fragment stage's `override`s set
@@ -1958,6 +1991,7 @@ fn createLitPipeline(
     formats: []const wgpu.WGPUTextureFormat,
     mesh: bool,
     cull_mode: FaceCull,
+    map: forward.MapDepth,
 ) wgpu.WGPURenderPipeline {
     const layout = pipeline_share.pipelineLayout(device, &.{ .nextInChain = null, .label = label(vertex_entry), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = layouts.ptr });
     defer pipeline_share.releasePipelineLayout(layout);
@@ -1984,7 +2018,7 @@ fn createLitPipeline(
     const keep = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
     const depth = wgpu.WGPUDepthStencilState{
         .nextInChain = null,
-        .format = wgpu.WGPUTextureFormat_Depth32Float,
+        .format = map.format(),
         .depthWriteEnabled = @intFromBool(true),
         .depthCompare = wgpu.WGPUCompareFunction_Less,
         .stencilFront = keep,

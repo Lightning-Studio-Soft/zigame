@@ -21,7 +21,9 @@ const submit = @import("submit.zig");
 const sun_asks = @import("sun_asks.zig");
 const ripples = @import("../water/ripples.zig");
 const water_below = @import("water_below.zig");
+const water_chops = @import("water_chops.zig");
 const water_coming = @import("water_coming.zig");
+const WaterDetail = @import("../project/rendering_settings.zig").WaterDetail;
 const math = @import("../math/vec.zig");
 const Plane = @import("../water/plane.zig").Plane;
 const Wave = @import("../components/water.zig").Wave;
@@ -76,7 +78,7 @@ pub const Numbers = extern struct {
     wind: [4]f32,
     /// Towards the sun, and its place among the lights; less than 0 without one.
     sun: [4]f32,
-    /// The way the camera looks.
+    /// The way the camera looks, and 1 where the surface is the engine's own.
     forward: [4]f32,
     /// What the picture's depth is made of (`water_rays.depthOf`).
     deep: [4]f32,
@@ -92,6 +94,8 @@ pub const Numbers = extern struct {
     along: [4]f32,
     across: [4]f32,
     waves: [3][4]f32,
+    /// One over the side of each square of small waves (`gpu/water_chops.zig`).
+    squares: [4]f32,
     /// Half its width and length, how far under and over its rest its surface may be.
     reach: [4]f32,
     /// How the eye's way to it is gone.
@@ -101,7 +105,7 @@ pub const Numbers = extern struct {
     values: [32]f32 = @splat(0),
 
     comptime {
-        std.debug.assert(@sizeOf(Numbers) == 592);
+        std.debug.assert(@sizeOf(Numbers) == 608);
     }
 };
 
@@ -223,11 +227,34 @@ pub const Pictures = struct {
     sampler: wgpu.WGPUSampler,
 };
 
+const details = std.enums.values(WaterDetail).len;
+
+/// The sun, the light around and the detail that water is drawn with in a picture.
+pub const Look = struct {
+    soft_sun: bool,
+    probes: bool,
+    detail: WaterDetail,
+
+    /// As the frame asks for it. Windows' software driver is given the least, under a hard sun: with a larger
+    /// shader it draws no water, never ends or takes the program along (docs/RENDERING.md → "Traps").
+    pub fn of(owner: *const ForwardPipeline) Look {
+        if (owner.misreads_rays) return .{ .soft_sun = false, .probes = owner.probes, .detail = .least };
+        return .{ .soft_sun = owner.soft_sun, .probes = owner.probes, .detail = owner.water.detail };
+    }
+};
+
 /// One in every `ForwardPipeline`.
 pub const WaterPipelines = struct {
     made: ?Made = null,
-    /// The engine's own: `[light probes][hdr][soft sun]` of each side.
-    sides: std.EnumArray(Side, [2][2][2]pipeline_builder.Slot) = .initFill(@splat(@splat(@splat(.{})))),
+    /// The engine's own: `[detail][light probes][hdr][soft sun]` of each side.
+    sides: std.EnumArray(Side, [details][2][2][2]pipeline_builder.Slot) = .initFill(@splat(@splat(@splat(@splat(.{}))))),
+    /// How much of its look water has at the frame's picture quality (`Look.of`).
+    detail: WaterDetail = .full,
+    /// The picture of the small waves, from the first frame with less than all of it.
+    chops: ?water_chops.Chops = null,
+    /// Some water of this frame, or of the last one, has its small waves from that picture:
+    /// at full detail one made for less may still stand in.
+    reads_chops: bool = false,
     /// How long a scene's first frame waits for it, where the driver is quick.
     first_frame_ms: u32 = 1000,
     /// The wet ground and the picture from below (`water_below.zig`).
@@ -248,6 +275,8 @@ pub const WaterPipelines = struct {
         sampler: wgpu.WGPUSampler,
         /// Of water nobody wades in: one cell, at rest.
         calm: screen_pass.Surface,
+        /// Of water at full detail, which works its small waves out.
+        no_chops: water_chops.Squares,
         behind_layout: wgpu.WGPUBindGroupLayout,
         /// `[encoded]`: over the light itself, and over a picture as it is shown.
         behind: [2]?wgpu.WGPURenderPipeline = .{ null, null },
@@ -269,13 +298,15 @@ pub const WaterPipelines = struct {
 
     pub fn deinit(self: *WaterPipelines) void {
         self.passes.deinit();
-        for (&self.sides.values) |*lights| for (lights) |*kinds| for (kinds) |*suns| for (suns) |*slot| slot.release();
+        for (&self.sides.values) |*levels| for (levels) |*lights| for (lights) |*kinds| for (kinds) |*suns| for (suns) |*slot| slot.release();
+        if (self.chops) |*chops| chops.deinit();
         if (self.made) |*made| {
             screen_pass.Surface.drop(&made.light);
             screen_pass.Surface.drop(&made.depth);
             for (made.behind) |pipeline| if (pipeline) |there| pipeline_share.releaseRenderPipeline(there);
             wgpu.wgpuSamplerRelease(made.sampler);
             made.calm.deinit();
+            made.no_chops.deinit();
             wgpu.wgpuBindGroupRelease(made.nothing);
             wgpu.wgpuBindGroupRelease(made.lit);
             pipeline_share.releaseBindGroupLayout(made.lit_layout);
@@ -302,13 +333,14 @@ pub const WaterPipelines = struct {
             const lit_layout = litLayout(device);
             const nothing_layout = screen_pass.createLayout(device, "water_nothing", &.{});
             self.made = .{
-                .layout = screen_pass.createLayout(device, "water", &.{ .uniform, .texture, .exact_texture, .sampler, .texture, .texture, .texture, .sampler }),
+                .layout = screen_pass.createLayout(device, "water", &.{ .uniform, .texture, .exact_texture, .sampler, .texture, .texture, .texture, .sampler, .texture_array }),
                 .lit_layout = lit_layout,
                 .lit = litGroup(owner, lit_layout),
                 .nothing_layout = nothing_layout,
                 .nothing = screen_pass.createGroup(device, "water_nothing", nothing_layout, &.{}),
                 .sampler = screen_pass.createSampler(device, "water"),
                 .calm = ripplesOf(device, 1),
+                .no_chops = .create(device, 1, false),
                 .behind_layout = screen_pass.createLayout(device, "water_behind", &.{ .texture, .depth }),
             };
         }
@@ -317,17 +349,23 @@ pub const WaterPipelines = struct {
 
     /// The place of the engine's own water for the scene's sun and the light around it.
     pub fn slotOf(self: *WaterPipelines, owner: *const ForwardPipeline, side: Side, hdr: bool) *pipeline_builder.Slot {
-        return &self.sides.getPtr(side)[@intFromBool(owner.probes)][@intFromBool(hdr)][@intFromBool(owner.soft_sun)];
+        return self.slotFor(wayOf(owner, side, hdr));
     }
 
-    fn slotAt(self: *WaterPipelines, side: Side, probes: bool, hdr: bool, soft_sun: bool) *pipeline_builder.Slot {
-        return &self.sides.getPtr(side)[@intFromBool(probes)][@intFromBool(hdr)][@intFromBool(soft_sun)];
+    fn slotFor(self: *WaterPipelines, way: Way) *pipeline_builder.Slot {
+        return &self.sides.getPtr(way.side)[@backingInt(way.detail)][@intFromBool(way.probes)][@intFromBool(way.hdr)][@intFromBool(way.soft_sun)];
     }
 
-    /// The one that is there and least unlike what the frame asks for, or null: there is none yet.
-    fn nearest(self: *WaterPipelines, owner: *const ForwardPipeline, side: Side, hdr: bool) ?struct { probes: bool, soft_sun: bool } {
-        for ([_]bool{ owner.probes, !owner.probes }) |probes| for ([_]bool{ owner.soft_sun, !owner.soft_sun }) |soft_sun| {
-            if (self.slotAt(side, probes, hdr, soft_sun).pipeline != null) return .{ .probes = probes, .soft_sun = soft_sun };
+    fn wayOf(owner: *const ForwardPipeline, side: Side, hdr: bool) Way {
+        const look: Look = .of(owner);
+        return .{ .side = side, .hdr = hdr, .soft_sun = look.soft_sun, .probes = look.probes, .detail = look.detail };
+    }
+
+    /// The one that is there and least unlike `way`, or null: there is none yet.
+    fn nearest(self: *WaterPipelines, way: Way) ?Way {
+        for ([_]bool{ way.probes, !way.probes }) |probes| for ([_]WaterDetail{ way.detail, .full, .less, .least }) |detail| for ([_]bool{ way.soft_sun, !way.soft_sun }) |soft| {
+            const other = Way{ .side = way.side, .hdr = way.hdr, .soft_sun = soft, .probes = probes, .detail = detail };
+            if (self.slotFor(other).pipeline != null) return other;
         };
         return null;
     }
@@ -335,14 +373,14 @@ pub const WaterPipelines = struct {
     /// Whether a frame has something to draw the engine's own water with, and waits for no
     /// compiler (`own`).
     pub fn has(self: *WaterPipelines, owner: *const ForwardPipeline, side: Side, hdr: bool) bool {
-        return self.nearest(owner, side, hdr) != null;
+        return self.nearest(wayOf(owner, side, hdr)) != null;
     }
 
     /// Whether some form of it is being made. One that is ready is taken over.
     pub fn anyOrdered(self: *WaterPipelines, owner: *ForwardPipeline, side: Side, hdr: bool) enum { none, making, made } {
         var is_making = false;
-        for ([_]bool{ false, true }) |probes| for ([_]bool{ false, true }) |soft_sun| {
-            const slot = self.slotAt(side, probes, hdr, soft_sun);
+        for (std.enums.values(WaterDetail)) |detail| for ([_]bool{ false, true }) |probes| for ([_]bool{ false, true }) |soft_sun| {
+            const slot = self.slotFor(.{ .side = side, .hdr = hdr, .soft_sun = soft_sun, .probes = probes, .detail = detail });
             const order = slot.order orelse continue;
             if (!order.done) {
                 is_making = true;
@@ -354,19 +392,23 @@ pub const WaterPipelines = struct {
         return if (is_making) .making else .none;
     }
 
-    /// The pipeline of the engine's own water. When the sun turns soft in play or light begins
-    /// to bounce, the one from before draws until this one is there. No frame that a person
-    /// watches waits, a scene's first neither.
+    /// The pipeline of the engine's own water. When the sun turns soft in play, light begins
+    /// to bounce or the picture quality is another, the one from before draws until this one
+    /// is there. No frame that a person watches waits, a scene's first neither.
     pub fn own(self: *WaterPipelines, owner: *ForwardPipeline, side: Side, hdr: bool) wgpu.WGPURenderPipeline {
-        const slot = self.slotOf(owner, side, hdr);
+        const way = wayOf(owner, side, hdr);
+        const slot = self.slotFor(way);
         const recipe = pipeline_builder.Recipe{ .water = self.recipeOf(owner, side, hdr) };
-        const other = self.nearest(owner, side, hdr) orelse return owner.eitherOf(slot, null, true, recipe);
-        const stands_in = self.slotAt(side, other.probes, hdr, other.soft_sun);
+        const other = self.nearest(way) orelse return owner.eitherOf(slot, null, true, recipe);
+        const stands_in = self.slotFor(other);
         // One for a wide sun draws a hard one too, and goes on.
-        const missed = other.probes != owner.probes or owner.soft_sun;
-        if (!owner.watched) return owner.eitherOf(slot, stands_in, missed, recipe);
-        if (slot.pipeline == null and missed) _ = owner.builder.without(slot, recipe, !owner.sparing);
-        return slot.pipeline orelse stands_in.pipeline;
+        const missed = other.detail != way.detail or other.probes != way.probes or way.soft_sun;
+        const drawn = if (owner.watched) drawn: {
+            if (slot.pipeline == null and missed) _ = owner.builder.without(slot, recipe, !owner.sparing);
+            break :drawn slot.pipeline orelse stands_in.pipeline;
+        } else owner.eitherOf(slot, stands_in, missed, recipe);
+        if (drawn == stands_in.pipeline and other.detail != .full) self.reads_chops = true;
+        return drawn;
     }
 
     /// Have one more of the small things there that water is drawn with, while flat water
@@ -382,8 +424,24 @@ pub const WaterPipelines = struct {
         return true;
     }
 
+    /// Have the picture of the small waves at `time` there, for a frame whose detail has
+    /// them from it.
+    pub fn drawChops(self: *WaterPipelines, owner: *const ForwardPipeline, time: f32) void {
+        const is_read = Look.of(owner).detail != .full;
+        const asked = is_read or self.reads_chops;
+        self.reads_chops = is_read;
+        if (!asked) return;
+        self.warmChops(owner.device);
+        self.chops.?.draw(owner.device, owner.queue, time);
+    }
+
+    /// Have what draws it there, where a lower quality may come in play: no frame makes it then.
+    pub fn warmChops(self: *WaterPipelines, device: wgpu.WGPUDevice) void {
+        if (self.chops == null) self.chops = .create(device);
+    }
+
     pub fn recipeOf(self: *WaterPipelines, owner: *const ForwardPipeline, side: Side, hdr: bool) Recipe {
-        return .{ .device = owner.device, .suns = if (owner.hardSunOnly()) .hard else .both, .form = self.formOf(owner, .{ .side = side, .hdr = hdr, .soft_sun = owner.soft_sun, .probes = owner.probes }) };
+        return .{ .device = owner.device, .suns = if (owner.hardSunOnly()) .hard else .both, .form = self.formOf(owner, wayOf(owner, side, hdr)) };
     }
 
     pub fn formOf(self: *WaterPipelines, owner: *const ForwardPipeline, way: Way) Form {
@@ -426,6 +484,7 @@ pub const WaterPipelines = struct {
             .{ .view = pictures.first },
             .{ .view = pictures.second },
             .{ .sampler = pictures.sampler },
+            .{ .view = if (self.chops) |*chops| chops.squares.view else made.no_chops.view },
         });
     }
 
@@ -500,6 +559,7 @@ pub const Way = struct {
     soft_sun: bool,
     /// The light from around is what bounces (`ForwardPipeline.probes`).
     probes: bool,
+    detail: WaterDetail,
 };
 
 /// What a pipeline of such water is made from besides its module.
@@ -510,10 +570,11 @@ pub const Form = struct {
 
     /// The switches of `pbr.wgsl`. The water is before the picture of the light that
     /// bounces, and has what is in the air there, as anything blended.
-    fn constants(self: *const Form) [6]wgpu.WGPUConstantEntry {
+    fn constants(self: *const Form) [7]wgpu.WGPUConstantEntry {
         // The picture from below asks for the sun its own way, wide or not (`water_sun_at`).
         const soft = self.way.soft_sun and self.way.side == .over;
-        return forward.litConstants(false, false) ++ forward.probeConstants(self.way.probes, true) ++ forward.sunConstants(soft);
+        const detail = wgpu.WGPUConstantEntry{ .nextInChain = null, .key = label("WATER_DETAIL"), .value = @floatFromInt(@backingInt(self.way.detail)) };
+        return forward.litConstants(false, false) ++ forward.probeConstants(self.way.probes, true) ++ forward.sunConstants(soft) ++ [1]wgpu.WGPUConstantEntry{detail};
     }
 
     pub fn make(self: *const Form, device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule) wgpu.WGPURenderPipeline {

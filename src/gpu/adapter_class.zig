@@ -19,9 +19,10 @@ pub const Adapter = struct {
         return self.backend == wgpu.WGPUBackendType_D3D12;
     }
 
-    /// Windows drawing in software: a processor that plays a card for Direct3D.
+    /// Windows drawing in software: a processor that plays a card for Direct3D. A page is told that it is
+    /// drawn in software and not by what, so what draws there is taken for that one.
     pub fn isWindowsSoftware(self: Adapter) bool {
-        return self.type == wgpu.WGPUAdapterType_CPU and self.backend == wgpu.WGPUBackendType_D3D12;
+        return self.type == wgpu.WGPUAdapterType_CPU and (self.backend == wgpu.WGPUBackendType_D3D12 or self.backend == wgpu.WGPUBackendType_WebGPU);
     }
 
     /// Mesa drawing in software on Linux. It makes no texture read that only pixels past the edge of their triangle wait for, so what
@@ -40,8 +41,16 @@ pub fn note(adapter: Adapter) void {
     driver.store(adapter.backend, .release);
 }
 
-/// The adapter this process draws on; one of no known kind in the browser and
-/// while nobody has said.
+/// A device was made on `adapter`, which says itself what it is.
+pub fn noteOf(adapter: wgpu.WGPUAdapter) void {
+    var info: wgpu.WGPUAdapterInfo = .{};
+    if (wgpu.wgpuAdapterGetInfo(adapter, &info) != wgpu.WGPUStatus_Success) return;
+    defer wgpu.wgpuAdapterInfoFreeMembers(info);
+    note(.{ .type = info.adapterType, .backend = info.backendType });
+}
+
+/// The adapter this process draws on; one of no known kind while nobody has said, and in a page that
+/// is not drawn in software.
 pub fn current() Adapter {
     return .{ .type = kind.load(.acquire), .backend = driver.load(.acquire) };
 }
@@ -112,5 +121,15 @@ test "only a card of its own counts as one" {
     for ([_]wgpu.WGPUAdapterType{ wgpu.WGPUAdapterType_IntegratedGPU, wgpu.WGPUAdapterType_CPU, wgpu.WGPUAdapterType_Unknown }) |other| {
         note(.{ .type = other, .backend = wgpu.WGPUBackendType_D3D12 });
         try std.testing.expect(!isOwnCard());
+    }
+}
+
+test "a page drawn in software is taken for Windows' own driver, and one on a card is not" {
+    const real = current();
+    defer note(real);
+    for ([_]wgpu.WGPUAdapterType{ wgpu.WGPUAdapterType_CPU, wgpu.WGPUAdapterType_Unknown }, [_]bool{ true, false }) |kind_of, software| {
+        note(.{ .type = kind_of, .backend = wgpu.WGPUBackendType_WebGPU });
+        try std.testing.expectEqual(software, current().isWindowsSoftware());
+        try std.testing.expect(!isOwnCard() and !current().compilesSlowly() and !current().readsForDrawnPixelsOnly());
     }
 }

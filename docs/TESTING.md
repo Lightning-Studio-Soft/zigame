@@ -1091,7 +1091,8 @@ of the budget or more, its next step is there too, for a slower computer than th
   Shadow maps are kept from frame to frame (docs/RENDERING.md → "Kept shadow maps"): a light whose map
   nothing changed in has no pass and costs nothing, and of any other the report says how many pictures
   were drawn again. Finding their casters (`shadow_cull`) is shared among the lights by those pictures, and the
-  blocks of the map of a sun that has a size (`sun_blocks`) are the sun's.
+  blocks of the map of a sun that has a size (`sun_blocks`) are the sun's, as are the two maps of it that fur
+  asks (`sun_things`, `sun_undercoats`).
   With `Environment.shadow_lights` many lamps' shadows are one pass, `lamp_shadows`, told by itself.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
   `Terrain`, a `Water`, a `Cloth`, a `Crowd`, what grows without being an entity, and the pieces effects
@@ -3548,15 +3549,18 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   (`-Dtest-part`, "Shards" above): the first runs `zig build test:all`, which compiles the
   browser game too, and the others `zig build test:engine`, the engine's test binary alone. They
   deal the shards by lavapipe's own weights (`-Dtest-weights`, "Shards" above).
+- **`gpu ubuntu shaders`** then has a headless Chrome read every shader those six drew with, since
+  browsers refuse some that wgpu-native takes (docs/WEB.md → "Shaders").
 - **Windows:** WARP draws about eight times slower than lavapipe, so a run by hand runs one job of
   the tier's tests whose code is Windows' own, listed in
   `tools/ci/gpu-windows-own.txt` as `-Dtest-filter` words: the device and its surfaces on
   Direct3D 12, the window code (`platform.`), the game window (`runtime.`), packaging
   (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_own_test.sh`
   checks every word names a module or a test file the run has the time for, and the run itself fails on one that names no test).
-  `gpu.d3d12_fxc_pipelines_tests` is not in the list: it takes over an hour, more than that run has, and
-  the nightly run has it. The nightly run runs all of the tier there in
-  ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
+  The `gpu.d3d12_fxc_*_tests`, every shader through Direct3D 12's old compiler, are not in the list:
+  they take over an hour, more than that run has, and the nightly run has them. Each of their steps says
+  its name and its time, and one that isn't done after 30 minutes ends the test with its name.
+  The nightly run runs all of the tier there in ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
   `-f windows_full=true`. A file is never split, so a job takes at least as long as its heaviest one
   (`tools/test_runner/slow-tests-warp.tsv` has them in order).
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the

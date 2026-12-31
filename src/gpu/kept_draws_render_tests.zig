@@ -2127,7 +2127,7 @@ test "kept draws: a model still loading is a box, and itself once it landed" {
 /// A few frames on `renderer`'s own device in which every pipeline that lays
 /// kept draws out, tests them or draws what hides them is built and runs: with
 /// what is hidden left out and without, with motion vectors and without, and
-/// with a row to write again. `d3d12_fxc_pipelines_tests.zig` draws them through
+/// with a row to write again. `d3d12_fxc_frame_tests.zig` draws them through
 /// a compiler that refuses more than the others do.
 pub fn drawThroughEveryPipeline(renderer: *WorldRenderer) !void {
     var world = World.init(allocator);

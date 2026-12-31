@@ -14,6 +14,7 @@ const sun_asks = @import("sun_asks.zig");
 const water_pipeline = @import("water_pipeline.zig");
 const World = @import("../ecs/world.zig").World;
 const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
+const WaterDetail = @import("../project/rendering_settings.zig").WaterDetail;
 
 const own_height = @embedFile("../shaders/water_own_height.wgsl");
 
@@ -35,11 +36,11 @@ pub fn engineOf(file: []const u8, suns: sun_asks.Suns) custom_module.Engine {
 }
 
 /// One of `picture_shader.zig`: for a picture of light or one as it is shown, under a
-/// hard sun or a wide one, with light that bounces or without.
+/// hard sun or a wide one, with light that bounces or without, at each picture quality.
 const Kind = struct {
     pub const what = "the water's shader";
     pub const label = "water_own";
-    pub const slots = 8;
+    pub const slots = 8 * std.enums.values(WaterDetail).len;
     pub const check = shader_check.checkWater;
 
     pub const Recipe = struct {
@@ -56,32 +57,34 @@ const Kind = struct {
     };
 
     /// `slots` of them.
-    const Way = packed struct(u3) {
+    const Way = packed struct(u5) {
         hdr: bool,
         soft_sun: bool,
         probes: bool,
+        detail: WaterDetail,
 
         /// How the picture at hand is drawn, or with `hdr` the scene's other kind.
         fn of(renderer: *const WorldRenderer, hdr: bool) Way {
-            return .{ .hdr = hdr, .soft_sun = renderer.pipeline.soft_sun, .probes = renderer.pipeline.probes };
+            const look: water_pipeline.Look = .of(&renderer.pipeline);
+            return .{ .hdr = hdr, .soft_sun = look.soft_sun, .probes = look.probes, .detail = look.detail };
         }
 
         fn slot(self: Way) usize {
-            return @as(u3, @bitCast(self));
+            return @as(u5, @bitCast(self));
         }
     };
 
     /// The ones for a hard sun hold none of a soft one's rays where the driver compiles
     /// slowly, but for a file that names one of them.
     pub fn engineOf(renderer: *const WorldRenderer, file: []const u8, slot: usize) custom_module.Engine {
-        const way: Way = @bitCast(@as(u3, @intCast(slot)));
+        const way: Way = @bitCast(@as(u5, @intCast(slot)));
         const is_hard = renderer.pipeline.sparing and !way.soft_sun and !sun_asks.namesTheRays(file);
         return water_shader.engineOf(file, if (is_hard) .hard else .both);
     }
 
     pub fn recipeOf(renderer: *WorldRenderer, module: wgpu.WGPUShaderModule, slot: usize) Recipe {
-        const way: Way = @bitCast(@as(u3, @intCast(slot)));
-        return .{ .module = module, .form = renderer.pipeline.water.formOf(&renderer.pipeline, .{ .side = .over, .hdr = way.hdr, .soft_sun = way.soft_sun, .probes = way.probes }) };
+        const way: Way = @bitCast(@as(u5, @intCast(slot)));
+        return .{ .module = module, .form = renderer.pipeline.water.formOf(&renderer.pipeline, .{ .side = .over, .hdr = way.hdr, .soft_sun = way.soft_sun, .probes = way.probes, .detail = way.detail }) };
     }
 };
 const water_shader = @This();
@@ -137,17 +140,22 @@ pub const Files = struct {
 
     /// The pipeline of the file `water` names, or null: it names none, it is still being
     /// made, or the engine's own water is to be drawn for it (`gaveUp`). When the sun turns
-    /// soft or light begins to bounce, one made for before draws until its own is there.
+    /// soft, light begins to bounce or the picture quality is another, one made for before
+    /// draws until its own is there.
     pub fn pipelineFor(self: *Files, renderer: *WorldRenderer, water: *const components.Water, hdr: bool) wgpu.WGPURenderPipeline {
         const named = water.getShader();
         if (named.len == 0) return null;
         const way: Kind.Way = .of(renderer, hdr);
         if (self.files.pipelineOf(renderer, named, way.slot(), picture_shader.patienceOf(renderer, self.whole_picture_ms))) |own| return own;
-        for ([_]Kind.Way{
-            .{ .hdr = hdr, .soft_sun = !way.soft_sun, .probes = way.probes },
-            .{ .hdr = hdr, .soft_sun = way.soft_sun, .probes = !way.probes },
-            .{ .hdr = hdr, .soft_sun = !way.soft_sun, .probes = !way.probes },
-        }) |other| if (self.files.madeOf(named, other.slot())) |made| return made;
+        for ([_]WaterDetail{ way.detail, .full, .less, .least }) |detail| for ([_]Kind.Way{
+            .{ .hdr = hdr, .soft_sun = way.soft_sun, .probes = way.probes, .detail = detail },
+            .{ .hdr = hdr, .soft_sun = !way.soft_sun, .probes = way.probes, .detail = detail },
+            .{ .hdr = hdr, .soft_sun = way.soft_sun, .probes = !way.probes, .detail = detail },
+            .{ .hdr = hdr, .soft_sun = !way.soft_sun, .probes = !way.probes, .detail = detail },
+        }) |other| if (self.files.madeOf(named, other.slot())) |made| {
+            if (detail != .full) renderer.pipeline.water.reads_chops = true;
+            return made;
+        };
         return null;
     }
 

@@ -355,8 +355,9 @@ pub const least_crew = 2;
 /// has something to make has the processors to itself but for what is in hand.
 pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     if (comptime !possible) return;
-    if (!owner.sparing and owner.ahead.expected.count() == 0) return;
     const builder = &owner.builder;
+    // What is kept back is there wherever another pipeline stands in, however fast the driver is.
+    if (!owner.sparing and owner.ahead.expected.count() == 0 and !builder.keepsBack()) return;
     if (!live or !builder.beside or builder.busy()) return;
     const plan = &owner.ahead;
     // No threads for a renderer that expects nothing.

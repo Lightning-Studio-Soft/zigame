@@ -1863,6 +1863,24 @@ function offeredCanvasFormats(preferred) {
   }
 }
 
+await test("bridge: the engine is told when the browser draws in software", () => {
+  const typeOf = (adapter) => {
+    const { bridge, memory } = bareBridge({ adapter });
+    // No callback: the adapter is the first thing the bridge gives a handle.
+    bridge.imports.wgpuInstanceRequestAdapter(0, 0, 512);
+    const info = 64;
+    assert.equal(bridge.imports.wgpuAdapterGetInfo(1, info), layoutConstants.WGPUStatus_Success);
+    const read = (field) => new DataView(memory.buffer).getUint32(info + layoutStructs.WGPUAdapterInfo[field], true);
+    assert.equal(read("backendType"), layoutConstants.WGPUBackendType_WebGPU);
+    return read("adapterType");
+  };
+  // Newer browsers say it in the adapter's info, older ones on the adapter.
+  assert.equal(typeOf({ info: { isFallbackAdapter: true } }), layoutConstants.WGPUAdapterType_CPU);
+  assert.equal(typeOf({ info: {}, isFallbackAdapter: true }), layoutConstants.WGPUAdapterType_CPU);
+  assert.equal(typeOf({ info: { isFallbackAdapter: false } }), layoutConstants.WGPUAdapterType_Unknown);
+  assert.equal(typeOf({}), layoutConstants.WGPUAdapterType_Unknown);
+});
+
 await test("bridge: the canvas surface offers only the browser's preferred format (an rgba8unorm canvas aborts Firefox's software compositor)", () => {
   // Offered both, the engine took RGBA8 straight in (surface_format.choose) on a browser that
   // prefers BGRA — and headless Firefox 156 (software WebRender) died on the canvas with

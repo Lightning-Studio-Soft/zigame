@@ -695,9 +695,13 @@ const Change = struct {
     store: Store,
 
     fn begin(allocator: Allocator, io: std.Io, path: []const u8) !Change {
-        var turn: whole_file.Turn = .take(io, path);
-        errdefer turn.end(io);
-        return .{ .turn = turn, .store = try loadToChange(allocator, io, path) };
+        return beginIn(try .take(io, path), allocator, io, path);
+    }
+
+    fn beginIn(turn: whole_file.Turn, allocator: Allocator, io: std.Io, path: []const u8) !Change {
+        var held = turn;
+        errdefer held.end(io);
+        return .{ .turn = held, .store = try loadToChange(allocator, io, path) };
     }
 
     fn end(self: *Change, io: std.Io) void {
@@ -883,6 +887,16 @@ pub fn denyIn(allocator: Allocator, io: std.Io, file: []const u8, root: []const 
 /// `file`. The person's door only; the caller has checked trust.
 pub fn setBypassIn(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8, on: bool) !void {
     var changing: Change = try .begin(allocator, io, file);
+    return setBypassOf(&changing, allocator, io, file, root, on);
+}
+
+/// `setBypassIn` for who comes again on a later frame: it waits for nobody who is writing.
+pub fn setBypassNow(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8, on: bool) !void {
+    var changing: Change = try .beginIn(try .takeNow(io, file), allocator, io, file);
+    return setBypassOf(&changing, allocator, io, file, root, on);
+}
+
+fn setBypassOf(changing: *Change, allocator: Allocator, io: std.Io, file: []const u8, root: []const u8, on: bool) !void {
     defer changing.end(io);
     try changing.store.setBypass(root, on, nowSeconds(io));
     try saveFile(&changing.store, allocator, io, file);

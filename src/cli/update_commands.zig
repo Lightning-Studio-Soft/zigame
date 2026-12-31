@@ -168,10 +168,7 @@ fn runChannel(init: std.process.Init, rest: []const []const u8, out: *Writer) !u
         try out.print("zigame: {s} names no channel: stable (full releases only) or pre-release (betas and release candidates too)\n", .{rest[0]});
         return exit_failure;
     };
-    const changed = engine_release.setChannel(state, chosen);
-    store.save();
-    try writeChannel(out, chosen);
-    if (!changed) return exit_ok;
+    if (!(try keepChannel(&store, chosen, out) orelse return exit_failure)) return exit_ok;
     if (chosen == .stable) {
         try out.writeAll("Only a full release newer than this zigame is offered now.\n");
         var found = engine.detectSelf(init.gpa, init.io, .ofProcess(init.environ_map)) catch Found{ .none = .other_layout };
@@ -186,6 +183,20 @@ fn runChannel(init: std.process.Init, rest: []const []const u8, out: *Writer) !u
         try out.writeAll("The next check reads betas and release candidates too. Nothing downloads before Update and restart, zigame update apply, or Install updates automatically.\n");
     }
     return exit_ok;
+}
+
+/// Puts `chosen` into the person's file and says so: whether it was another one before. Null when it is not in the file,
+/// which `out` has then.
+pub fn keepChannel(store: *editor_settings.Store, chosen: engine_release.Channel, out: *Writer) !?bool {
+    const changed = engine_release.setChannel(&store.current.update_check, chosen);
+    if (!store.saveAndWait()) {
+        // Nor when this command ends.
+        store.current = store.saved;
+        try out.print("zigame: the channel is still {s}: the settings could not be written. Try again in a moment.\n", .{store.saved.update_check.channel.word()});
+        return null;
+    }
+    try writeChannel(out, chosen);
+    return changed;
 }
 
 fn writeChannel(out: *Writer, channel: engine_release.Channel) !void {

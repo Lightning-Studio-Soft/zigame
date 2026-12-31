@@ -937,12 +937,16 @@ pub const shadow_cull_pass = "shadow_cull";
 /// What makes the blocks of the map of a sun that has a size, where the map was drawn (`gpu/sun_blocks.zig`).
 pub const sun_blocks_pass = "sun_blocks";
 
+/// The two maps of the sun that hair asks (`ForwardPipeline.ensureCoatMaps`): all but the coats, and the coats.
+pub const fur_shadow_passes = [_][]const u8{ "sun_things", "sun_undercoats" };
+
 /// The maps of more than eight lamps and spots, many of them in one pass, so
 /// its time is no one light's (`Environment.shadow_lights`).
 pub const lamp_shadows_pass = "lamp_shadows";
 
 pub fn workOf(pass: []const u8) Work {
     if (std.mem.endsWith(u8, pass, "_shadow") or std.mem.eql(u8, pass, lamp_shadows_pass) or std.mem.eql(u8, pass, shadow_cull_pass) or std.mem.eql(u8, pass, sun_blocks_pass)) return .shadows;
+    for (fur_shadow_passes) |name| if (std.mem.eql(u8, pass, name)) return .shadows;
     if (std.mem.eql(u8, pass, "main") or std.mem.eql(u8, pass, "translucent")) return .models;
     if (std.mem.startsWith(u8, pass, "particles")) return .particles;
     if (std.mem.startsWith(u8, pass, "effects")) return .effect_files;
@@ -1122,7 +1126,7 @@ pub const effects = [_]Effect{
     .{ .name = "kind", .title = "What falls out of the sky", .passes = &.{"rain"}, .of_post_process = false, .of_weather = true, .next = "Lower `weather_quality` in the project's rendering settings (each step has half as many drops), or lower `intensity`" },
     .{ .name = "coverage", .title = "The clouds in the sky", .takes = "take", .passes = &.{"cloud_"}, .of_post_process = false, .of_clouds = true, .next = "Lower `cloud_quality` in the project's rendering settings (`medium` takes about half of what `high` does), or set `coverage` and `high_clouds` to 0" },
     .{ .name = "contact_shadows", .title = "The contact shadows", .takes = "take", .passes = &.{"contact_shadows"}, .of_post_process = false, .next = "Lower `contact_shadows`, or set it to 0" },
-    .{ .name = "bounced_light", .title = "Light that bounces", .passes = &.{ "probe_rays", "probe_blend", "probe_shows", "trace_tiles", "light_depth", "light_air", "light_coarse", "light_keeps", "light_asks", "light_few", "light_far_test", "light_far_pick", "light_far", "light_far_gather", "light_far_show", "light_gathers", "light_shows", "light_few_shows" }, .of_post_process = false, .drawn = "the light that bounces", .of_rays = true, .next = "While the light changes, `medium` follows twice as many rays as `low` and `high` four times: set `bounced_light` to `low` or `off`" },
+    .{ .name = "bounced_light", .title = "Light that bounces", .passes = &.{ "probe_rays", "probe_blend", "probe_shows", "trace_tiles", "light_depth", "light_air", "light_toon", "light_coarse", "light_keeps", "light_asks", "light_few", "light_far_test", "light_far_pick", "light_far", "light_far_gather", "light_far_show", "light_gathers", "light_shows", "light_few_shows" }, .of_post_process = false, .drawn = "the light that bounces", .of_rays = true, .next = "While the light changes, `medium` follows twice as many rays as `low` and `high` four times: set `bounced_light` to `low` or `off`" },
 };
 
 const project_rendering = " in the project's `rendering`";

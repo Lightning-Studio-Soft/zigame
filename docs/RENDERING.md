@@ -1430,14 +1430,15 @@ pipeline and the same bytes, and the fields below are not read.
 | `current` | 0, 0 | metres a second along the entity's X and Z that its foam and small waves drift |
 | `shader` and what follows it | none | a WGSL file of the project's that draws it ("Water of your own") |
 
-**It is a choice that costs.** Every pixel of such water looks for the waves, the floor and what is mirrored, at
-every picture quality alike. What it adds to a frame on an Apple M5, whose graphics are built into the processor:
+**It is a choice that costs.** Every pixel of such water finds its place on the waves, the floor under it and what
+is mirrored, less of that at a lower picture quality (below). What it adds to a frame on an Apple M5, whose
+graphics are built into the processor:
 
 | | 1920 × 1080 | 2560 × 1440 |
 | --- | --- | --- |
 | no water | 0 | 0 |
-| `clarity` 0, the flat water, from over it | 1.3 to 4.6 ms | not measured |
-| `clarity` above 0, over a bay | 7 ms | not measured |
+| `clarity` 0, the flat water, from over it | 1.3 to 4.6 ms | 1.6 to 4.7 ms |
+| `clarity` above 0, over a bay | 7 ms | about 11 ms |
 | `clarity` above 0, close over it or under it | 13 to 14 ms | about 22 ms |
 
 A frame at 60 a second has 16.7 ms for everything. So keep it for water the player looks into, and leave a pond
@@ -1484,6 +1485,23 @@ So is a project's own `Water.shader`. Auto chooses no picture quality by such fr
 real water at once: a screenshot, a photo, a film, a replay's picture and a test's wait for it, and so does
 `bench`.
 
+**At a lower picture quality it leaves something out** ("Choosing picture quality"); where its waves are, and
+what a boat rides, never changes:
+
+| Picture quality | What such water does without |
+| --- | --- |
+| Standard | nothing |
+| Balanced | The small waves and what they do to the light on the floor come from a picture of them (`gpu/water_chops.zig`: three squares of 128 × 128, 2 to 18 m wide, drawn once a frame and repeated). What is mirrored is looked for in ten longer steps. Under water a pixel takes seven steps and not twelve, and asks in two places of each whether the sun comes there. |
+| Low, Minimum | That too, and nothing of the picture is mirrored, only the sky or the probe. The floor is seen where it is, not bent aside. Foam has torn edges in place of bubbles. Under water a pixel takes four steps, and asks in two places of each. |
+
+A file of the project's gets the same from `water_shaded` ("Water of your own"); where it calls `water_mirrored`
+itself it finds the land at Low too, in the ten longer steps. While the pipeline of another quality is being made,
+the one from before draws, so no frame waits. Where `quality` is `auto` the picture of the small waves is there
+from the start, for the same reason: 0.8 MB.
+
+Where Windows draws in software, on a computer without a graphics driver, such water is always as at Low, and its
+shadows have a hard edge: that driver gets larger shaders of it wrong ("Traps").
+
 #### How the surface is found
 
 Such water has no mesh. One triangle covers the part of the picture its box may be in, and every pixel goes
@@ -1493,10 +1511,16 @@ across the lens is as sharp as anything else, and `resolution` only counts for a
 
 - **The ray starts at the eye, not at the world's middle** (`gpu/water_rays.zig` works the four corners out
   in 64 bits), so a water ten kilometres out is as steady as one at home.
-- **It is cut to the box the waves never leave**, `wave_height` high, and goes through that in steps as long
-  as the water is sure to be free: how far it is over the surface, over how fast that can come nearer. From
-  above that is one or two; along the crests of a storm it is held to 48, growing with the distance.
-- **Seven halvings** then find the place between the last two steps, to a small part of a pixel.
+- **It is cut to the box the waves never leave**, `wave_height` high.
+- **A ray that goes down more steeply than the waves can rise meets them once**, so nothing is searched: from
+  where the water would be at rest it closes in by how far off it is and how fast that shrinks
+  (`water_straight_to`). That is two or three looks at the surface, and one where the water is at rest. Close
+  over a quiet sea it is three of four pixels.
+- **Any other ray** goes through the box in steps as long as the water is sure to be free: how far it is over
+  the surface, over how fast that can come nearer. Along the crests of a storm it is held to 48, growing with
+  the distance. Then the place between the last two steps is closed in on, until it is sure to a quarter of
+  what a pixel covers there; seven times at most.
+- **A file's own surface** may have a wall in it, and is always searched for, all seven times.
 - Waves a pixel hides are none: from there on it is a plane, and its roughness says that there were some.
 - **Depth is read and left from the eye** (`water_floor`, `water_depth_at`): what lies behind it, and its own
   for whatever is drawn or painted after it. The scene's own matrix would leave the water a hundredth of
@@ -1504,6 +1528,7 @@ across the lens is as sharp as anything else, and `resolution` only counts for a
   millimetre's rounding.
 - **What lies in it asks for the sun by one comparison** of the shadow map (`water_sun_at`), under a soft sun
   too: a shadow on the bed is seen through waves in moving light, and one soft edge more would show nowhere.
+  Only a shadow on the surface, seen from below, has the soft edge it has on land (`sun_tent`).
 
 #### How high it is
 
@@ -1622,9 +1647,12 @@ under the surface the water is as bright as from right over it, its floor too: `
 a depth in it already, and nothing takes it a second time. From there it dims as one goes down: with a
 `clarity` of 5 a noon is bright for some metres and dusk at fifteen or twenty, and a smaller `clarity` or a
 darker `color` makes a dark water. Half in and half out, the line runs across the lens where the waves are.
-It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, each
-with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
-camera is not dimmed by the water behind it, nor by the water before it. No camera under water, no pass. A
+It is one full-screen pass (`gpu/water_below.zig`, `shaders/water_below.wgsl`, twelve steps a pixel, seven or
+four at a lower picture quality, each with as much of what one sees in it), drawn right after the surface, so an effect or a particle near the
+camera is not dimmed by the water behind it, nor by the water before it. No camera under water, no pass. Whether the sun comes to a step it asks
+in 32 places or more for four pixels together, and a fixed pattern shares what is between them with the pixels
+around: with fewer, a shadow lies in the water in bands. The way one looks along is straight in the sun's map
+too, so the cascade, its matrix and its bias are worked out once for each cascade and not for each place. A
 room under a lake is in the dry when the water's `depth` ends over it.
 
 ### Height maps
@@ -4054,7 +4082,8 @@ what"), with the main pass's own matrix and a hair behind where they are. `air_s
 each column of cells, `air_around` that of the columns beside it as well, whose air a pixel mixes with its own, and a
 cell is spared when it ends farther away than that: a wall is not shown the light of the cell it stands in. **No frame
 before is asked**, so nothing that moves, comes or goes can show a cell that was spared, nor can the camera, however
-fast it goes, and the first frame of a view and a picture by itself spare as many as any other. A new kind of draw needs
+fast it goes, and the first frame of a view and a picture by itself spare as many as any other. A few pixels of a
+street in thick fog differ by 1 of 255 all the same (`world_occlusion_render_tests.zig` holds them to that). A new kind of draw needs
 to tell nothing. Nor is what such a cell showed remembered: should a lamp reach it in the next frame, it counts there as
 one nobody has seen (`UNKNOWN` in `air_sum.wgsl`).
 
@@ -4567,10 +4596,11 @@ it through windows and with lamps, as a real one.
 | … and up and down | 26 m | 51 m | 42 m |
 | Rays a frame while the light changes | 32,768 | 65,536 | 131,072 |
 | … and for a moment where it changes all at once | 131,072 | 196,608 | 262,144 |
-| GPU memory, without the scene for the rays | 37 MB | 84 MB | 142 MB |
+| GPU memory, without the scene for the rays | 38 MB | 87 MB | 147 MB |
 | … and for the picture of the light, 1920 × 1080 | 70 MB | 128 MB | 141 MB |
 | … at 3840 × 2160 | 192 MB | 187 MB | 576 MB |
 | … and what is kept of the picture before it, at either size | 12 and 27 MB | 27 MB | 29 and 116 MB |
+| … and while something toon is drawn, 1920 × 1080 | 7 MB | 17 MB | 17 MB |
 
 `medium` is the one to begin with. `low` is for a slow graphics card and for open landscapes, `high`
 for rooms with much in them. It stands on the `Environment` because it takes the place of the
@@ -5173,6 +5203,7 @@ the scene is drawn, in the same submit, but for rays that are too many for one (
 ```
 light_depth                  the depth of all that is solid and the way it faces, without its surfaces
 light_air                    the light in the air before that, only where something blends
+light_toon                   what toon surfaces ask, only where something is toon ("Toon shading")
 light_coarse                 that depth four times over, each half as fine as the one before
 light_keeps                  for each texel what the last picture had at the same place, or it is put
                              on the list of those that ask
@@ -5786,7 +5817,7 @@ darker than the next, where a probe stands in it and only those out in the room 
 
 Bounced light and the path tracer ask what a ray meets. Neither needs a graphics card that traces
 rays: compute shaders walk trees of boxes, on every GPU the engine runs on and in the browser.
-`gpu/d3d12_fxc_pipelines_tests.zig` builds them with Direct3D 12's old compiler, and says what takes
+`gpu/d3d12_fxc_frame_tests.zig` builds them with Direct3D 12's old compiler, and says what takes
 it over a second; `node tools/web/check.mjs` draws a scene with them in Chrome.
 
 | File | What |
@@ -5958,8 +5989,9 @@ held to.
   into the map. At most six rectangles a map; more are joined.
 - **A light's own change** is another matrix, and that is another map. Lights are ranked by how much
   they matter to the camera, and keep the slot their map is in while the ranks change.
-- **Cascades scroll.** A cascade's window moves by whole texels, and a texel of the light's plane keeps
-  its place in the layer, at its number modulo the map's side: the shader looks it up through a sampler
+- **Cascades scroll.** A cascade's window moves by two whole texels at a time (`gridAt`: a map half as wide,
+  such as that of the undercoats, keeps its texels too), and a texel of the light's plane keeps its place in the layer, at its number modulo the
+  map's side: the shader looks it up through a sampler
   that repeats (`shadow_wrap_sampler`, binding 15, `ShadowData.cascade_offsets`), and only the strips
   that came in are drawn. A window that goes along the light more than its depth holds is drawn anew,
   32 m deeper at both ends, so that the next one is far off. A caster more than 50 m above the shadowed
@@ -7321,8 +7353,8 @@ Set **When Auto may adjust** to a variable that is on there and off during play.
 | Level | What the window draws |
 | --- | --- |
 | Standard | The scene's lights and effects. An automatic coat uses medium detail, up to 24 layers. |
-| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. Light that bounces is `medium` at most. |
-| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. Light that bounces is `low`. |
+| Balanced | The same coat. The sun uses its fixed shadow filter in place of a widening soft edge. Light that bounces is `medium` at most. Water one sees into has less in it ("Water one sees into"). |
+| Low | Up to 12 layers on automatic coats and one layer in their shadows. Skips contact shadows. Light that bounces is `low`. Water one sees into is plainer still. |
 | Minimum | Low with the sun's map capped at 1024, the cheapest shadow filter and no SSAO, FXAA or bloom. The camera's TAA runs at scene size when enabled. For a smaller HDR scene the final colour pass enlarges it. The interface stays at screen size. |
 
 The window starts at Standard. At each level `gpu/quality_hold.zig` takes the median of nine GPU
@@ -7525,7 +7557,7 @@ rebuilds the scene bind group, which everything collected earlier would name sta
 | `toon_bands` | 1 | lit bands the light steps into (1–4): one is the two-tone shadow/lit, each more adds a step |
 | `toon_thresholds` | `[0.5, 0.72, 0.88, 0.96]` | where band `i + 1` begins on the **half-Lambert** scale (`N·L × 0.5 + 0.5`: 0 facing away, 0.5 the terminator, 1 facing the light) |
 | `toon_softness` | `0.04` each | half the width of each band's edge on that scale; 0 is a hard step. The first also widens a cast shadow's edge (below) |
-| `shadow_tint` | `[0.55, 0.5, 0.7]` | multiplied into the base colour on the shadow side; the shadow keeps `TOON_SHADOW_LEAK` (half) of the light's radiance so a tint reads (`pbr.wgsl`). It keeps that where the light doesn't get as well, so in a dark room a toon surface is brighter than what stands beside it; a darker tint in the materials for such rooms helps |
+| `shadow_tint` | `[0.55, 0.5, 0.7]` | multiplied into the base colour on the shadow side; the shadow keeps `TOON_SHADOW_LEAK` (half) of the light's radiance so a tint reads (`pbr.wgsl`); with bounced light only where light gets round to (below), without it in a dark room as well. The default is a lilac, and it colours the light that gets round into the shade as well: under a warm lamp the wall beside an open door is a little pink. A grey one, `[0.57, 0.57, 0.57]`, takes the colour out |
 | `rim_width` / `rim_color` | 0 / white | a band along the silhouette where `1 - N·V` passes `1 - rim_width`, brighter on the lit side |
 | `specular_size` / `specular_sharpness` | 0 / 0.8 | a painted dot where `N·H` is within `size / 2` of 1, its edge as hard as `sharpness`; only on the lit side, and only on a glossy surface: whole up to `roughness` 0.25, none from 0.5 (the default) |
 | `ramp_texture` | none | a PNG or JPEG (sRGB) sampled across `u` by the light value; its colour replaces the bands AND the tint (a hand-painted gradient); group 1, binding 5 |
@@ -7543,6 +7575,71 @@ by more than 8 in PBR; across the ball's centre row a one-band material shows 2�
 bands 4–7, PBR many more; the rim lifts the silhouette's red channel by 20+ and the specular dot
 the highlight by 15+ luma (on a 0.25 grey — a white ball under that sun saturates and nothing can
 add to it).
+
+**With bounced light** the shadow side keeps that half only of a light that gets round to where it is. A lamp or the sun behind a
+wall, a closed door or a building tints nothing there: a toon ball in a closed room was at 109 of 255 beside a plain one at 15, and is
+as dark as that one now (`light_toon_tests.zig`). What a light does reach keeps its tinted shadow side in one even tone, also at night
+under a lamp on ground that throws hardly any light back. Two things tell it, for the sun either of them and for a lamp the second, and
+`probe_arrives` asks the probes for both, ten centimetres before the surface and 30 towards the eye. Nothing is in the way there, and
+where a wall meets the ceiling a probe behind them would seem to see the surface itself:
+
+- **The light from everywhere around**, by what the sun brings there (`TOON_AROUND`): nothing up to 8.2 hundredths, all of
+  it from 11.2 on, and little of it at first. It tells by day. In a building's shadow, in a doorway and in an alley 2.5 metres wide it
+  is 11 hundredths and more, indoors on the wall beside a door 1.6 metres wide in full sun 9 at most. Close by no probe counts for more
+  than `toon_most` (`bounced_light.zig`), or beside a sunlit patch indoors, where one is far brighter than the next, the tone would come back within a hand's
+  breadth, as a pale strip with an edge.
+- **The share of its light that gets round to what lies around**, for each lamp its own (`TOON_ARRIVES`: up to a metre from
+  the lamp 36 to 50 hundredths, from three metres on 36 to 70),
+  whatever colour that has. It tells at night: close to a lamp and over dark ground the first is 1 or 2 hundredths, and beside lit
+  ground it tinted one side of a figure behind a house, and a wall indoors beside a wide open door. Every probe keeps for each lamp
+  how much of its light gets to where the probe's rays end, over how much would if nothing threw a shadow (`PROBE_GUIDE_LAMPS`).
+  What a ray meets within four metres counts for less, and all of it hardly by its brightness: a figure's own shadow lies close by
+  it, on the brightest ground under the lamp, and made a dark spot on the figure. So the share is 52 hundredths and more on a figure
+  90 centimetres from a lamp. With the lamps outside the open door it is 26 at most on the wall beside it, at every quality, and
+  right above it up to 35, however many they are. Through a door nearly as wide as the room 35 to 65 of them get to the walls, and with
+  50 as the upper end there too those had dark clouds. The sky is not in it, or a clear night would count as the light of the lamp behind
+  the house. Of the sun it takes twice that share: by day the first tells enough, and this one only has a say under a black sky.
+
+Only probes that surely see the place have a say, since others may stand outdoors behind the wall. Far from the eye, where they stand two
+metres apart and more, hardly any does (`PROBE_ARRIVES_SURELY`). There the bounced light that the surface itself gets stands for the first of
+the two: with the probes alone a corner of a room glowed, and a figure in a doorway had bands.
+
+**With several lamps** each has its own share. A ray of a probe asks one of the lights that would reach the place where it ends, the brighter ones
+more often, and tells whether that one gets through. So a weak lamp in a room keeps its tone beside a strong one outside, and that one tints
+nothing in there, wherever the two stand. A probe knows a lamp by its number: eleven for the lamps, and one for all suns together
+(`gpu/lamp_numbers.zig`). A lamp keeps its number for as long as it is there, so nothing changes on a wall when another one goes. Of more than
+eleven lamps some have the same number, and each of those has the share that they have together. Where hardly any of the light around a probe is
+a lamp's, few rays have asked it, and for a small part it has the share of all lights together (`PROBE_LAMP_AS_ALL`). Where no lamp is known yet
+the share is nothing, so that no figure behind a house lights up for a moment when one goes on. The tint of a figure that it does reach comes in
+with the bounced light, in a quarter of a second.
+
+In a doorway the tone goes softly from one to the other, and so it does on what stands in the light close to the edge of a building's shadow:
+a ball 30 centimetres from it has a soft gradient, one a metre away has its even tone. Between the slats of a blind no probe surely sees the
+place, the share is a guess there, and its way from none to all is longer at both ends (`TOON_UNSURE`), or the tone broke off along a ragged
+line. Without bounced light nothing of this is asked, and the picture is what it was. The
+rim (`rim_width`) doesn't follow it: a game sets that to keep a figure readable in the dark.
+
+**It has a small picture of its own** (`light_toon`, `cs_probe_toon`), since to ask eight probes for every lamp costs a pixel more than all else
+that it does. One texel is of 4 x 4 pixels at 1920 x 1080, 6 x 6 at `low`: twice the step of the picture of the light ("The picture of the
+light"). In a very large picture little room is left for it below that one, and it is of more: at `high` 6 x 6 at 3840 x 2160 and 12 x 12 at
+3840 x 2400. The light itself is no coarser for it. At `medium` and `high` one 7680 pixels high has no room left, and has the tone everywhere.
+
+A texel holds the share of every lamp, what comes from around, and how far away its surface is: once for the pixel in its middle, and once for the
+nearest surface among its pixels that is off that one's plane, a slat, a wire or a leaf. Every other texel tells the far end of either instead: of a
+slat seen nearly from the side a single pixel is half a metre, and its two ends have different tones. A pixel takes it from between the four texels
+around it that show its surface, so that a railing or a card of hair has nothing from the wall behind it (`toon_beside`; `TOON_BESIDE`, eight
+centimetres off its plane). At the edge of a slat seen nearly from the side four pixels are half a metre, and the last ones had a tone from there in some frames and not
+in others: beside an edge only what is within a few centimetres counts (`TOON_ALONG`). Where none of the four does, the one of all eight surfaces has
+a say that is closest to the pixel's own.
+
+⚠ A pixel keeps no more than where in that picture it reads, and reads each lamp's share in the loop over the lamps, right after its shadow. With all of
+the shares in hand before the loop, or with a way to ask the probes for a pixel that no texel shows, the shader held more while it looked up the
+shadows, fewer pixels ran side by side, and everything it does took longer: with nine lamps that was most of what all of this cost.
+
+What blends isn't in the picture's depth and asks the probes itself (`toon_see`). In a world without anything toon there is neither the pass nor
+room for it. The renderer looks through a world once when it first draws it; something toon that comes later is found by its first picture, which has
+the tone everywhere, and a still picture and a reflection probe's look again. From then on the room stays, or a figure would glow for a picture at every
+cut back to it, and the pass runs in the pictures that show something toon. `light_toon_tests.zig` holds it to a picture with a texel for each pixel (`toon_texel`).
 
 **The shadow's edge** (`toon_shadow`) is the filtered shadow's coverage sharpened around its half
 way: `smoothstep(0.5 − w, 0.5 + w, coverage)` over a 5×5 tent (`SHADOW_TENT_TOON`; a PBR surface keeps
@@ -7695,6 +7792,69 @@ incident edges, bends with the comb, gravity and wind, and uses the skin's joint
 The fragment tests its own length at the original UV. The light follows the
 same bends, trims and bare spots. The cheaper shadows use continuous surfaces
 at 55% and (with two layers) 28% of the length. The coat obeys the mesh's shadow switches.
+A coat has the shadow of what lies on it, and none of its own strands: how dark it is deep in the coat
+`strand_deep` says.
+
+The body stands before every light itself (`turned` in `fur_light.wgsl`). Seen from the side the light fades from 37
+degrees above the skin's horizon to as far below it as the hair is high: 20 degrees for a centimetre. So it runs out no
+more abruptly than on bare skin, and the underside of a jaw is dark. Where the camera looks against the light, it comes
+through the hair, and so the rim of a thin tail shines; within 18 to 37 degrees of the light itself the fade goes away
+and the maps alone decide. ⚠ The lower rim of a tail under a sun behind it lies in the tail's own shadow, so it is darker
+than the upper one.
+
+**Under the sun** a hair asks two maps of its own, beside the one that everything else asks. `sun_things` has
+all but the coats, and the hair asks it from where it is, so a hand that lies on the coat throws its shadow.
+Skin that is turned away from the sun would be asked from up to 10 cm further out, past the jaw over a neck, so such hair
+asks as if its skin stood along the light. On a coarse map it asks nearer to its skin, as bare skin does.
+`sun_undercoats` is half as wide and has the coats' undercoats alone. An undercoat is one closed surface over
+the skin (`src/fur/undercoat.zig`): 55% of the shortest hair of the triangles around, and beside shorter hair it
+rises by no more than half a metre a metre. So it is smooth however uneven the hair is, and the hair asks from
+just over it: what stands higher toward the sun is another part of the coat or of the body, such as the long
+hair of a jaw over a neck that is cut short. Under a sun lower than 20 degrees over the skin the hair asks from
+further out (`FUR_GRAZED`). Where one cascade ends the next one shows through before, in some of the pixels. Under a sun with
+a size the edge is as wide as what throws it is far off, by sixteen reads on a spiral that every pixel turns another
+way. A stroke of a tool works out the
+undercoat only where the hair changed. ⚠ A crest of long hair that is narrower than it is high has no undercoat of its
+length, and throws less shadow on short hair beside it than it would.
+
+The maps are there as long as the scene has a coat, seen or not, and are let go four seconds after its last one is gone
+(`ensureCoatMaps`): to make them takes 10 to 40 ms where the processor and the card share their memory. A picture draws
+only the cascades that a coat in view reaches (`coat_reach`). Their depth has 16 bits (`MapDepth.short`), so a cascade takes
+2.5 MB at `low`, 10 at `medium` and 40 at `high`. So a scene with a coat holds 10, 40 or 160 MB for them under a sun with four
+cascades, whether the coat is in view or not, and one without a coat holds nothing. One step of that depth is 2 mm
+and a sixteenth of a texel at most, and the hair asks from two steps off at least (`FUR_DEPTH`). A pipeline draws into maps of one
+kind, so what throws shadows has a second one for these maps, made while a scene with a coat loads (`warmCoatShadows`). ⚠ With 32 bits and
+`sun_things` half as wide, light shone in between a thin post and its shadow on the fur. `zigame perf` names the passes `sun_things` and `sun_undercoats`.
+
+**A coat is made ready before it is seen** (`dressWaiting` in `gpu/world_instances.zig`), or the picture in which it comes in view would
+stutter: the table of its mesh's places takes 5 ms for 30,000 corners, once a mesh, and its undercoat 1 to 2 ms. Coats out
+of view take turns, the nearest first: in a scene's first picture for 60 ms, so that Play starts as fast as before, and then
+one a picture. Only when a coat's buffers are made hangs on the clock, never what a picture shows. ⚠ A coat with painted maps
+or brush strokes gets only its mesh's table ahead: its files are read when it comes in view, for reading them would hold up
+a picture for a coat that nobody sees. ⚠ A turn does all parts of a model at once, so one with far more corners than that
+holds up a picture, once. ⚠ One that stands in view in the picture in which it comes is made ready there and then, and that
+picture takes so much longer.
+
+⚠ One map over 40 m, a sun's defaults, is coarse for the shadow that the hair of a jaw throws on the neck under it: a hair
+asks several centimetres further out there. For a furry figure that is seen from close by, set three maps
+(`shadow_cascades`) or a shorter `shadow_distance`. With three maps over 40 m the lower part of that shadow is still
+missing, about a quarter of it; a shorter `shadow_distance` brings most of it back.
+
+**Under a lamp** there is one map, with the coat's shells in it. A hair asks it from where the light on its way
+to it meets the outermost shell (`fur_outside` in `fur_light.wgsl`). A hand on the coat is between that place
+and the light. `skin.w` says how high that shell stands: combed hair comes down again, and rises a third of its
+length. The shells go straight from corner to corner of the mesh, so over short hair beside long they stand
+higher than the length map says: `height.y` is the length they are drawn for, and `fur_climb` how that climbs
+toward the light. The longest hair near the place counts, and a spot still leaves a few narrow dark places.
+The levels under the length map on the card hold the longest of their texels, each stroke renews those above
+it, and a coat without a map has none (`src/fur/longest.zig`).
+
+⚠ Asked from its own depth in a map with the shells, all that is under the 55% lay in full shade, and a pale
+coat had dark blotches. ⚠ Asked from straight above, by the hair's length, a hand on combed or wet hair threw no
+shadow. ⚠ From the shells in one map nobody can tell longer hair from a low thing beside it, nor the hair of
+another part of the body from the hair around: every rule by height or by angle either lost the shadow of a jaw
+on the neck under it or left dark slits in an uneven coat.
+
 Each pixel and layer has its own coverage threshold. Temporal anti-aliasing
 moves the thresholds and shifts all layers by a fraction of a step each frame.
 Single shots and views without temporal smoothing hold both fixed. For
@@ -8522,12 +8682,15 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   Water that lit both sides of its surface and asked the sun for its bed the way a surface does took over twenty times as long as a
   lit surface; with one `water_lit` and `water_sun_at`, one comparison, it takes less than twice as long. So a file of your own
   water calls `water_shaded` or `water_lit` once.
-  `gpu/d3d12_fxc_pipelines_tests.zig` builds every
-  lit, layered and custom variant, the passes a frame builds on first use, everything an effect is
-  drawn with (`effects_ahead.Needs`, kind by kind), one frame with an outline, a crowd and GPU
-  particles, each view of what a picture costs over one of everything there is to draw, and a few
-  frames of kept draws with some hidden, on a Direct3D 12 device that compiles with FXC (Windows
-  only; WARP will do).
+  Five test files build every pipeline on a Direct3D 12 device that compiles with FXC (Windows only;
+  WARP will do; `gpu/d3d12_fxc_fixture.zig`), so that the nightly run shares them out between its
+  jobs. `gpu/d3d12_fxc_lit_tests.zig` has every lit variant, `d3d12_fxc_surface_tests.zig` the layers
+  and parts of a surface, custom materials and decals, `d3d12_fxc_water_tests.zig` the water
+  at every picture quality, `d3d12_fxc_fur_tests.zig` the fur. `d3d12_fxc_frame_tests.zig` has the
+  passes a frame builds on first use, everything an effect is drawn with (`effects_ahead.Needs`, kind
+  by kind), one frame with an outline, a crowd and GPU particles, each view of what a picture costs
+  over one of everything there is to draw, a few frames of kept draws with some hidden, bounced light,
+  what falls and the lit air. To see what a change to one shader costs that compiler, run its file by name.
 - ⚠ **FXC can also get a shader wrong without a word.** With a ray and a `return` for each kind of
   light in `trace_lit`, path-traced pictures were black on Direct3D 12 or never done, and right with
   its newer compiler and everywhere else. One ray and one way out mended it. Only a picture tells:
@@ -8535,6 +8698,9 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   Windows with `ZIGAME_ADAPTER=software ZIGAME_BACKEND=d3d12`.
   What a function hands back as a structure from more than one place that compiler may lose, and give
   what nobody has set. `gpu/wgsl_tests.zig` holds all functions of the light to one way out.
+  And it may leave a branch out: in a large program it took it that a number held to 0 and 1 (`saturate`) is never quite 0 or 1, so with
+  `probe_within(…) < 1.0` as the question every place was past the last grid. No picture tells that, only a count of who came by, as in
+  `light_picture_tests.zig`. Ask the number that isn't held to them (`probe_left`).
 - ⚠ **Windows' software driver runs some large shaders wrongly** (WARP: where a computer has no graphics driver, and on GitHub's machines).
   `cs_probe_far` never came to its end there in about one of five starts of a program, and where it did, the picture could differ from
   start to start. With a limit on every loop of every shader the program hung more often, with that pass left out too: that came from the
@@ -8545,6 +8711,14 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   those rays (`light_picture.findsFar`), as it gets no surface with everything at once (`surface_pipeline.isDrawnFlat`). A hang or a wrong
   picture that only this driver has says nothing about a graphics card. One has been tried through Direct3D 12, an NVIDIA RTX 4080 SUPER:
   it ran these rays right, in an earlier state of their shader and with a limit on every loop, which none of them reached.
+- ⚠ **Windows' software driver can't draw a large shader of water one sees into.** The picture is there without the water, the frame never
+  ends, or the program is gone (a segmentation fault in `d3d10warp.dll`), now this and now that. What counts here is how many instructions
+  FXC makes of it (`D3DDisassemble` calls them slots): four forms with 7,246 to 8,606 were right in every round, and those from 8,608 on
+  were not, with 51 or 52 registers all of them. So one more line in any function of it can take it over, and a soft sun (about 1,700) or
+  light that bounces (about 1,050) does. Version 10.0.26100 of the driver does that, which Windows Server 2025 has; Microsoft's newest,
+  1.0.23, draws the larger ones too. So Windows' software driver gets the smallest whatever the frame asks for, and under a hard sun
+  (`water_pipeline.Look`): 6,856, or 7,435 with light that bounces. `water_detail_render_tests.zig` draws it under both suns and in both lights.
+  A page whose browser draws in software gets the same: it learns that much and not whose driver it is.
 - ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
   structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
   refuses that ("as_type cast … of different size"): the pipeline is missing on every Mac and right

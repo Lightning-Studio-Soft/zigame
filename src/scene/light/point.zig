@@ -14,6 +14,8 @@ pub const PointLight = struct {
     range: f32 = 10.0,
     /// Whether this light renders a shadow map (`GpuLight.param_z`).
     cast_shadows: bool = true,
+    /// Which of the scene's lamps it is (gpu/lamp_numbers.zig).
+    number: u8 = 1,
 
     /// Get a type-erased Light interface.
     pub fn light(self: *const PointLight) Light {
@@ -31,7 +33,7 @@ pub const PointLight = struct {
             .pos_y = self.position[1],
             .pos_z = self.position[2],
             .pos_w = self.range,
-            .param_z = if (self.cast_shadows) 1.0 else 0.0,
+            .param_z = light_mod.castsAs(self.cast_shadows, self.number),
         };
     }
 

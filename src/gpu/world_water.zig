@@ -21,6 +21,7 @@ const ResolvedMaterial = @import("world_materials.zig").ResolvedMaterial;
 const gpu_types = @import("gpu_types.zig");
 const culling = @import("culling.zig");
 const wading = @import("../water/water.zig");
+const chop = @import("../water/chop.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
 const GpuLight = @import("../scene/light/light.zig").GpuLight;
@@ -319,6 +320,7 @@ pub fn begin(self: *WorldRenderer, scene: Scene) void {
     if (self.pipeline.watched) self.looks.shown += 1;
     if (!isComing(&self.looks)) self.looks.fade.rest();
     if (!self.looks.any()) return;
+    self.pipeline.water.drawChops(&self.pipeline, self.frame_time);
     for (self.looks.list.items) |*look| wetGround(self, look, scene);
     const under = &(self.looks.under orelse return);
     for (self.looks.list.items) |look| if (look.surface == under.surface) return;
@@ -486,7 +488,7 @@ fn numbersOf(self: *WorldRenderer, look: *const Look, scene: Scene) water_pipeli
         .look = look.look,
         .wind = .{ look.wind[0], look.wind[1], drift[0], drift[1] },
         .sun = sunOf(scene.lights),
-        .forward = .{ scene.forward[0], scene.forward[1], scene.forward[2], 0 },
+        .forward = .{ scene.forward[0], scene.forward[1], scene.forward[2], if (look.isOwn()) 0 else 1 },
         .deep = water_rays.depthOf(scene.lens),
         .near = rays.near,
         .far = rays.far,
@@ -494,6 +496,7 @@ fn numbersOf(self: *WorldRenderer, look: *const Look, scene: Scene) water_pipeli
         .along = place.along,
         .across = place.across,
         .waves = place.waves,
+        .squares = .{ 1 / chop.squareSide(0), 1 / chop.squareSide(1), 1 / chop.squareSide(2), 0 },
         .reach = .{ look.plane.half[0], look.plane.half[1], look.reach[0], look.reach[1] },
         .march = marchOf(look),
         .lens = .{ rays.pixel[0], rays.pixel[1], look.roughness, if (look.isOwn()) own_steepness else place.steepest + 0.001 },
@@ -591,6 +594,7 @@ test "the first sun that shines is the one whose light plays on the floor" {
 test {
     _ = @import("water_look_render_tests.zig");
     _ = @import("water_bent_render_tests.zig");
+    _ = @import("water_detail_render_tests.zig");
     _ = @import("water_wade_render_tests.zig");
     _ = @import("water_below_render_tests.zig");
     _ = @import("water_below.zig");
