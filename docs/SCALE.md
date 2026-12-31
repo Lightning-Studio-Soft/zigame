@@ -543,7 +543,8 @@ rectangle as large as that outline (`vs_card_shadow`): depth only, no fragment s
 depth testing stays on. Cut, a dense swarm's shadow map is all overdraw. The rectangle has the
 outline's own area, its middle, and its long side where the figure's is; `shaders/crowd_outline.wgsl`
 measures the three once for each cell of the atlas, right after the bake. So the ground under a
-swarm gets about as much shadow as its figures throw, and at that number nobody sees its shape.
+swarm gets about as much shadow as its figures throw, and at that number nobody sees its shape. With
+a low sun it begins a little away from the feet, as thin legs count for little in its middle.
 A crowd changes over a quarter past the limit and back at the limit, so one whose size goes up
 and down around it keeps its shadows.
 
