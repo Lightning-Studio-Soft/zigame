@@ -17,7 +17,7 @@ no digit in its first seven characters needs more of them).
 The repository starts at 1.0.0, one commit tagged `v1.0.0`, so the 1.0.0 section names no
 commits; the next release lists the commits since that tag.
 
-<!-- changelog: skip d4ccf6c 619b8b1 511e44d4f c33b0de09 1fdb31e0e a85f19be8 07a007b73 a22a1aa19 ec55ec342 ac1212c6c 3c6110a21 ccd50a0cf 284a46567 1f4328ae6 4e5ef7572 -->
+<!-- changelog: skip d4ccf6c 619b8b1 511e44d4f c33b0de09 1fdb31e0e a85f19be8 07a007b73 a22a1aa19 ec55ec342 ac1212c6c 3c6110a21 ccd50a0cf 284a46567 1f4328ae6 4e5ef7572 3caccf079 -->
 
 ## [Unreleased]
 
@@ -43,7 +43,7 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 
 #### Graphics and effects
 
-- **Bounced light:** `bounced_light` on the `Environment` (`low`, `medium`, `high`). Sun, lamps, sky and glowing materials light a surface by way of others, so a red wall colours the white one beside it. Nothing is placed or baked: it follows what moves, opens or goes on. It is off until you turn it on: then rooms get darker, because the light they had was never there, and a frame takes some milliseconds longer. `zigame screenshot --path-traced` draws the exact picture to hold it against. <!-- e0e7c1410 0eec8997b 6d1177305 beca3fe19 04119df71 55d5f9ac0 728e7ca5e b3dd21994 c86b25a8b 3597a9438 a6f06f4cd d0b4b2c49 90a121c18 28f9bee86 3c3b2847b 82b34bf3f 3409c556b c863cd277 73063ca88 -->
+- **Bounced light:** `bounced_light` on the `Environment` (`low`, `medium`, `high`). Sun, lamps, sky and glowing materials light a surface by way of others, so a red wall colours the white one beside it. Nothing is placed or baked: it follows what moves, opens or goes on. It is off until you turn it on: then rooms get darker, because the light they had was never there, and a frame takes some milliseconds longer. `zigame screenshot --path-traced` draws the exact picture to hold it against. <!-- e0e7c1410 0eec8997b 6d1177305 beca3fe19 04119df71 55d5f9ac0 728e7ca5e b3dd21994 c86b25a8b 3597a9438 a6f06f4cd d0b4b2c49 90a121c18 28f9bee86 3c3b2847b 82b34bf3f 3409c556b c863cd277 73063ca88 db53f0505 -->
 - **Water one sees into:** `Water.clarity` gives depth, bent light, foam at the shore, wet sand and a view from below. Boats ride its waves (`Buoyancy.follow_water`), there are tides and currents, and whoever wades makes rings and splashes. `Water.shader` gives it a look or waves of your own. Water from before looks the same. <!-- a5e2f3f78 b99ab1481 3370c4364 6d1dcf3c3 e0712e709 -->
 - **Fur on a mesh that scripts can change:** put `Fur` on a `MeshRenderer`, still or skinned, and hair grows on it, long or a few millimetres short. It moves with the wind, and `zigame.fur` changes its length, direction and colour while the game runs, also through a pattern from a picture. `check_creature` marks holes, loose skin and bald spots of a model. <!-- 3b75de970 358486e80 a1f049cf7 fb053345d 531acf3f8 2a300b449 f55b60ef6 4a1793034 -->
 - **Light in the air and a full sky:** shafts of sun through a window, cones under lamps and mist in one place (`air` on the Environment, `FogVolume`), and a sky with dawn, dusk, moon and stars (`atmosphere_model: full`). Off until you turn them on. <!-- 320b8fc4b 055445df9 710746ec5 -->
@@ -108,6 +108,7 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 - **Gemini CLI needs a paid key:** Google closed it to personal accounts in June 2026. It still works with a paid Gemini API key or a company's licence, and the chat says where the key goes. The setup screen says in plain words what each agent costs today. <!-- f113d2a1a -->
 - **A mistyped command line** is answered with what is wrong and how that command is written; before the whole help came after it, and the reason had scrolled away. <!-- f113d2a1a -->
 - **Small windows:** most sheets are as tall as what is in them, their lists scroll, and every button and setting stays in sight, down to the smallest window. A narrow column no longer breaks a word in the middle. <!-- f113d2a1a ca093e245 65f131640 eed75b3ea bc2d1cc36 -->
+- **A money limit in Turbo mode says when it can't work:** Codex and Antigravity CLI don't tell zigame what a run costs. The chat says so before the run, and what ends it instead. A policy with only `max_cost_usd` no longer turns on there: add `max_minutes`, `max_turns` or `max_tokens`. <!-- 2c9690ce6 -->
 - **The delete key of a Mac** deletes the selection in the picture; before it took fn as well. <!-- f113d2a1a -->
 - **The agent's tools:** `blender_stage` answers "started" at once (`"wait": true` waits for the model, as before), and the short answer of `get_perf` leaves out older warnings and cheap passes and says how many (`detail` has all). <!-- 85dc70db8 de7466421 -->
 - **"Write" on your list of allowed calls** means the project's files, by where a path leads, for Gemini CLI too. <!-- 0c64b6d9f -->
@@ -137,6 +138,7 @@ pictures that changed:
 - **A build leaves more files out:** private keys, sign-in files and older builds of the game. It names each one; if your game needs one, name it under `publish.include` in `project.json`. <!-- 6b840ba4f -->
 - **A game with an orthographic camera looks a little different:** shiny ground is lit evenly from edge to edge, highlights moved to where they belong, and fog no longer lies in rings. <!-- 0e8d35188 59780d16d -->
 - **Shadows that were missing are there:** the sun's from things far out of view, a spot light's from a thing just out of view, and the outline and morph of a thing just past the picture's edge. A single point on a shadow's edge can differ too. <!-- 951d9ed43 c7e06e3dc -->
+- **A crowd far away has other shadows:** each figure throws its own outline, where a rectangle several times as large lay on the ground, and the far figures are as light as the ones near by. So the ground under a crowd is lighter. A crowd of more than 50,000 drawn units keeps rectangles, now as large as its figures. <!-- 0e5c4801e -->
 - **Corners far away look a little lighter:** `PostProcess.ssao` fades out in the distance, where it covered hills with dark specks and lines. <!-- 8bc790638 -->
 - **Faces from a few models change:** where a model's file gives no positions for a shape (morph target, shape key), 1.0 left that shape out, and each one after it answered to the name of the one before: a smile could close an eye. Every shape answers to its own name now; if your game worked around it, use the right one. Models exported from Blender are not affected. <!-- 4cd30330b -->
 - **Voxel ground:** on a `Planet` or a `TerrainVolume`, what falls lands elsewhere than before, and a 1.0 recording over such ground does not play back. On a client of an online match `zigame.planet.dig` answers 0, and the hole comes a moment later. <!-- be9d775ff e78e68e9c -->
@@ -192,6 +194,7 @@ What would change a finished game has a switch and stands in the list above.
 
 - When the graphics card has no memory left for a part of a picture, zigame goes on and draws it in the next frame; 1.0 ended. A screenshot, a film or a player's photo is taken again, or is an error that says what to do, never a black picture. <!-- e13c10b37 -->
 - Several digs in a row no longer load the scene again, stop Play and lose unsaved work. <!-- be9d775ff -->
+- Before Play and in a screenshot, a crowd on hills stands on the ground, not inside it. <!-- 80dd449de -->
 - A crowd that a script takes away and makes again is drawn, a morphing mesh keeps its painted colours and outline, and a mesh that two skins wear is whole on both. <!-- e78e68e9c 4cd30330b -->
 - A model file of a few hundred bytes can no longer keep zigame busy for hours. <!-- 4cd30330b -->
 - For games written in Zig: a `VolumetricChunkManager` with a full queue leaves no hole in its landscape. <!-- fd5307925 -->
