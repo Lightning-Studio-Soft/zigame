@@ -1,9 +1,5 @@
-//! `manifest.diagnose`: a hand-edited `project.json` that does not parse is
-//! answered with the line and column to fix, not "not a valid manifest".
-//! The Phase 12 gate found it (gate12 step 8): a mistyped gravity made the
-//! project refuse to open and `zigame check` printed only
-//! `invalid project.json (UnexpectedToken)` — the one command an agent runs to
-//! read its own edits back could not say which edit was wrong.
+//! `manifest.diagnose`: a hand-edited `project.json` that does not parse is answered with the line and column to fix. It once said
+//! only `UnexpectedToken`.
 const std = @import("std");
 const manifest = @import("manifest.zig");
 
@@ -26,15 +22,22 @@ test "a manifest parse accepts has no problem" {
     try expect((try manifest.diagnose(allocator, "{\"name\":\"ok\",\"gravity\":[0,-12,0]}")) == null);
 }
 
-test "a value of the wrong kind names its line and quotes it" {
-    const json =
-        \\{
-        \\  "name": "chk",
-        \\  "engine": "0.1.0",
-        \\  "gravity": "down"
-        \\}
-    ;
-    try expectProblem(json, 4, "\"gravity\": \"down\"");
+test "what is wrong in a project.json is told by its line, and quoted" {
+    // Each file begins with `{`, and its `name`.
+    for ([_]struct { rest: []const u8, line: u64, says: []const u8 }{
+        .{ .rest = ",\n  \"engine\": \"0.1.0\",\n  \"gravity\": \"down\"\n}", .line = 4, .says = "\"gravity\": \"down\"" },
+        // The comma before it is missing.
+        .{ .rest = "\n  \"engine\": \"0.1.0\"\n}", .line = 3, .says = "\"engine\"" },
+        // A width of 0 parses, and `Window.validate` refuses it.
+        .{ .rest = ",\n  \"window\": { \"width\": 0 }\n}", .line = 3, .says = "window" },
+        .{ .rest = ",\n  \"publish\": { \"include\": [\"../secret.env\"] }\n}", .line = 3, .says = "include with paths in the project" },
+        .{ .rest = ",\n  \"physics\": \"4d\"\n}", .line = 3, .says = "physics" },
+    }) |case| {
+        errdefer std.debug.print("in the file with \"{s}\"\n", .{case.says});
+        const json = try std.mem.concat(allocator, u8, &.{ "{\n  \"name\": \"chk\"", case.rest });
+        defer allocator.free(json);
+        try expectProblem(json, case.line, case.says);
+    }
 }
 
 test "a project of a newer zigame names both numbers on its number's line, also with a key in it twice" {
@@ -47,46 +50,4 @@ test "a project of a newer zigame names both numbers on its number's line, also 
         \\}
     ;
     try expectProblem(json, 4, "its zigame_project is 99, and this one reads up to 1");
-}
-
-test "broken JSON names the line it breaks on" {
-    const json =
-        \\{
-        \\  "name": "chk"
-        \\  "engine": "0.1.0"
-        \\}
-    ;
-    try expectProblem(json, 3, "\"engine\"");
-}
-
-test "a value that parses but is refused names its key's line" {
-    // A width of 0 is a valid `u32`, so the JSON parses; `Window.validate`
-    // refuses it. The problem points at the `window` key, and says why.
-    const json =
-        \\{
-        \\  "name": "chk",
-        \\  "window": { "width": 0 }
-        \\}
-    ;
-    try expectProblem(json, 3, "window");
-}
-
-test "a path out of the project under publish names its line, and says that it is include's" {
-    const json =
-        \\{
-        \\  "name": "chk",
-        \\  "publish": { "include": ["../secret.env"] }
-        \\}
-    ;
-    try expectProblem(json, 3, "include with paths in the project");
-}
-
-test "an unknown physics mode names the physics line" {
-    const json =
-        \\{
-        \\  "name": "chk",
-        \\  "physics": "4d"
-        \\}
-    ;
-    try expectProblem(json, 3, "physics");
 }

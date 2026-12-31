@@ -9,6 +9,7 @@ const std = @import("std");
 const Project = @import("project.zig").Project;
 const repo_template = @import("../util/repo_template.zig");
 const git_process = @import("../util/git_process.zig");
+const TestFolder = @import("../util/test_folder.zig").TestFolder;
 
 /// Give `root` (made if missing; it must not hold a project yet) the project
 /// `Project.createWithOptions(allocator, root, template_name, project_name,
@@ -19,6 +20,13 @@ pub fn createWithGit(root: []const u8, template_name: []const u8, project_name: 
     const key = try std.fmt.bufPrint(&key_buffer, "project:{s}/{s}", .{ template_name, project_name });
     const template = try repo_template.keyed(key);
     try template.layOrMake(std.testing.io, root, Made{ .root = root, .template_name = template_name, .project_name = project_name }, Made.make);
+}
+
+/// The `empty` template as `<folder>/<name>`, without git.
+pub fn createEmpty(folder: *const TestFolder, name: []const u8) !Project {
+    const root = try folder.sub(name);
+    defer std.testing.allocator.free(root);
+    return Project.createWithOptions(std.testing.allocator, root, "empty", name, .{ .git = false });
 }
 
 const Made = struct {

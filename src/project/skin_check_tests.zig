@@ -2,9 +2,9 @@
 //! `validateProject`: a skin past `constants.MAX_JOINTS_PER_DRAW` is an error
 //! naming the asset, the skin and its joint count; a skin at the cap is not.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const gltf = @import("../assets/gltf.zig");
@@ -12,13 +12,6 @@ const skin_check = @import("skin_check.zig");
 
 const Project = project_mod.Project;
 const allocator = std.testing.allocator;
-
-fn builtinRegistry() !registry_mod.ComponentRegistry {
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    errdefer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return registry;
-}
 
 fn mentioning(diagnostics: []const validate.Diagnostic, fragment: []const u8) usize {
     var found: usize = 0;
@@ -31,26 +24,18 @@ fn mentioning(diagnostics: []const validate.Diagnostic, fragment: []const u8) us
 /// The diagnostics `zigame check` gives a project whose scene draws the
 /// walker (4 joints) with `extra` more joints as `mesh`.
 fn checkWalker(extra: usize, mesh: []const u8) ![]validate.Diagnostic {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const glb = try anim_fixtures.walkerGlbWith(allocator, extra);
     defer allocator.free(glb);
-    try project.writeFile("assets/walker.glb", glb);
+    try bench.project.writeFile("assets/walker.glb", glb);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
         \\{{"id": 1, "name": "Dealer", "components": {{"Transform": {{}}, "MeshRenderer": {{"mesh": "{s}"}}}}}}]}}
     , .{mesh});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 test "skin check: a skin past the joint cap is an error naming the asset, the skin and its joints" {

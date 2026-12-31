@@ -1,7 +1,5 @@
-//! **The upgrade's report never says less than it knows** (`upgrade.zig`): an
-//! older zigame of which nothing ran is no side to compare with, and what one of
-//! the two could not do is named, with why. The records are the JSON that a side
-//! is kept as.
+//! **The upgrade's report never says less than it knows** (`upgrade.zig`): a side of which nothing ran is no side to compare with,
+//! and what one of the two could not do is named, with why.
 const std = @import("std");
 const upgrade = @import("upgrade.zig");
 

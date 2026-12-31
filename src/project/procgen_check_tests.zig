@@ -2,40 +2,13 @@
 //! node, a missing one by entity, a bad edit log by file, a relief taller than
 //! its planet by entity; a good project is quiet (docs/PROCGEN.md).
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 
 const Project = project_mod.Project;
 const allocator = std.testing.allocator;
-
-const Sandbox = struct {
-    tmp: std.testing.TmpDir,
-    buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
-    len: usize = 0,
-
-    fn init() !Sandbox {
-        var sandbox = Sandbox{ .tmp = std.testing.tmpDir(.{}) };
-        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
-        return sandbox;
-    }
-
-    fn path(self: *const Sandbox) []const u8 {
-        return self.buffer[0..self.len];
-    }
-
-    fn deinit(self: *Sandbox) void {
-        self.tmp.cleanup();
-    }
-};
-
-fn builtinRegistry() !registry_mod.ComponentRegistry {
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    errdefer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return registry;
-}
 
 fn mentions(diagnostics: []const validate.Diagnostic, severity: validate.Severity, fragment: []const u8) bool {
     for (diagnostics) |diagnostic| {
@@ -56,19 +29,13 @@ const File = struct { path: []const u8, text: []const u8 };
 /// The diagnostics `zigame check` gives a project whose one scene holds
 /// `entities_json`, with `files` written first.
 fn checkScene(entities_json: []const u8, files: []const File) ![]validate.Diagnostic {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    for (files) |file| try project.writeFile(file.path, file.text);
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    for (files) |file| try bench.project.writeFile(file.path, file.text);
     const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"Camera\", \"components\": {{\"Transform\": {{}}, \"Camera\": {{}}}}}}, {s}]}}", .{entities_json});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = try builtinRegistry();
-    defer registry.deinit();
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 fn hasErrors(diagnostics: []const validate.Diagnostic) bool {

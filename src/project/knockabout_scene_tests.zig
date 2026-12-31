@@ -1,15 +1,5 @@
-//! **Knockabout's level is built, not typed** (docs/TEMPLATES.md → "Examples",
-//! docs/NETWORKING.md → "State sync"). The construction site's fixed parts are
-//! a short scene draft (only the fields that differ from the defaults); the
-//! four workers are `physics.ragdoll.spawnHumanoid` ragdolls, each part renamed
-//! "Worker N Pelvis" (the worker script finds them by name), put on the
-//! `workers` collision layer (workers pass through each other: the one choice
-//! that keeps a crowd of predicted ragdolls within a few centimetres of the
-//! host at 150 ms) and marked `Replicated`, with a `Grab` on each forearm and
-//! an `ActiveRagdoll`, `PlayerSlot` and `worker.lua` on the root. The saved
-//! form of that world is `src/templates/knockabout/scenes/main.json` — this test
-//! holds the two equal, and `ZIGAME_KNOCKABOUT_WRITE=1` rewrites the file
-//! (and `assets/wall.glb`, the wall's fractured pieces) after a change here.
+//! **Knockabout's level is built, not typed** (docs/TEMPLATES.md → "Examples"): the level made here is held equal to
+//! `src/templates/knockabout/scenes/main.json`. `ZIGAME_KNOCKABOUT_WRITE=1` writes that file and `assets/wall.glb` anew.
 const std = @import("std");
 const components = @import("../components/mod.zig");
 const component_registry = @import("../ecs/component_registry.zig");

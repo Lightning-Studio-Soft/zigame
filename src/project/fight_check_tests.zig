@@ -2,9 +2,9 @@
 //! is named by its place in the file, a fighter or a stage that points at
 //! nothing is an error, and a correct fight raises nothing.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 
 const Project = project_mod.Project;
@@ -38,22 +38,13 @@ fn fightMentions(diagnostics: []const validate.Diagnostic) usize {
 
 /// The diagnostics for a project holding `files` (path, text) and a scene of `entities_json`.
 fn check(files: []const [2][]const u8, entities_json: []const u8) ![]validate.Diagnostic {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const length = try tmp.dir.realPath(std.testing.io, &buffer);
-    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    for (files) |file| try project.writeFile(file[0], file[1]);
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    for (files) |file| try bench.project.writeFile(file[0], file[1]);
     const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"Camera\", \"components\": {{\"Transform\": {{}}, \"Camera\": {{}}}}}}{s}]}}", .{entities_json});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 const good_fight =

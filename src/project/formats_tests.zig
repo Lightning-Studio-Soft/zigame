@@ -1,7 +1,5 @@
-//! The numbers of zigame's file formats and the steps between them
-//! (docs/PROJECT_FORMAT.md -> "Every file's number"), over made-up steps: no
-//! release has one yet. `src/ops/old_files_tests.zig` puts every real reader
-//! through one.
+//! The numbers of zigame's file formats and the steps between them, over made-up steps: no release has one yet.
+//! `src/ops/old_files_tests.zig` puts every real reader through one.
 const std = @import("std");
 const museum = @import("museum");
 const museum_paths = @import("museum_paths");

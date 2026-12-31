@@ -35,35 +35,7 @@ pub fn testPublic(seed_byte: u8) !sign.PublicText {
     return sign.publicText(try testKey(seed_byte));
 }
 
-/// A temp folder and its absolute path.
-pub const Sandbox = struct {
-    tmp: std.testing.TmpDir,
-    buffer: [Dir.max_path_bytes]u8 = undefined,
-    len: usize = 0,
-
-    pub fn init() !Sandbox {
-        var sandbox: Sandbox = .{ .tmp = std.testing.tmpDir(.{}) };
-        sandbox.len = try sandbox.tmp.dir.realPath(io, &sandbox.buffer);
-        return sandbox;
-    }
-
-    pub fn path(self: *const Sandbox) []const u8 {
-        return self.buffer[0..self.len];
-    }
-
-    /// `<sandbox>/<parts...>`. Caller frees.
-    pub fn join(self: *const Sandbox, parts: []const []const u8) ![]u8 {
-        var all: std.ArrayList([]const u8) = .empty;
-        defer all.deinit(allocator);
-        try all.append(allocator, self.path());
-        try all.appendSlice(allocator, parts);
-        return std.fs.path.join(allocator, all.items);
-    }
-
-    pub fn deinit(self: *Sandbox) void {
-        self.tmp.cleanup();
-    }
-};
+pub const Sandbox = @import("../util/test_folder.zig").TestFolder;
 
 pub fn writeFile(path: []const u8, contents: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| try Dir.cwd().createDirPath(io, parent);

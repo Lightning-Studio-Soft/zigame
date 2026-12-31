@@ -2,9 +2,9 @@
 //! raises nothing, and whatever would play nothing in the game is named with
 //! its file and line.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 
 const Project = project_mod.Project;
@@ -15,27 +15,18 @@ const Expected = struct { severity: validate.Severity, path: []const u8, line: ?
 /// What `zigame check` says of a project with these cue files and a trigger
 /// whose rows are `rows`, as far as it is about cues, in order.
 fn expectExactly(files: []const [2][]const u8, rows: []const u8, expected: []const Expected) !void {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("prefabs/sparks.json", "{ \"zigame_scene\": 1, \"entities\": [ { \"id\": 0, \"name\": \"Sparks\", \"components\": { \"Transform\": {}, \"ParticleEmitter\": {} } } ] }");
-    try project.writeFile("assets/hit.wav", "RIFF");
-    for (files) |file| try project.writeFile(file[0], file[1]);
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("prefabs/sparks.json", "{ \"zigame_scene\": 1, \"entities\": [ { \"id\": 0, \"name\": \"Sparks\", \"components\": { \"Transform\": {}, \"ParticleEmitter\": {} } } ] }");
+    try bench.project.writeFile("assets/hit.wav", "RIFF");
+    for (files) |file| try bench.project.writeFile(file[0], file[1]);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
         \\{{"id": 1, "name": "Plate", "components": {{"Transform": {{}}, "Trigger": {{"reactions": {s}}}}}}}]}}
     , .{rows});
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var found: usize = 0;
     for (diagnostics) |one| {

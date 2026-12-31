@@ -1,12 +1,9 @@
-//! `zigame check` on clothes over each other, through the real
-//! `validateProject`: skirts whose mesh is coarse enough raise nothing, nor does
-//! a fine one alone; one too fine for its thickness is named with numbers that
-//! would do, and those numbers raise nothing. A game that keeps to 1.0 is named
-//! sooner, for its clothes hold less.
+//! `zigame check` on clothes over each other, through the real `validateProject`: one too fine for its thickness is named with
+//! numbers that would do, and sooner in a game that keeps to 1.0.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const fixtures = @import("../assets/fixtures.zig");
 
@@ -18,19 +15,13 @@ const Game = enum { new, kept_at_1_0 };
 /// What `zigame check` says of the cloths of a scene with a petticoat and a
 /// skirt, given as the JSON of their `Cloth`. One string, a line for each.
 fn said(game: Game, petticoat: []const u8, skirt: []const u8, skirt_x: f32) ![]u8 {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    if (game == .kept_at_1_0) try project.setManifestKey(allocator, "behaviour", "{\"cloth_settles\":false}");
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    if (game == .kept_at_1_0) try bench.project.setManifestKey(allocator, "behaviour", "{\"cloth_settles\":false}");
     // Fourteen millimetres wide, in the middle of the waist.
     const glb = try fixtures.boxGlbAt(allocator, .{ 0.007, 0.007, 0.007 }, .{ 0, 0, 0 });
     defer allocator.free(glb);
-    try project.writeFile("assets/box.glb", glb);
+    try bench.project.writeFile("assets/box.glb", glb);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [
         \\  {{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
@@ -39,11 +30,8 @@ fn said(game: Game, petticoat: []const u8, skirt: []const u8, skirt_x: f32) ![]u
         \\]}}
     , .{ petticoat, skirt_x, skirt });
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var all: std.ArrayList(u8) = .empty;
     errdefer all.deinit(allocator);

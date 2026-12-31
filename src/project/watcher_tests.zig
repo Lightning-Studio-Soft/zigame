@@ -1,7 +1,4 @@
-//! Tests for the polling watcher: baseline, debounce, deletion confirmation,
-//! self-write suppression (consumed once, expiring), nested paths, and the
-//! background thread with its wake callback. Scans are driven by `scanOnce` so
-//! the rules are exercised deterministically; one test runs the real thread.
+//! The polling watcher, driven by `scanOnce` so that each rule has its own scan; one test runs the real thread.
 const std = @import("std");
 const watcher_mod = @import("watcher.zig");
 const Patience = @import("../harness/patience.zig").Patience;
@@ -435,11 +432,8 @@ test "a confirmed write is swallowed however late the scan sees it" {
 
 // ─── Git refs (Options.git) ─────────────────────────────────────────────
 //
-// A checkpoint, a version or a fork made by another process — the CLI, a
-// terminal agent, plain git — is a moved ref. These lay the refs out by hand
-// (what git writes: a 40-hex sha and a newline per loose ref), so the rules
-// are tested without a `git` on the machine; `ops/history_ops_tests.zig` runs
-// the same path against real git.
+// A checkpoint made by another process is a moved ref. They are laid out by hand here, as git writes them; `ops/history_ops_tests.zig`
+// has the same path against real git.
 
 const sha_one = "1111111111111111111111111111111111111111\n";
 const sha_two = "2222222222222222222222222222222222222222\n";
@@ -653,12 +647,8 @@ test "git refs: the fingerprint is the refs, not the order they were written in"
 }
 
 test "two writes of the engine's in a row: the first one's late report does not use up the second's arm" {
-    // `merge_lane` saves the open scene (announced, written, confirmed),
-    // then a thread announces the merge's own write of it. On the Windows
-    // PC git took ~50 ms between the two, so the scan that reported the save
-    // could land after the second announcement: it used up that arm, the
-    // merged file came back as a stranger's edit, and the reload threw away
-    // what the person changed while git worked.
+    // Git takes about 50 ms between the two: the scan that reported the save used up the second announcement, the merged file came
+    // back as a stranger's edit, and the reload threw away what the person changed meanwhile.
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
     try sandbox.write("scenes/main.json", "{}");
@@ -688,10 +678,8 @@ test "two writes of the engine's in a row: the first one's late report does not 
 }
 
 test "a save confirmed while a scan is under way does not come back as an edit, whatever the scan had seen before it" {
-    // An agent digs fifteen times, and each dig saves the scene. The scan that was sure of
-    // one save reported it when the next was confirmed already: it was no longer the write
-    // that was awaited, the scene was loaded again, Play stopped, and what was made since
-    // the save was gone.
+    // The scan that was sure of one save reported it when the next was confirmed already: the scene was loaded again, Play stopped,
+    // and what was made since the save was gone.
     for ([_]enum { saved, edited, deleted }{ .saved, .edited, .deleted }) |seen| {
         errdefer std.debug.print("the scan had seen the scene {t}\n", .{seen});
         var sandbox = try Sandbox.init();
@@ -776,10 +764,8 @@ test "a confirmed write does not hide an edit that landed on top of it" {
 // ─── Latency (docs/TESTING.md → "Targets": hot reload under 100 ms) ─────────
 
 test "a change is confirmed after settle_ms, not after a whole interval" {
-    // Hot reload's latency used to be a scan to see a save plus a whole second
-    // interval to see it hold still: 250-500 ms at the old 250 ms interval.
-    // Now the scan that sees a file change brings the next one forward to
-    // `settle_ms`. With an interval of an hour, only that rule can report it.
+    // A change once waited a whole second interval to be seen holding still. Now the scan that sees it brings the next one forward to
+    // `settle_ms`: with an interval of an hour, only that rule can report it.
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
     const watcher = try Watcher.init(std.testing.allocator, std.testing.io, sandbox.root(), .{
@@ -823,9 +809,7 @@ test "the wait between scans: the interval, the settle after a change, and never
 
 // ─── The project's own files (docs/PROJECT_FORMAT.md → "Hot reload") ───────
 //
-// Until 2026-10-13 only the subfolders were scanned, so a hand edit of
-// `project.json` (the theme, the input map, every setting), of `strings.json`
-// or of a screen under `ui/` did nothing until the project was opened again.
+// Once only the subfolders were scanned, and an edit of `project.json`, `strings.json` or a screen did nothing until the next start.
 
 test "project.json and strings.json at the root are watched; other root files are not" {
     var sandbox = try Sandbox.init();

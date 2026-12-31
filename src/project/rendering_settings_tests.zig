@@ -151,33 +151,24 @@ test "the project fallback carries the stylized stages an art style writes" {
     }
 }
 
-test "cloud_quality is saved like air_quality, and only by a name it knows" {
-    const patch = try @import("rendering_settings.zig").manifestPatch(allocator, "{\"cloud_quality\":\"low\"}");
-    defer allocator.free(patch);
-    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
-    defer allocator.free(document);
-    const parsed = try manifest.parse(allocator, document);
-    defer parsed.deinit();
-    try std.testing.expectEqual(.low, parsed.value.rendering.?.cloud_quality.?);
-    try std.testing.expectEqual(null, parsed.value.rendering.?.air_quality);
-    if (manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"cloud_quality\":\"best\"}}")) |unexpected| {
-        unexpected.deinit();
-        return error.InvalidSettingsAccepted;
-    } else |_| {}
-}
-
-test "weather_quality is saved like the others, and only by a name it knows" {
-    const patch = try @import("rendering_settings.zig").manifestPatch(allocator, "{\"weather_quality\":\"medium\"}");
-    defer allocator.free(patch);
-    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
-    defer allocator.free(document);
-    const parsed = try manifest.parse(allocator, document);
-    defer parsed.deinit();
-    try std.testing.expectEqual(.medium, parsed.value.rendering.?.weather_quality.?);
-    if (manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"weather_quality\":\"best\"}}")) |unexpected| {
-        unexpected.deinit();
-        return error.InvalidSettingsAccepted;
-    } else |_| {}
+test "the air's, the clouds' and the weather's quality are each saved beside the rest, and only by a name they know" {
+    inline for (.{ .{ "air_quality", .medium }, .{ "cloud_quality", .low }, .{ "weather_quality", .medium } }) |row| {
+        const name, const value = row;
+        errdefer std.debug.print("{s}\n", .{name});
+        const patch = try @import("rendering_settings.zig").manifestPatch(allocator, "{\"" ++ name ++ "\":\"" ++ @tagName(value) ++ "\"}");
+        defer allocator.free(patch);
+        const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
+        defer allocator.free(document);
+        const parsed = try manifest.parse(allocator, document);
+        defer parsed.deinit();
+        inline for (.{ "air_quality", "cloud_quality", "weather_quality" }) |other| {
+            try std.testing.expectEqual(if (comptime std.mem.eql(u8, name, other)) value else null, @field(parsed.value.rendering.?, other));
+        }
+        if (manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"" ++ name ++ "\":\"best\"}}")) |unexpected| {
+            unexpected.deinit();
+            return error.InvalidSettingsAccepted;
+        } else |_| {}
+    }
 }
 
 test "picture quality: the choice and gate survive a save, and old files leave both alone" {
@@ -253,20 +244,6 @@ test "rendering_settings: a render scale is a block of its own, in range, and nu
     try std.testing.expectEqual([2]f32{ 0.5, 1 }, (settings_mod.Resolution{}).limits());
     try std.testing.expectEqual([2]f32{ 0.4, 1.5 }, (settings_mod.Resolution{ .scale = 1.5, .min_scale = 0.4 }).limits());
     try std.testing.expectError(error.InvalidRenderingSettings, (settings_mod.Resolution{ .min_scale = 0.8, .max_scale = 0.6 }).validate());
-}
-
-test "air_quality is saved beside the post-processing, and only by a name it knows" {
-    const patch = try @import("rendering_settings.zig").manifestPatch(allocator, "{\"air_quality\":\"medium\"}");
-    defer allocator.free(patch);
-    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
-    defer allocator.free(document);
-    const parsed = try manifest.parse(allocator, document);
-    defer parsed.deinit();
-    try std.testing.expectEqual(.medium, parsed.value.rendering.?.air_quality.?);
-    if (manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"air_quality\":\"best\"}}")) |unexpected| {
-        unexpected.deinit();
-        return error.InvalidSettingsAccepted;
-    } else |_| {}
 }
 
 test "picture quality: water one sees into has all of its look but at the lower levels" {

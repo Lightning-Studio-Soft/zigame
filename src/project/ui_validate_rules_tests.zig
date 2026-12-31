@@ -27,9 +27,7 @@ const lines =
 
 /// What `check` says about one screen of these widgets, a line each, in order.
 fn said(widgets: []const u8) ![]u8 {
-    const text = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\":1,\"entities\":[{{\"id\":0,\"name\":\"Root\",\"components\":{{\"Screen\":{{}}}}}},{s}]}}", .{widgets});
-    defer allocator.free(text);
-    var kit = try Kit.init(&.{
+    return kit_mod.saidOf(&.{
         .{ .path = "scenes/main.json", .text = scene },
         .{ .path = "scripts/game.lua", .text = script },
         .{ .path = "data/gear.json", .text = gear },
@@ -37,18 +35,7 @@ fn said(widgets: []const u8) ![]u8 {
         .{ .path = "data/spells.json", .text = spells },
         .{ .path = "art/fire.png", .text = "a picture" },
         .{ .path = "strings.json", .text = lines },
-        .{ .path = "ui/shop.json", .text = text },
-    });
-    defer kit.deinit();
-    const result = try kit.session.ops().check(allocator);
-    defer Session.freeCheckResult(allocator, result);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (result.diagnostics) |diagnostic| {
-        if (!std.mem.eql(u8, diagnostic.path orelse "", "ui/shop.json")) continue;
-        try out.print(allocator, "{s}\n", .{diagnostic.message});
-    }
-    return out.toOwnedSlice(allocator);
+    }, "ui/shop.json", "{}", widgets);
 }
 
 fn expectSaid(widgets: []const u8, expected: []const u8) !void {

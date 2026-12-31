@@ -1,9 +1,9 @@
 //! `zigame check` on borrowed clips, through the real `validateProject`: good
 //! ones raise nothing, and each way to get one wrong is named with its line.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const figures = @import("../animation/figure_fixture.zig");
 
@@ -18,27 +18,18 @@ const Said = struct { severity: validate.Severity = .err, line: ?u32 = 1, messag
 /// All that `zigame check` says about borrowed clips in a project with the
 /// three figures and these files is `said`, file by file as they are called.
 fn expectSaid(files: []const File, said: []const Said) !void {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     for ([_]struct { []const u8, *const fn (std.mem.Allocator) anyerror![]u8 }{
         .{ "assets/hero.glb", figures.heroGlb },       .{ "assets/stocky.glb", figures.stockyGlb },
         .{ "assets/strider.glb", figures.striderGlb }, .{ "assets/slow.glb", slowGlb },
     }) |figure| {
         const glb = try figure[1](allocator);
         defer allocator.free(glb);
-        try project.writeFile(figure[0], glb);
+        try bench.project.writeFile(figure[0], glb);
     }
-    for (files) |file| try project.writeFile(file.path, file.text);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    for (files) |file| try bench.project.writeFile(file.path, file.text);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     std.mem.sort(validate.Diagnostic, diagnostics, {}, byPath);
     var found: usize = 0;

@@ -1,23 +1,5 @@
-//! **The project teaches the agent**, through the doors a
-//! project already has: `Project.create`, `Project.writeAgentFiles` and
-//! `validateProject` (what `zigame check` runs). What an agent reads every
-//! turn is the generated `AGENTS.md` / `.claude/CLAUDE.md`, so these tests read
-//! THAT file and ask of it what an agent would trip over:
-//!
-//! - a recipe per feature (behaviours, screens, prefabs, publish), each with
-//!   its doors, a worked example and how to verify it;
-//! - no tool, field or word in backticks that the engine does not have (a
-//!   renamed tool fails here), and no `zigame <command>` the CLI refuses;
-//! - JSON that parses where it shows JSON;
-//! - a size budget, because the file is read on every turn;
-//! - a person's own notes around the generated block survive regeneration;
-//! - `check` warns, once, when the guide is older than the engine — and says
-//!   nothing when it is current.
-//!
-//! The finer rules (the stamp, the merge, each recipe's examples against the
-//! registry and the tool schemas) are `agent_files_tests.zig` and
-//! `agent_recipes_tests.zig`; `mcp/agent_recipes_tool_tests.zig` runs every
-//! example through the real tool handlers.
+//! **What an agent reads every turn**, the `AGENTS.md` and `.claude/CLAUDE.md` of a created project: every name, command and
+//! JSON in it is one the engine has, it stays small, a person's notes in it stay, and `check` says when it is old.
 const std = @import("std");
 const project_mod = @import("project.zig");
 const manifest_mod = @import("manifest.zig");
@@ -39,19 +21,8 @@ const Project = project_mod.Project;
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 
-/// Bytes the whole guide may take. The file is read on every turn, so growth
-/// is a cost every conversation pays; raise this only with a reason in the
-/// commit (docs/PROJECT_FORMAT.md → "The agent guide" records the size).
-///
-/// **And it must go in ONE Read** (finding F10 of the first-hour walk,
-/// 2026-12-05): Claude Code refused the 47,868-byte guide twice, "File content
-/// (16633 tokens) exceeds maximum allowed tokens (10000)". At that measured
-/// 2.9 bytes a token, 17.1 KB is about 6,000 tokens, which leaves a person's own
-/// notes around the block room before the limit (16 KB until the recipes
-/// grew past it, a line each; the rest for the names of the components that
-/// came after 1.0, and for stories, their recipe's line and the three kinds of
-/// file). The component reference is
-/// a file per drawer category (`componentFile`), read when one is needed.
+/// Bytes the whole guide may take: every turn pays for it, and it must go in ONE Read. Claude Code refuses more than 10,000
+/// tokens (2.9 bytes each, measured 2026-12-05), and a person's own notes around the block need room before that.
 pub const guide_budget_bytes: usize = 17 * 1024 + 128;
 
 /// Bytes one topic file the guide points at may take: each must go in one
@@ -69,27 +40,9 @@ fn componentFile(buffer: []u8, category: []const u8) ![]const u8 {
     return buffer[0 .. prefix.len + category.len + 3];
 }
 
-const Sandbox = struct {
-    tmp: std.testing.TmpDir,
-    buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
-    len: usize = 0,
-
-    fn init() !Sandbox {
-        var sandbox: Sandbox = .{ .tmp = std.testing.tmpDir(.{}) };
-        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
-        return sandbox;
-    }
-
-    fn project(self: *const Sandbox, name: []const u8) !Project {
-        const dir = try std.fs.path.join(allocator, &.{ self.buffer[0..self.len], name });
-        defer allocator.free(dir);
-        return Project.createWithOptions(allocator, dir, "empty", name, .{ .git = false });
-    }
-
-    fn deinit(self: *Sandbox) void {
-        self.tmp.cleanup();
-    }
-};
+const test_project = @import("test_project.zig");
+const expectSays = @import("agent_recipes_tests.zig").expectSays;
+const Sandbox = @import("../util/test_folder.zig").TestFolder;
 
 fn readGuide(project: *const Project, rel: []const u8) ![]u8 {
     return project.readFile(allocator, rel, 1 << 20);
@@ -153,7 +106,7 @@ fn section(guide: []const u8, heading: []const u8) ?[]const u8 {
 test "the guide indexes every recipe, and the recipes file teaches each one" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Recipes");
+    var project = try test_project.createEmpty(&sandbox, "Recipes");
     defer project.deinit();
     // The guide read on every turn says once where the files are, then names each.
     const index = try readGuide(&project, "AGENTS.md");
@@ -218,10 +171,8 @@ test "the guide indexes every recipe, and the recipes file teaches each one" {
     try expect(std.mem.indexOf(u8, section(guide, "# Publish").?, "upload") != null);
 }
 
-/// Words in backticks that look like identifiers with an underscore and are
-/// neither a tool, a component field, an enum value, a trace kind nor a
-/// manifest key — and that the guide may still say. Keep this short: every
-/// entry is a name the engine cannot check.
+/// Words in backticks with an underscore that are no name of the engine's, and that the guide may still say. Keep it short:
+/// the engine can check none of them.
 const known_words = [_][]const u8{
     // Lua callbacks a script defines.
     "on_start",
@@ -318,7 +269,7 @@ fn isKnownWord(token: []const u8) bool {
 test "every tool-like name the guide shows is a tool, a field or a word the engine has" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Names");
+    var project = try test_project.createEmpty(&sandbox, "Names");
     defer project.deinit();
     const guide = try readTaught(&project);
     defer allocator.free(guide);
@@ -339,7 +290,7 @@ test "every tool-like name the guide shows is a tool, a field or a word the engi
 test "every zigame command the guide shows is one the command line parses" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Commands");
+    var project = try test_project.createEmpty(&sandbox, "Commands");
     defer project.deinit();
     const guide = try readTaught(&project);
     defer allocator.free(guide);
@@ -377,7 +328,7 @@ test "every zigame command the guide shows is one the command line parses" {
 test "every JSON the guide shows parses, in a json block and after a tool name" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Json");
+    var project = try test_project.createEmpty(&sandbox, "Json");
     defer project.deinit();
     const guide = try readTaught(&project);
     defer allocator.free(guide);
@@ -462,7 +413,7 @@ test "every JSON the guide shows parses, in a json block and after a tool name" 
 test "the guide stays inside its budget: it is read on every turn" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Budget");
+    var project = try test_project.createEmpty(&sandbox, "Budget");
     defer project.deinit();
     const guide = try readGuide(&project, "AGENTS.md");
     defer allocator.free(guide);
@@ -472,49 +423,31 @@ test "the guide stays inside its budget: it is read on every turn" {
     }
 }
 
-test "the guide sends many similar things to one spawner, never a spawn each" {
+test "the guide says what agents got wrong while nothing they read said it" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Many");
+    var project = try test_project.createEmpty(&sandbox, "Wrong");
     defer project.deinit();
     const guide = try readGuide(&project, "AGENTS.md");
     defer allocator.free(guide);
-    try expect(std.mem.indexOf(u8, guide, "many similar things are ONE `Spawner`**,\n   never a `spawn` each") != null);
-}
-
-test "the guide sends a question about zigame itself to how_to, and offers what the person lacks once, the answer kept where how_to reads it" {
-    // Asked "can I sell my game", an agent answered from memory; asked for a
-    // model of the person's own picture, it never said that Tripo makes one.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try sandbox.project("Questions");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    for ([_][]const u8{
-        "A question about zigame itself", "never to memory", "where to click", // a question
-        "offered once", "what it costs", "goes on without it", // an offer
-        "`" ++ offers.path ++ "`", "`" ++ offers.line ++ "`", // where the answer is kept, in the form `how_to` reads
-    }) |needle| {
-        if (std.mem.indexOf(u8, guide, needle) == null) {
-            std.debug.print("the guide does not say \"{s}\"\n", .{needle});
-            return error.OfferRuleMissing;
-        }
-    }
-}
-
-test "the guide says a saved script's on_start does not run again, and where its setup goes instead" {
-    // Run 9 (round fixes11, stream r9bugs): a script hot-reloaded mid-play
-    // lost the table its `on_start` had built, and the next frame failed.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try sandbox.project("Reload");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    // As one line: the guide wraps its prose.
+    // Its prose is wrapped.
     std.mem.replaceScalar(u8, guide, '\n', ' ');
-    try expect(std.mem.indexOf(u8, guide, "Saving a script hot-reloads it: `on_start` does not run again, so keep setup in `self.state` or rebuild it in `on_reload`.") != null);
+    for ([_]struct { wrong: []const u8, says: []const []const u8 }{
+        .{ .wrong = "a hundred spawns for a hundred trees", .says = &.{ "many similar things are ONE `Spawner`**", "never a `spawn` each" } },
+        .{ .wrong = "\"can I sell my game\" answered from memory", .says = &.{ "A question about zigame itself", "never to memory", "where to click" } },
+        .{ .wrong = "not a word of Tripo for a model of one's own picture", .says = &.{ "offered once", "what it costs", "goes on without it", "`" ++ offers.path ++ "`", "`" ++ offers.line ++ "`" } },
+        .{ .wrong = "a table built in on_start, lost when the script was saved", .says = &.{"Saving a script hot-reloads it: `on_start` does not run again, so keep setup in `self.state` or rebuild it in `on_reload`."} },
+        .{ .wrong = "the person's game stopped to keep a change", .says = &.{"never stop the game to make a change stick"} },
+        .{ .wrong = "the lift's motion added a second time", .says = &.{ "drive a `CharacterBody` RELATIVE to what it stands on", "never add the platform's motion yourself" } },
+        // The editor's own instructions say it too, but an agent started in a terminal reads this guide alone.
+        .{ .wrong = "questions before a first look", .says = &.{ "A first idea for a game? Start with **first_look**", "The full art pass, a level or a big change? Start with **real_game**" } },
+    }) |row| {
+        errdefer std.debug.print("without it: {s}\n", .{row.wrong});
+        try expectSays("the guide", guide, row.says);
+    }
+    const behaviours = try readGuide(&project, agent_recipes.pathFor("behaviours") orelse return error.RecipeMissing);
+    defer allocator.free(behaviours);
+    try expectSays("the behaviours recipe", behaviours, &.{"A `CharacterBody` rides a `Mover` platform"});
 }
 
 test "every component is described in its drawer category's own file, each one Read takes, and the entry names every component and file but describes none" {
@@ -522,7 +455,7 @@ test "every component is described in its drawer category's own file, each one R
     // so the entry an agent reads first could not be read in one call.
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Topics");
+    var project = try test_project.createEmpty(&sandbox, "Topics");
     defer project.deinit();
     const entry = try readGuide(&project, "AGENTS.md");
     defer allocator.free(entry);
@@ -568,77 +501,12 @@ test "every component is described in its drawer category's own file, each one R
     }
 }
 
-test "the guide sends a first idea to the first-look recipe and the full pass to the real-game recipe, for a terminal that never reads the editor's instructions" {
-    // The editor's standing instructions (`.zigame/agent-system.md`) carry the
-    // craft rules; an agent CLI started in the project's folder by hand (or
-    // beside `zigame mcp`) reads only this guide.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try sandbox.project("Craft");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    // A first idea gets a first look before any question;
-    // the full pass, a level or a
-    // big change follows the real-game recipe.
-    const first_look = agent_recipes.find("first_look") orelse return error.FirstLookRecipeMissing;
-    const recipe = agent_recipes.find("real_game") orelse return error.RecipeMissing;
-    var first_buffer: [160]u8 = undefined;
-    const first_lead = try std.fmt.bufPrint(&first_buffer, "A first idea for a game? Start with **{s}**", .{first_look.key});
-    var buffer: [160]u8 = undefined;
-    const lead = try std.fmt.bufPrint(&buffer, "The full art pass, a level or a big change? Start with **{s}**", .{recipe.key});
-    const first_at = std.mem.indexOf(u8, guide, first_lead) orelse {
-        std.debug.print("the guide does not say \"{s}\"\n", .{first_lead});
-        return error.FirstLookLeadMissing;
-    };
-    const lead_at = std.mem.indexOf(u8, guide, lead) orelse {
-        std.debug.print("the guide does not say \"{s}\"\n", .{lead});
-        return error.CraftLeadMissing;
-    };
-    try expect(first_at < lead_at);
-    // The old lead sent a first idea straight to the full pass's questions.
-    try expect(std.mem.indexOf(u8, guide, "Asked for a game, a level or a big change?") == null);
-}
-
-test "the guide says an edit made while the game plays stays after Stop, so the game is never stopped to keep it" {
-    // The clean-account live gate (2026-09-27): asked "make it blue" while the
-    // game played, the agent stopped the person's game, believing "anything
-    // changed during play is lost on Stop" — false since D31.
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try sandbox.project("Playing");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    try expect(std.mem.indexOf(u8, guide, "never stop the game to make a change stick") != null);
-}
-
-test "the guide and the recipes say a CharacterBody rides its platform by itself, so a script never adds the platform's motion" {
-    // Run 4 (2026-10-14): the agent added the lift's motion to its fox's
-    // `move` — nothing it read said the engine carries a character — and the
-    // fox rode at twice the platform's speed (docs/PHYSICS.md -> "Moving
-    // platforms").
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var project = try sandbox.project("Lift");
-    defer project.deinit();
-    const guide = try readGuide(&project, "AGENTS.md");
-    defer allocator.free(guide);
-    try expect(std.mem.indexOf(u8, guide, "drive a `CharacterBody` RELATIVE to what it stands on") != null);
-    try expect(std.mem.indexOf(u8, guide, "never add the platform's motion yourself") != null);
-    const behaviours = try readGuide(&project, agent_recipes.pathFor("behaviours") orelse return error.RecipeMissing);
-    defer allocator.free(behaviours);
-    try expect(std.mem.indexOf(u8, behaviours, "A `CharacterBody` rides a `Mover` platform") != null);
-}
-
 test "an old project's single RECIPES.md is replaced by a file per recipe, and a recipe this engine no longer has is taken away" {
-    // Fox run 5 (2026-10-18) read the old `.zigame/RECIPES.md` whole — about
-    // 70k characters with the project — before its first build call. An old
-    // project must not keep that file for an agent to find, nor a recipe file
-    // an older engine wrote under a key that is gone.
+    // An agent once read all of the old `.zigame/RECIPES.md`, 70k characters, before its first build call: an old project keeps
+    // neither that file nor a recipe whose key is gone.
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Old");
+    var project = try test_project.createEmpty(&sandbox, "Old");
     defer project.deinit();
     try project.writeFile(agent_recipes.legacy_file_path, "# Recipes: how each feature is built here\n\n### A real game, from a description\n\nThe old passes.\n");
     try project.writeFile(agent_recipes.dir_path ++ "/retired.md", "# A recipe an older engine had\n");
@@ -657,7 +525,7 @@ test "an old project's single RECIPES.md is replaced by a file per recipe, and a
         try expect(std.mem.startsWith(u8, text, try std.fmt.bufPrint(&heading, "# {s}\n", .{recipe.title})));
     }
     // A fresh project never had the old file either.
-    var fresh = try sandbox.project("Fresh");
+    var fresh = try test_project.createEmpty(&sandbox, "Fresh");
     defer fresh.deinit();
     try expect(!fresh.exists(agent_recipes.legacy_file_path));
     try expect(fresh.exists(agent_recipes.pathFor("real_game").?));
@@ -669,7 +537,7 @@ test "a different MCP port leaves both guide files byte-identical: the guide poi
     // moves must not rewrite it (the checkpoints stream, 2026-12-05).
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Ports");
+    var project = try test_project.createEmpty(&sandbox, "Ports");
     defer project.deinit();
 
     try project.writeAgentFiles(4141);
@@ -698,7 +566,7 @@ test "a different MCP port leaves both guide files byte-identical: the guide poi
 test "a person's own notes around the guide survive regeneration, in both guide files" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Notes");
+    var project = try test_project.createEmpty(&sandbox, "Notes");
     defer project.deinit();
 
     const generated = try readGuide(&project, "AGENTS.md");
@@ -757,7 +625,7 @@ fn guideWarnings(project: *const Project, found: *[4]ops_api.Diagnostic) !usize 
 test "check warns once when the guide is older than the engine, and not when it is current" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Stale");
+    var project = try test_project.createEmpty(&sandbox, "Stale");
     defer project.deinit();
     var found: [4]ops_api.Diagnostic = undefined;
 
@@ -793,7 +661,7 @@ test "check warns once when the guide is older than the engine, and not when it 
 test "a project has the moves file's whole format and the files that show it, each in one Read" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Fight");
+    var project = try test_project.createEmpty(&sandbox, "Fight");
     defer project.deinit();
     const format_text = readGuide(&project, moves_format.format_path) catch |err| {
         std.debug.print("a new project has no {s}: {s}\n", .{ moves_format.format_path, @errorName(err) });

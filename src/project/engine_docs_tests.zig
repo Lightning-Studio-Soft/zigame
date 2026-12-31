@@ -1,20 +1,5 @@
-//! **The engine's docs are inside the project** (round fixes11, 2026-12-10).
-//! Three paid runs in a row (Run 7, 8 and 9) had the editor's agent run
-//! `find / -name "PROJECT_FORMAT.md"` in its first 20 seconds: the files the
-//! engine writes into a project cite engine docs (`docs/RENDERING.md`, and
-//! `.zigame/SCRIPTING.md` alone cites `docs/PROJECT_FORMAT.md` 18 times) that
-//! were not in the project, so the agent searched the whole computer for them.
-//!
-//! These tests read what a created project holds and follow every citation
-//! from what the agent is handed — the guide, the recipes, the component and
-//! fighting files, the Lua and testing references, every MCP tool's
-//! description — through every doc it reaches: each `docs/<NAME>.md` must be
-//! a file of the project, `.zigame/docs/<NAME>.md` (docs/PROJECT_FORMAT.md →
-//! "The agent guide").
-//!
-//! Only the docs a project's agent needs are there:
-//! nothing it reads names
-//! one left out, and no link in them leads to a file the project lacks.
+//! **Every engine doc that a project's files cite is inside the project** (`.zigame/docs/`), followed from the guide, the recipes
+//! and every tool's description: agents once searched the whole computer for them. Nothing else is there, and no link leads out.
 const std = @import("std");
 const project_mod = @import("project.zig");
 const agent_files = @import("agent_files.zig");
@@ -30,27 +15,8 @@ const expect = std.testing.expect;
 /// Where a cited `docs/<NAME>.md` is in a project.
 const docs_dir = ".zigame/docs";
 
-const Sandbox = struct {
-    tmp: std.testing.TmpDir,
-    buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
-    len: usize = 0,
-
-    fn init() !Sandbox {
-        var sandbox: Sandbox = .{ .tmp = std.testing.tmpDir(.{}) };
-        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
-        return sandbox;
-    }
-
-    fn project(self: *const Sandbox, name: []const u8) !Project {
-        const dir = try std.fs.path.join(allocator, &.{ self.buffer[0..self.len], name });
-        defer allocator.free(dir);
-        return Project.createWithOptions(allocator, dir, "empty", name, .{ .git = false });
-    }
-
-    fn deinit(self: *Sandbox) void {
-        self.tmp.cleanup();
-    }
-};
+const test_project = @import("test_project.zig");
+const Sandbox = @import("../util/test_folder.zig").TestFolder;
 
 /// Every `docs/<NAME>.md` in `text` (the form the engine's docs cite each
 /// other in; `.zigame/docs/<NAME>.md` matches too), as `<NAME>.md`.
@@ -111,7 +77,7 @@ const Reach = struct {
 test "every engine doc the agent is pointed at is a file inside the project: the guide, recipes, references, tool descriptions and the docs themselves" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Docs");
+    var project = try test_project.createEmpty(&sandbox, "Docs");
     defer project.deinit();
 
     var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -149,7 +115,7 @@ test "every engine doc the agent is pointed at is a file inside the project: the
 test "the guide says where the engine's docs are, before its first section, and that nothing needs a search outside the project" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Early");
+    var project = try test_project.createEmpty(&sandbox, "Early");
     defer project.deinit();
     for (agent_files.guide_files) |rel| {
         const guide = try project.readFile(allocator, rel, 1 << 20);
@@ -168,7 +134,7 @@ test "the guide says where the engine's docs are, before its first section, and 
 test "the docs a project holds are this engine's own, a doc the engine no longer has or leaves out is taken away, and a person's other file stays" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Copies");
+    var project = try test_project.createEmpty(&sandbox, "Copies");
     defer project.deinit();
     try project.writeFile(docs_dir ++ "/RETIRED.md", "# A doc an older engine had\n");
     // An engine of round fixes11 wrote every doc, the roadmap too.
@@ -278,7 +244,7 @@ fn deadEnds(project: *const Project, arena: std.mem.Allocator, where: []const u8
 test "a project holds only the docs its agent needs; nothing it reads names a doc left out, and no link in them leads to a file it lacks" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    var project = try sandbox.project("Slim");
+    var project = try test_project.createEmpty(&sandbox, "Slim");
     defer project.deinit();
 
     var arena_state = std.heap.ArenaAllocator.init(allocator);

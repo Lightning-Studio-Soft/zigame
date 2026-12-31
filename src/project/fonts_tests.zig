@@ -1,8 +1,5 @@
-//! `project/fonts.zig`: the registry a project's fonts land in, and the
-//! `project.json` reader that fills it.
-//!
-//! The registry is process state, so every test resets it first and last —
-//! otherwise the order tests happen to run in decides what they see.
+//! `project/fonts.zig`: the registry a project's fonts land in, and the `project.json` reader that fills it. The registry is
+//! process state, so every test resets it first and last.
 const std = @import("std");
 const fonts = @import("fonts.zig");
 const project_mod = @import("project.zig");

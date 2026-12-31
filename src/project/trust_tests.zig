@@ -1,7 +1,5 @@
-//! What a project could run, read off its files (`trust.zig`,
-//! docs/PRIVACY.md → "Trusting a project"): every kind of item the trust card
-//! lists, the engine's own server left out, and a digest that moves exactly
-//! when something that runs is added or changed.
+//! What a project could run, read off its files (`trust.zig`): every kind of item the trust card lists, and a digest that moves
+//! exactly when something that runs is added or changed.
 const std = @import("std");
 const builtin = @import("builtin");
 const trust = @import("trust.zig");

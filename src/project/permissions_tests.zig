@@ -1,9 +1,5 @@
-//! The per-user store of "Always allow" answers (`permissions.zig`): a
-//! tool asks until it is always allowed, per project; a project tool per file
-//! digest; the file survives a reload and forgets on Remove and "Ask again for
-//! everything"; a corrupt file is a log line and an empty store; the bridge,
-//! the plan card and a question are never remembered — and the store is a file
-//! of the test's own, never the person's.
+//! The per-user store of "Always allow" answers (`permissions.zig`): what is remembered, for which project, and what never is. The
+//! file is the test's own, never the person's.
 const std = @import("std");
 const builtin = @import("builtin");
 const permissions = @import("permissions.zig");

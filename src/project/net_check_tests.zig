@@ -2,10 +2,10 @@
 //! that tells its clients what they need raises nothing, and whatever one
 //! forgot is named with its file, and its line in a script.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const components = @import("../components/mod.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const project_mod = @import("project.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const strings_mod = @import("../ui/strings.zig");
 const ui_validate = @import("ui_validate.zig");
 const validate = @import("validate.zig");
@@ -25,29 +25,22 @@ fn expectSaid(things: []const Thing, files: []const File, expected: []const u8) 
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const root = try std.fs.path.join(arena, &.{ buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)], "proj" });
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
-    try project.writeFile("scenes/main.json", try sceneOf(arena, things));
+    var bench: Bench = try .init();
+    defer bench.deinit();
+    try bench.project.writeFile("scenes/main.json", try sceneOf(arena, things));
     for (files) |file| {
         // A name with no ending is a key of `project.json`.
         const is_key = std.mem.indexOfScalar(u8, file[0], '.') == null;
-        if (is_key) try project.setManifestKey(allocator, file[0], file[1]) else try project.writeFile(file[0], file[1]);
+        if (is_key) try bench.project.setManifestKey(allocator, file[0], file[1]) else try bench.project.writeFile(file[0], file[1]);
     }
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
     var text: std.Io.Writer.Allocating = .init(arena);
-    const found = try validate.validateProject(allocator, &project, &registry);
+    const found = try bench.check();
     defer validate.freeDiagnostics(allocator, found);
     try list(&text.writer, found);
     var nothing_open = World.init(allocator);
     defer nothing_open.deinit();
     const table = strings_mod.Table{ .allocator = allocator };
-    const of_screens = try ui_validate.diagnose(allocator, &project, &registry, &nothing_open, &table);
+    const of_screens = try ui_validate.diagnose(allocator, &bench.project, &bench.registry, &nothing_open, &table);
     defer validate.freeDiagnostics(allocator, of_screens);
     try list(&text.writer, of_screens);
     try expectEqualStrings(expected, text.written());

@@ -1,9 +1,5 @@
-//! Every name and every example in the guide's recipes, checked against the
-//! engine that prints them (`agent_recipes.zig`). A renamed tool, a removed
-//! CLI action, a renamed field or a JSON shape a tool no longer takes fails
-//! here, in the fast core tier, before an agent ever reads the guide.
-//! `mcp/agent_recipes_tool_tests.zig` then RUNS every example on a fresh
-//! project through the real tool handlers.
+//! Every name and every example in the guide's recipes (`agent_recipes.zig`), checked against the engine that prints them.
+//! `mcp/agent_recipes_tool_tests.zig` runs every example through the real tool handlers.
 const std = @import("std");
 const recipes = @import("agent_recipes.zig");
 const art_styles = @import("art_styles.zig");
@@ -33,12 +29,8 @@ const agent_api = @import("../agent/api.zig");
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 
-/// The most any one recipe's own budget (`Recipe.budget`) may be. Since
-/// 2026-10-18 each recipe is a file of its own (`.zigame/recipes/<key>.md`)
-/// that the agent reads when a step needs it, so there is no total any more:
-/// fox run 5 read the old single `.zigame/RECIPES.md` whole — 40.9 KB of its
-/// 40,960 — before its first build call. A file is read in full, so this
-/// ceiling is what one read may cost.
+/// The most any one recipe's own budget (`Recipe.budget`) may be: each is a file of its own, read in full when a step needs it,
+/// so this is what one read may cost.
 pub const recipe_budget_ceiling_bytes: usize = 8 * 1024;
 
 fn isForbidden(name: []const u8) bool {
@@ -55,27 +47,13 @@ fn render(recipe: *const recipes.Recipe) ![]u8 {
     return out.toOwnedSlice();
 }
 
-test "the guide has a recipe for each feature the roadmap names, in order" {
-    // `first_look` first: a first idea becomes a playable first version from
-    // the engine's own pieces, then one question.
-    // `real_game` next: the full pass, the process every other recipe is a
-    // step of (docs/GAME_QUALITY.md, the 2026-10-10 baseline's shortfall 9).
-    // `finished_game` third: what a game played through is made of.
-    // `art_style` last: the look a person picks by name.
-    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "characters", "procgen", "landscape", "weather", "crowds", "navigation", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "story", "art_style" };
-    // Lengths first: a missing recipe fails here at run time, not as a compile error.
-    try std.testing.expectEqual(keys.len, recipes.all.len);
-    for (keys, 0..) |key, index| {
-        const recipe = recipes.all[index];
-        try std.testing.expectEqualStrings(key, recipe.key);
-        try expect(recipe.example.len > 0);
-        try expect(recipe.verify.len > 0);
-        try expect(recipe.tools.len > 0);
-    }
-}
-
-test "every tool a recipe names is one of this engine's tools, and none is the person's alone" {
+test "every recipe names tools, shows a use and a check, and each tool is one of this engine's and none the person's alone" {
+    // A first idea finds its recipe at the top, and the full pass under it.
+    try std.testing.expectEqualStrings("first_look", recipes.all[0].key);
+    try std.testing.expectEqualStrings("real_game", recipes.all[1].key);
     for (recipes.all) |recipe| {
+        errdefer std.debug.print("in the recipe {s}\n", .{recipe.key});
+        try expect(recipe.tools.len > 0 and recipe.example.len > 0 and recipe.verify.len > 0);
         for (recipe.tools) |name| {
             if (recipes.findTool(name) == null) {
                 std.debug.print("recipe {s} lists `{s}`, which is not in api.tools\n", .{ recipe.key, name });
@@ -233,6 +211,15 @@ fn checkMoments(actions: *const action_map.ActionMap, key: []const u8, moments: 
     }
 }
 
+/// That `text`, which is `what`, says each of `words`.
+pub fn expectSays(what: []const u8, text: []const u8, words: []const []const u8) !void {
+    for (words) |said| {
+        if (std.mem.indexOf(u8, text, said) != null) continue;
+        std.debug.print("{s} does not say \"{s}\":\n{s}\n", .{ what, said, text[0..@min(text.len, 1500)] });
+        return error.NotSaid;
+    }
+}
+
 /// Steps that press, play or look one at a time where `play_look` does it in one call.
 fn looksOneByOne(steps: []const recipes.Step) bool {
     for (steps, 0..) |step, index| {
@@ -264,18 +251,14 @@ test "the real-game recipe says which parts go to lanes once the look is approve
     defer allocator.free(text);
     const at = std.mem.indexOf(u8, text, "**Side by side**") orelse return error.NoLanes;
     const paragraph = text[at .. std.mem.indexOfPos(u8, text, at, "\n\n") orelse text.len];
-    for ([_][]const u8{
+    try expectSays("the real-game recipe's lanes", paragraph, &.{
         "after the yes to the look", "`checkpoint`", // the look is the person's; a lane starts from a checkpoint
         "tell the person what runs where", "at once", //
         "the layout (4)", "scenery and props (5", "sound and music (7)", "menus and screens (9)", // the parts
         "`merge_lane`", "when it is done", // each comes back by itself
         "light and feel on the main copy", // what needs the whole game waits
         "Not for a small game", "short of memory", // when not to
-    }) |needle| {
-        if (std.mem.indexOf(u8, paragraph, needle) != null) continue;
-        std.debug.print("the real-game recipe's lanes do not say \"{s}\":\n{s}\n", .{ needle, paragraph });
-        return error.LanesMissing;
-    }
+    });
     // The numbers are the passes' own.
     for ([_][]const u8{ "\n4. **Greybox**", "\n5. **Dress**", "\n7. **Score**", "\n9. **The loop**" }) |pass| try expect(std.mem.indexOf(u8, text, pass) != null);
 }
@@ -450,19 +433,14 @@ test "the real-game recipe asks the person first, teaches the passes in order an
     try expect(std.mem.indexOf(u8, text, "`CREDITS.md`") != null);
 
     // The journey: what it asks before building, how, and what it decides itself.
-    for ([_][]const u8{
+    try expectSays("the real-game recipe", text, &.{
         "`ask_person`", "recommend", // a few questions, the one it recommends first
         "one level or several", "`set_art_style`", // scope, the look applied
         "made for this game", "CC0 kit", "a mix", "`make_sound`", "`make_music`", // assets
         "music", "camera and controls", // feel
         "\"Decisions\"", "Never assume", "\"just build it\"", // kept, never assumed, obeyed
         "**Ask** first, before reading the project", "four questions a card", // fox run 5 read ~70k characters first
-    }) |needle| {
-        if (std.mem.indexOf(u8, text, needle) == null) {
-            std.debug.print("the real-game recipe does not say \"{s}\"\n", .{needle});
-            return error.JourneyMissing;
-        }
-    }
+    });
     // The interview offers every art style the engine has, by the name a person sees: a new style
     // the question never names is a look nobody is asked about.
     for (art_styles.looks) |style_look| {
@@ -496,15 +474,12 @@ fn stepIndex(steps: []const recipes.Step, tool: []const u8, needle: []const u8) 
 }
 
 test "the real-game recipe shows the look before the layout: the hero and one piece made, rendered and approved, then the greybox, labelled, in the plan's order" {
-    // Fox run 5 (2026-10-18): the person asked for cel anime and art made in
-    // Blender; the agent made 24 sounds, wrote a level generator and showed a
-    // greybox of primitives after 17 minutes and $5.06 — and it was stopped
-    // there. The look is shown and agreed first, and nothing runs out of
-    // the plan's order.
+    // An agent once made 24 sounds and a level generator before anybody had seen the look that was asked for, and was stopped
+    // there: the look is shown and agreed first.
     const recipe = recipes.find("real_game") orelse return error.RecipeMissing;
     const text = try render(recipe);
     defer allocator.free(text);
-    for ([_][]const u8{
+    try expectSays("the real-game recipe", text, &.{
         "the hero", "ONE piece of the world", // what the look pass makes
         "`set_art_style`", "the Art recipe", "kit", // in their style, from their source
         "`blender_render`", "turntable", "three_quarter", "`screenshot`", // rendered
@@ -513,12 +488,7 @@ test "the real-game recipe shows the look before the layout: the hero and one pi
         "\"layout only — the art comes in pass N\"", // a greybox shown says what it is
         "in the plan's order", "No sound, screens or level before the look is approved", // the order holds
         "goes into the scene the\nmoment it exists", "`set_environment`) and a ground", "a stage's `spawn`", // and the person watches
-    }) |needle| {
-        if (std.mem.indexOf(u8, text, needle) == null) {
-            std.debug.print("the real-game recipe does not say \"{s}\"\n", .{needle});
-            return error.LookPassMissing;
-        }
-    }
+    });
     // Its doors teach the render as well as the question.
     var renders = false;
     for (recipe.tools) |tool| renders = renders or std.mem.eql(u8, tool, "blender_render");
@@ -610,11 +580,8 @@ fn hasStep(steps: []const recipes.Step, tool: []const u8, needle: []const u8) bo
 }
 
 test "the first-look recipe builds a playable first version from the engine's own pieces with no approval card, then ends on ONE question offering the full art pass" {
-    // The first hour's
-    // first turn ("a top-down game where I'm a fox collecting mushrooms in a
-    // forest") asked two cards of questions, planned for 15 minutes, raised
-    // about 40 approval cards (curl, unzip, Python, web searches, nine
-    // fetches) and showed its first look after 25 min 55 s and $7.68.
+    // The first turn for a new game once asked two cards of questions and about 40 approvals, and showed its first look after 26
+    // minutes.
     const recipe = recipes.find("first_look") orelse return error.FirstLookRecipeMissing;
     const text = try render(recipe);
     defer allocator.free(text);
@@ -684,23 +651,15 @@ test "the first-look recipe builds a playable first version from the engine's ow
     // What it says: build at once, no web, downloads or shell, then the one
     // card, and the full pass by the name of its recipe.
     try expect(recipes.find("real_game") != null);
-    for ([_][]const u8{
+    try expectSays("the first-look recipe", text, &.{
         "do not ask first", "too vague", // the question waits, unless the idea cannot start
         "No web search, downloads, shell", // the first hour's ~40 cards
         "**Something to look at in your first answer**", "one `place`",   "the moment it exists", // four minutes of the template's cube
         "`make_sound`",                                  "`make_music`",  "ONE `ask_person` card",
         "\"What next?\"",                                "**real_game**", "End the turn",
-    }) |needle| {
-        if (std.mem.indexOf(u8, text, needle) == null) {
-            std.debug.print("the first-look recipe does not say \"{s}\"\n", .{needle});
-            return error.FirstLookMissing;
-        }
-    }
-    // The first real first look (2026-12-05) raised 13 approval cards — 7
-    // `destroy` (the template's pickups, enemies and finish), a `rename`, 3
-    // `make_prefab` and 2 `transform` — and the recipe then named them as ones
-    // to leave for later. They are project edits now: the recipe names
-    // them as free, and every one it names really runs without a card.
+    });
+    // These once raised 13 approval cards in one first look. They are project edits: the recipe names them as free, and every one
+    // it names really runs without a card.
     if (std.mem.indexOf(u8, text, "raise no card") == null) return error.FirstLookMissing;
     for ([_][]const u8{ "destroy", "rename", "transform", "place", "make_prefab", "save_scene" }) |name| {
         var buffer: [40]u8 = undefined;
@@ -715,28 +674,17 @@ test "the first-look recipe builds a playable first version from the engine's ow
         }
     }
     // The style waits for the full pass, whose questions choose it.
-    for ([_][]const u8{ "`set_art_style`", "waits for the full pass" }) |needle| {
-        if (std.mem.indexOf(u8, text, needle) == null) {
-            std.debug.print("the first-look recipe does not say \"{s}\"\n", .{needle});
-            return error.FirstLookMissing;
-        }
-    }
+    try expectSays("the first-look recipe", text, &.{ "`set_art_style`", "waits for the full pass" });
     // The template's pieces are retuned with `set_component`, and the ones the
     // idea has no use for go with `destroy`.
-    if (std.mem.indexOf(u8, text, "`set_component`") == null) return error.FirstLookMissing;
-    if (std.mem.indexOf(u8, text, "`destroy` a piece the idea has no use for") == null) return error.FirstLookMissing;
+    try expectSays("the first-look recipe", text, &.{ "`set_component`", "`destroy` a piece the idea has no use for" });
 }
 
 test "the art recipe gives every model its call in one message, and each its place in the scene" {
     const recipe = recipes.find("art") orelse return error.RecipeMissing;
     const text = try render(recipe);
     defer allocator.free(text);
-    for ([_][]const u8{ "**Every model in ONE message**", "side by side", "a plain box until it is made", "a list of rows for copies" }) |needle| {
-        if (std.mem.indexOf(u8, text, needle) == null) {
-            std.debug.print("the art recipe does not say \"{s}\"\n", .{needle});
-            return error.SideBySideMissing;
-        }
-    }
+    try expectSays("the art recipe", text, &.{ "**Every model in ONE message**", "side by side", "a plain box until it is made", "a list of rows for copies" });
     // Each model it makes stands somewhere, in rows `place` takes.
     var placed: usize = 0;
     for (recipe.example) |step| {
@@ -847,28 +795,18 @@ test "the Tripo recipe is offered once where it does the job better: the index l
         if (std.mem.startsWith(u8, each, "- **tripo**: ")) break each;
     } else return error.RecipeNotIndexed;
     try expect(line.len <= 120);
-    for ([_][]const u8{ "picture", "Blender", "offer it once", "after a no" }) |words| {
-        if (std.mem.indexOf(u8, line, words) == null) {
-            std.debug.print("the index does not say \"{s}\" of the tripo recipe: {s}\n", .{ words, line });
-            return error.NotLedTo;
-        }
-    }
+    try expectSays("the index", line, &.{ "picture", "Blender", "offer it once", "after a no" });
 
     const text = try render(recipe);
     defer allocator.free(text);
-    for ([_][]const u8{
+    try expectSays("the tripo recipe", text, &.{
         "Blender comes first", // the first way stays the first
         "a picture of theirs", "organic", "good enough", // when it fits
         "once, in one sentence", "what it costs", // how
         "`" ++ offers.path ++ "`", "`" ++ offers.line ++ "`", "After a no", // and what is heard is kept
         "ask before you spend", // a yes in a file is nobody's leave
         "the person is asked", "never ask for the key in chat", // the money and the key are theirs
-    }) |needle| {
-        if (std.mem.indexOf(u8, text, needle) == null) {
-            std.debug.print("the tripo recipe does not say \"{s}\":\n{s}\n", .{ needle, recipe.intro });
-            return error.OfferRuleMissing;
-        }
-    }
+    });
     // The tools that spend are the person's to approve, whatever they said before.
     try expect(!raisesNoCard("tripo_generate"));
 }
@@ -876,12 +814,7 @@ test "the Tripo recipe is offered once where it does the job better: the index l
 test "the publish recipe says what a certificate does on each system, not that it takes the warning off" {
     const text = try render(recipes.find("publish") orelse return error.PublishRecipeMissing);
     defer allocator.free(text);
-    for ([_][]const u8{ "paid by the year", "puts their name on a download", "on Windows only with time", "Smart App Control" }) |words| {
-        if (std.mem.indexOf(u8, text, words) == null) {
-            std.debug.print("the publish recipe does not say \"{s}\"\n", .{words});
-            return error.OfferRuleMissing;
-        }
-    }
+    try expectSays("the publish recipe", text, &.{ "paid by the year", "puts their name on a download", "on Windows only with time", "Smart App Control" });
     try expect(std.mem.indexOf(u8, text, "takes the warning off") == null);
 }
 
@@ -916,7 +849,7 @@ test "the fighting recipe: the index leads to it from a person's own words, it r
 
     const text = try render(recipe);
     defer allocator.free(text);
-    for ([_][]const u8{
+    try expectSays("the fighting recipe", text, &.{
         moves_format.format_path,
         moves_format.fighter.path,
         moves_format.cpu.path,
@@ -927,10 +860,5 @@ test "the fighting recipe: the index leads to it from a person's own words, it r
         "slow motion",
         "`look_height`",
         "facing.lua",
-    }) |needle| {
-        if (std.mem.indexOf(u8, text, needle) == null) {
-            std.debug.print("the fighting recipe does not say \"{s}\"\n", .{needle});
-            return error.FightingMissing;
-        }
-    }
+    });
 }

@@ -2,9 +2,9 @@
 //! nothing, each way to get one wrong is named, and a project of 1.0 is told once of
 //! a model it wears a part of.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const face_fixture = @import("../assets/face_fixture.zig");
 
@@ -23,24 +23,15 @@ fn sceneWith(comptime mesh: []const u8, comptime rows: []const u8) []const u8 {
 
 /// What is said about shapes, of a project whose manifest has `engine` and `behaviour`.
 fn expectSaid(shapes: usize, engine: ?[]const u8, turned: ?[]const u8, scene: []const u8, said: []const Said) !void {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const glb = try face_fixture.glb(allocator, .{ .shapes = shapes, .detail = 8 });
     defer allocator.free(glb);
-    try project.writeFile("assets/face.glb", glb);
-    try project.writeFile("scenes/main.json", scene);
-    if (engine) |version| try project.setManifestKey(allocator, "engine", version);
-    if (turned) |block| try project.setManifestKey(allocator, "behaviour", block);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("assets/face.glb", glb);
+    try bench.project.writeFile("scenes/main.json", scene);
+    if (engine) |version| try bench.project.setManifestKey(allocator, "engine", version);
+    if (turned) |block| try bench.project.setManifestKey(allocator, "behaviour", block);
+    const diagnostics = try bench.check();
     defer validate.freeDiagnostics(allocator, diagnostics);
     var found: usize = 0;
     for (diagnostics) |diagnostic| {

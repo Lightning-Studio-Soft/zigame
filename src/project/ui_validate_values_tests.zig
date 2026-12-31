@@ -2,9 +2,7 @@
 //! (`ui_validate_values.zig`), word for word.
 const std = @import("std");
 const kit_mod = @import("../ops/screen_test_kit.zig");
-const Session = @import("../ops/ops.zig").Session;
 
-const Kit = kit_mod.Kit;
 const allocator = std.testing.allocator;
 
 const scene = kit_mod.gameScene(
@@ -14,24 +12,11 @@ const scene = kit_mod.gameScene(
 
 /// What `check` says about one screen of these widgets, a line each, in order.
 fn said(widgets: []const u8) ![]u8 {
-    const text = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\":1,\"entities\":[{{\"id\":0,\"name\":\"Root\",\"components\":{{\"Screen\":{{}}}}}},{s}]}}", .{widgets});
-    defer allocator.free(text);
-    var kit = try Kit.init(&.{
+    return kit_mod.saidOf(&.{
         .{ .path = "scenes/main.json", .text = scene },
         .{ .path = "data/heroes.json", .text = "[{\"id\":\"ada\",\"name\":\"Ada\"}]" },
         .{ .path = "art/bag.png", .text = "a picture" },
-        .{ .path = "ui/page.json", .text = text },
-    });
-    defer kit.deinit();
-    const result = try kit.session.ops().check(allocator);
-    defer Session.freeCheckResult(allocator, result);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (result.diagnostics) |diagnostic| {
-        if (!std.mem.eql(u8, diagnostic.path orelse "", "ui/page.json")) continue;
-        try out.print(allocator, "{s}\n", .{diagnostic.message});
-    }
-    return out.toOwnedSlice(allocator);
+    }, "ui/page.json", "{}", widgets);
 }
 
 fn expectSaid(widgets: []const u8, expected: []const u8) !void {

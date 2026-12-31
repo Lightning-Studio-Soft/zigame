@@ -1,11 +1,9 @@
-//! `zigame check` on animation state machines, through the real
-//! `validateProject`: a good machine raises nothing; an unknown state, clip,
-//! parameter, layer or event state is named with the nearest real one; a file
-//! that is not there or does not read says so.
+//! `zigame check` on animation state machines, through the real `validateProject`: a wrong name comes with the nearest real one, and
+//! a file that is not there or does not read says so.
 const std = @import("std");
+const Bench = @import("check_test_bench.zig").Bench;
 const project_mod = @import("project.zig");
 const validate = @import("validate.zig");
-const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
 const puppet = @import("../animation/puppet_fixture.zig");
 const hero_json = @import("../animation/states_tests.zig").hero_json;
@@ -21,19 +19,13 @@ var made_with: ?[]const u8 = null;
 /// What `zigame check` says about a project whose puppet runs `machine`
 /// (null: no file) from `states` (the AnimationStates JSON).
 fn checkMachine(machine: ?[]const u8, states: []const u8) ![]validate.Diagnostic {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const base = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
-    const root = try std.fs.path.join(allocator, &.{ base, "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
-    defer project.deinit();
+    var bench: Bench = try .init();
+    defer bench.deinit();
     const glb = try puppet.puppetGlb(allocator);
     defer allocator.free(glb);
-    try project.writeFile("assets/puppet.glb", glb);
-    if (made_with) |engine| try project.setManifestKey(allocator, "engine", engine);
-    if (machine) |text| try project.writeFile(machine_path, text);
+    try bench.project.writeFile("assets/puppet.glb", glb);
+    if (made_with) |engine| try bench.project.setManifestKey(allocator, "engine", engine);
+    if (machine) |text| try bench.project.writeFile(machine_path, text);
     const scene = try std.fmt.allocPrint(allocator,
         \\{{"zigame_scene": 1, "entities": [{{"id": 0, "name": "Camera", "components": {{"Transform": {{}}, "Camera": {{}}}}}},
         \\{{"id": 1, "name": "Hero", "components": {{"Transform": {{}}, "MeshRenderer": {{"mesh": "assets/puppet.glb"}},
@@ -44,11 +36,8 @@ fn checkMachine(machine: ?[]const u8, states: []const u8) ![]validate.Diagnostic
         \\"AnimationStates": {{"machine": "{s}"}}}}}}]}}
     , .{ states, machine_path });
     defer allocator.free(scene);
-    try project.writeFile("scenes/main.json", scene);
-    var registry = registry_mod.ComponentRegistry.init(allocator);
-    defer registry.deinit();
-    try components.registerBuiltins(&registry);
-    return validate.validateProject(allocator, &project, &registry);
+    try bench.project.writeFile("scenes/main.json", scene);
+    return bench.check();
 }
 
 /// A finding of the state machines' check.
