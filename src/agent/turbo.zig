@@ -61,6 +61,14 @@ pub const default_turns: u32 = 20;
 pub const max_turns_allowed: u32 = 200;
 pub const max_cost_allowed: f64 = 1000;
 
+/// **The CLIs a run can use that report no money** (`api.Capabilities.reports_cost`), where a
+/// money limit does nothing. `agent_parity_tests.zig` holds the list to the CLIs.
+pub const no_money_clis = "Codex and Antigravity CLI";
+/// What a policy with only a money limit takes besides, to run under one of them.
+const other_limits = "\"max_minutes\", \"max_turns\" or \"max_tokens\"";
+/// Room for `Policy.moneyText` and `Policy.moneyElsewhere`.
+pub const money_text_bytes = 320;
+
 /// The built-in policy, as a file would say it. Nothing beyond what runs
 /// without a card today, plus the sandboxed Lua console and the removal of a
 /// file nothing uses, which Undo brings back: no network, no code as the
@@ -139,10 +147,12 @@ pub const Policy = struct {
     /// The run's money limit, from the CLI's own figure; null: none set.
     max_cost_usd: ?f64 = null,
     /// The run's token limit (input and output, as the CLI reports them);
-    /// null: none set. The one limit Codex can be held to: it reports no money.
+    /// null: none set. The one limit on spending under a CLI that reports no money.
     max_tokens: ?u64 = null,
     /// Turns a run may send, the first message's and each carry-on.
     max_turns: u32 = default_turns,
+    /// The file names a limit besides money: its time, its tokens or its turns.
+    names_other_limit: bool = false,
 
     pub fn deinit(self: *Policy) void {
         self.arena.deinit();
@@ -177,12 +187,58 @@ pub const Policy = struct {
         return false;
     }
 
-    /// Whether the run has a limit the CLI can be held to in money or tokens.
-    pub fn limitsSpend(self: *const Policy, reports_cost: bool) bool {
-        if (self.max_tokens != null) return true;
-        return reports_cost and self.max_cost_usd != null;
+    /// **Whether a run may start under a CLI that reports money, or none.** Under one that
+    /// reports none a money limit never ends a run. A file whose only limit is money relies on
+    /// it, so there it has to name another one as well.
+    pub fn holdsUnder(self: *const Policy, reports_cost: bool) bool {
+        return reports_cost or self.max_cost_usd == null or self.names_other_limit;
+    }
+
+    /// **What becomes of the money limit under `cli`, which reports no money**: what ends a run
+    /// instead, or what to add to the file (`holdsUnder`). Null: there is no money limit.
+    pub fn moneyText(self: *const Policy, buffer: []u8, cli: []const u8) ?[]const u8 {
+        const cost = self.max_cost_usd orelse return null;
+        var ends_buffer: [160]u8 = undefined;
+        return (if (self.names_other_limit)
+            std.fmt.bufPrint(buffer, "{s} reports no money, so the ${d:.2} limit cannot apply here: a run ends after {s}.", .{ cli, cost, self.endsText(&ends_buffer) })
+        else
+            std.fmt.bufPrint(buffer, "{s} reports no money, so ${d:.2} cannot be the only limit of '{s}' here. Add " ++ other_limits ++ " to it.", .{ cli, cost, self.name })) catch "This CLI reports no money, so the money limit cannot apply here.";
+    }
+
+    /// **The same for someone whose CLI does count money**, or who asks in a terminal: what
+    /// becomes of the limit under the others (`no_money_clis`). Null: there is no money limit.
+    pub fn moneyElsewhere(self: *const Policy, buffer: []u8) ?[]const u8 {
+        const cost = self.max_cost_usd orelse return null;
+        var ends_buffer: [160]u8 = undefined;
+        return (if (self.names_other_limit)
+            std.fmt.bufPrint(buffer, "${d:.2} is Claude Code's own count. " ++ no_money_clis ++ " report no money, so it cannot apply there: a run ends after {s}.", .{ cost, self.endsText(&ends_buffer) })
+        else
+            std.fmt.bufPrint(buffer, "${d:.2} is Claude Code's own count. " ++ no_money_clis ++ " report no money, so it cannot be the only limit there. Add " ++ other_limits ++ " to use '{s}' with them.", .{ cost, self.name })) catch "The money limit is Claude Code's own count. " ++ no_money_clis ++ " report no money.";
+    }
+
+    /// What ends a run where money is not counted: "30 min, 1,000,000 tokens or 4 turns".
+    fn endsText(self: *const Policy, buffer: []u8) []const u8 {
+        var writer: std.Io.Writer = .fixed(buffer);
+        writer.print("{d} min", .{self.max_minutes}) catch {};
+        var tokens_buffer: [32]u8 = undefined;
+        if (self.max_tokens) |tokens| writer.print(", {s} tokens", .{grouped(&tokens_buffer, tokens)}) catch {};
+        writer.print(" or {d} turn{s}", .{ self.max_turns, if (self.max_turns == 1) "" else "s" }) catch {};
+        if (self.max_tokens == null) writer.writeAll(", whatever it costs") catch {};
+        return writer.buffered();
     }
 };
+
+/// `20000000` as `20,000,000`.
+pub fn grouped(buffer: []u8, value: u64) []const u8 {
+    var digits_buffer: [24]u8 = undefined;
+    const digits = std.fmt.bufPrint(&digits_buffer, "{d}", .{value}) catch return "";
+    var writer: std.Io.Writer = .fixed(buffer);
+    for (digits, 0..) |digit, index| {
+        if (index > 0 and (digits.len - index) % 3 == 0) writer.writeByte(',') catch {};
+        writer.writeByte(digit) catch {};
+    }
+    return writer.buffered();
+}
 
 pub const Grant = enum { allow, code_as_you };
 
@@ -290,6 +346,9 @@ fn check(allocator: Allocator, a: Allocator, bytes: []const u8, policy: *Policy)
         const tokens = wholeNumber(value) orelse 0;
         if (tokens < 1) return problemOf(allocator, "\"max_tokens\" must be a whole number above 0", .{});
         policy.max_tokens = tokens;
+    }
+    for ([_][]const u8{ "max_minutes", "max_turns", "max_tokens" }) |key| {
+        if (root.object.contains(key)) policy.names_other_limit = true;
     }
     return null;
 }

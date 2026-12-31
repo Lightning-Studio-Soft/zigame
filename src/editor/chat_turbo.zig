@@ -114,6 +114,10 @@ pub fn turnOn(self: *ChatPane, name: []const u8) bool {
         .policy => |policy| policy,
     };
     const minutes = policy.max_minutes;
+    const caps = agent.capabilities();
+    // Written before `startTurbo` takes the policy: it says why it cannot start, too.
+    var money_buffer: [turbo.money_text_bytes]u8 = undefined;
+    const money = if (caps.reports_cost) null else policy.moneyText(&money_buffer, caps.display_name);
     // The policy it was under goes first, with its run's summary: a
     // policy that cannot start leaves Turbo mode off, as the chat says.
     if (agent.turboMode()) |old| {
@@ -125,15 +129,17 @@ pub fn turnOn(self: *ChatPane, name: []const u8) bool {
     const logged = logs != null;
     agent.startTurbo(policy, logs) catch |err| {
         switch (err) {
-            error.NoBridge => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.no_bridge_reason, .{agent.capabilities().display_name}),
-            error.InexactCalls => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.inexact_reason, .{agent.capabilities().display_name}),
+            error.NoBridge => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.no_bridge_reason, .{caps.display_name}),
+            error.InexactCalls => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.inexact_reason, .{caps.display_name}),
             error.NotCovered => say(self, "Turbo mode is off: the policy '{s}' does not name this project in its \"projects\"", .{name}),
+            error.MoneyOnly => say(self, "Turbo mode is off: {s}", .{money orelse "money is its only limit"}),
             error.OutOfMemory => say(self, "Turbo mode is off: out of memory", .{}),
         }
         return false;
     };
     const mode = agent.turboMode().?;
     say(self, "Turbo mode on under the policy '{s}': no card is raised, the policy answers and questions are left to the agent. The next message starts a run of at most {d} minutes. /turbo off ends it.", .{ mode.policy.name, minutes });
+    if (money) |text| say(self, "{s}", .{text});
     if (!logged) say(self, "This machine names no state folder: the run's answers are not logged.", .{});
     return true;
 }
@@ -152,11 +158,21 @@ pub fn turnOff(self: *ChatPane) void {
     say(self, "Turbo mode off: the next prompt raises a card again.", .{});
 }
 
-/// The person switched to a CLI without `Capabilities.exact_calls` while Turbo
-/// mode was on, which turned it off (`AgentSession.switchProvider`).
-pub fn sayLeftBehind(self: *ChatPane, agent: *AgentSession) void {
+/// **The CLI changed while Turbo mode was on** (`AgentSession.takeOver`): it stays on, and a
+/// money limit the new one cannot be held to is said; or it went off, and why.
+pub fn sayCarriedOver(self: *ChatPane, agent: *AgentSession) void {
+    const caps = agent.capabilities();
+    if (agent.turboMode()) |mode| {
+        if (caps.reports_cost) return;
+        var buffer: [turbo.money_text_bytes]u8 = undefined;
+        if (mode.policy.moneyText(&buffer, caps.display_name)) |text| say(self, "Turbo mode stays on. {s}", .{text});
+        return;
+    }
     self.turbo.clearRun();
-    say(self, "Turbo mode off: {s} " ++ permissions_turbo.inexact_reason ++ ". The next prompt raises a card.", .{agent.capabilities().display_name});
+    if (!caps.exact_calls)
+        say(self, "Turbo mode off: {s} " ++ permissions_turbo.inexact_reason ++ ". The next prompt raises a card.", .{caps.display_name})
+    else
+        say(self, "Turbo mode off: {s} reports no money, and money is the policy's only limit. The next prompt raises a card.", .{caps.display_name});
 }
 
 /// **Before a message goes out** (`sendTurnAs`): in Turbo mode with no run

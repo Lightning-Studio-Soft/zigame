@@ -290,6 +290,7 @@ test "a sentence that says which agent CLIs can do something names every one tha
         for ([_]struct { can: bool, words: []const u8 }{
             .{ .can = caps.approvals_via_mcp, .words = reasons.no_bridge_reason },
             .{ .can = caps.exact_calls, .words = reasons.inexact_reason },
+            .{ .can = caps.exact_calls and !caps.reports_cost, .words = agent_mod.turbo.no_money_clis },
         }) |sentence| {
             if ((std.mem.indexOf(u8, sentence.words, name) != null) == sentence.can) continue;
             std.debug.print("{s} {s}: \"{s}\"\n", .{ name, if (sentence.can) "is missing" else "cannot", sentence.words });

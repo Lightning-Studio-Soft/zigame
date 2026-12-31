@@ -268,7 +268,8 @@ are yours and stay on this computer, never in a project:
 
 - **Policies**, `turbo/<name>.json` beside `permissions.json` (`%APPDATA%\zigame\turbo\`, else
   `$XDG_CONFIG_HOME/zigame/turbo/` or `~/.config/zigame/turbo/`): what a run may do without asking,
-  which projects it covers, and its time, money, token and turn limits. You write them; `safe` is
+  which projects it covers, and its time, money, token and turn limits (the money one counts under
+  Claude Code only, the other CLIs report none). You write them; `safe` is
   built in: what runs without a card anyway, `run_lua`, and `remove_file` (a file nothing uses,
   which Undo brings back). A file with anything wrong in it is not read, and Turbo mode stays off.
 - **Run logs**, one `<run-id>.jsonl` per run in the per-user state folder

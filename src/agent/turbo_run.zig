@@ -95,6 +95,15 @@ pub const Mode = struct {
         self.allocator.destroy(self);
     }
 
+    /// The person changed the CLI with Turbo mode on: what it spends is said the new one's
+    /// way, and the next run's log names it.
+    pub fn setCli(self: *Mode, cli: []const u8, reports_cost: bool) void {
+        self.lock();
+        defer self.unlock();
+        self.cli = cli;
+        self.reports_cost = reports_cost;
+    }
+
     fn freeNotes(self: *Mode) void {
         for (self.notes.items) |note| {
             self.allocator.free(note.tool);

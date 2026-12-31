@@ -492,6 +492,10 @@ Turbo mode lets the agent work with no one at the keyboard, under rules you writ
 rules don't name is refused. Publishing, signing and spending money never pass. It's in Settings →
 Permissions, or `/turbo`.
 
+A run ends at the time, turns, tokens or money your rules set. Only Claude Code reports money: under
+Codex and Antigravity CLI a money limit does nothing, and the chat says so with what ends the run
+instead. Rules whose only limit is money don't turn on there until you add another.
+
 ## Closing the editor
 
 The window goes the moment you close it, whatever is still running. What zigame has to finish goes on

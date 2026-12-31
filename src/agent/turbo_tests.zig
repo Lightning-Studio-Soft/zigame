@@ -600,3 +600,47 @@ test "ask_person reads the decide answer as a decision to make, not a wait" {
     try expectEqualStrings(ask_ops.decide_text, text);
     try expect(std.mem.indexOf(u8, text, "Decisions") != null);
 }
+
+test "a money limit under a CLI that reports no money: said with what ends the run instead, and never the only limit" {
+    const Case = struct { text: []const u8, holds: bool, here: ?[]const u8, elsewhere: ?[]const u8 };
+    const head = "{ \"version\": 1, \"projects\": [\"*\"]";
+    for ([_]Case{
+        .{ .text = head ++ " }", .holds = true, .here = null, .elsewhere = null },
+        .{ .text = head ++ ", \"max_cost_usd\": 5 }", .holds = false, .here = "Codex CLI reports no money, so $5.00 cannot be the only limit of 'mine' here. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.", .elsewhere = "$5.00 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot be the only limit there. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to use 'mine' with them." },
+        .{ .text = head ++ ", \"max_cost_usd\": 5, \"max_tokens\": 2000000 }", .holds = true, .here = "Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 60 min, 2,000,000 tokens or 20 turns.", .elsewhere = "$5.00 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 60 min, 2,000,000 tokens or 20 turns." },
+        // The defaults, written down by the person: chosen, so it runs, and the line says what that means.
+        .{ .text = head ++ ", \"max_cost_usd\": 0.5, \"max_minutes\": 60 }", .holds = true, .here = "Codex CLI reports no money, so the $0.50 limit cannot apply here: a run ends after 60 min or 20 turns, whatever it costs.", .elsewhere = "$0.50 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 60 min or 20 turns, whatever it costs." },
+        .{ .text = head ++ ", \"max_cost_usd\": 5, \"max_turns\": 1 }", .holds = true, .here = "Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 60 min or 1 turn, whatever it costs.", .elsewhere = "$5.00 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 60 min or 1 turn, whatever it costs." },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        var loaded = try turbo.parse(allocator, "mine", case.text, false);
+        defer loaded.deinit(allocator);
+        const policy = &loaded.policy;
+        // A CLI that counts money holds every one of them.
+        try expect(policy.holdsUnder(true));
+        try expectEqual(case.holds, policy.holdsUnder(false));
+        var buffer: [turbo.money_text_bytes]u8 = undefined;
+        try expectSame(case.here, policy.moneyText(&buffer, "Codex CLI"));
+        try expectSame(case.elsewhere, policy.moneyElsewhere(&buffer));
+    }
+    // The longest one a policy can make fits its room.
+    var longest = try turbo.parse(allocator, &@as([turbo.max_name_bytes]u8, @splat('n')), "{ \"version\": 1, \"projects\": [\"*\"], \"max_cost_usd\": 1000, \"max_minutes\": 1440, \"max_turns\": 200, \"max_tokens\": 9007199254740991 }", false);
+    defer longest.deinit(allocator);
+    var buffer: [turbo.money_text_bytes]u8 = undefined;
+    try expect(std.mem.endsWith(u8, longest.policy.moneyElsewhere(&buffer).?, "200 turns."));
+    longest.policy.names_other_limit = false;
+    try expect(std.mem.endsWith(u8, longest.policy.moneyElsewhere(&buffer).?, "with them."));
+}
+
+fn expectSame(expected: ?[]const u8, found: ?[]const u8) !void {
+    if (expected) |words| return std.testing.expectEqualStrings(words, found orelse return error.TestNothingSaid);
+    try expect(found == null);
+}
+
+test "grouped puts a comma every three digits" {
+    var buffer: [32]u8 = undefined;
+    try expectEqualStrings("20,000,000", turbo.grouped(&buffer, 20_000_000));
+    try expectEqualStrings("999", turbo.grouped(&buffer, 999));
+    try expectEqualStrings("1,000", turbo.grouped(&buffer, 1000));
+    try expectEqualStrings("0", turbo.grouped(&buffer, 0));
+}

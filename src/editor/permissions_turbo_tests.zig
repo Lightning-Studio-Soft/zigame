@@ -341,7 +341,7 @@ test "Turbo mode's switch in Settings > Permissions: each policy with what it al
         // night: what runs as the person, and its money limit under Codex.
         const night_row = try fixture.row("night");
         try says(section.rulesText(&buffer, night_row), "Allows fetch_asset. Runs code as you: Bash.");
-        try says(section.moneyNote(&buffer, night_row).?, "Under Codex, which reports no money, it cannot apply: a run goes on, held to its 30 min and 1,000,000 tokens");
+        try says(section.moneyNote(&buffer, night_row).?, "Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 30 min, 1,000,000 tokens or 4 turns.");
         try expect(section.moneyNote(&buffer, try fixture.row("elsewhere")) == null);
 
         // wild does not load: the page says what `zigame turbo check wild` says.
@@ -437,18 +437,32 @@ test "Turbo mode's switch at 800x600 under Codex: the money limit cannot apply a
         harness.fixed_clock = true;
         const fixture = try Fixture.create(&harness, .codex);
         defer fixture.destroy();
+        try fixture.tmp.dir.writeFile(io, .{ .sub_path = "config/turbo/money.json", .data = "{ \"version\": 1, \"projects\": [\"*\"], \"max_cost_usd\": 5 }" });
         try fixture.openPage();
         const section = fixture.section();
         var buffer: [1024]u8 = undefined;
         const night_row = try fixture.row("night");
         const note = section.moneyNote(&buffer, night_row).?;
-        try says(note, "Codex CLI reports no money, so $5.00 cannot apply here: a run goes on, held to its 30 min and 1,000,000 tokens.");
+        try says(note, "Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 30 min, 1,000,000 tokens or 4 turns.");
         try fixture.wheelUntil(section_mod.money_tags[night_row], -100);
         try expectEqual(@as(usize, 0), try fixture.ownFindings("Turbo under Codex"));
+
+        // Money is the only limit this one names: its row says what to add, and its button does nothing.
+        const money_row = try fixture.row("money");
+        const why = section.blockedText(&buffer, money_row, fixture.session.project.root).?;
+        try says(why, "Codex CLI reports no money, so $5.00 cannot be the only limit of 'money' here. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.");
+        var other: [1024]u8 = undefined;
+        try expect(section.moneyNote(&other, money_row) == null);
+        try fixture.wheelUntil(section_mod.blocked_tags[money_row], -100);
+        try expectEqual(@as(usize, 0), try fixture.ownFindings("Turbo under Codex, money alone"));
+        try fixture.click(section_mod.on_tags[money_row]);
+        try expect(fixture.turboName() == null);
 
         try fixture.click(section_mod.on_tags[night_row]);
         try expectEqualStrings("night", fixture.turboName() orelse return error.TestTurboOff);
         try expectEqual(@as(usize, 0), try fixture.ownFindings("Turbo under Codex, on"));
+        // The chat said it too, before any run.
+        try expect(fixture.hasNote("Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 30 min, 1,000,000 tokens or 4 turns."));
         try fixture.click(section_mod.off_tag);
         try expect(fixture.turboName() == null);
     }
