@@ -5002,7 +5002,7 @@ the camera's side of it. It takes the eight probes around the point, each by how
     ⚠ Who is moved in some pictures only stands in none of the others: a network match goes on 60 times a second and is drawn 144 times. The end
     that was to come in went out in those, and who walked backwards came out of the grid (`pause`).
     ⚠ And the grid goes back to the middle then. For who walks aside it lies up to three steps behind, for on both sides one sees where it ends:
-    it may follow only once the end they leave has come in, and on the side they go to the finer light is three and a half metres short.
+    it may follow only once the end they leave has come in, and on the side they go to the finer light is up to four metres short.
     ⚠ For who stands nothing gives way in the first three seconds (`patience`), and behind their back the ends go out at once: who looked round
     for a second found a bookshelf 41 of 255 lighter, and its shadow took six seconds to come back. Who has just come doesn't wait: after a run
     that shadow still wasn't there ten seconds later. And only the end comes in there, never all of the finer light with it.
