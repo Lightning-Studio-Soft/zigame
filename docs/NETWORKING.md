@@ -201,7 +201,9 @@ and the local player's identity. Invites and relayed matches are separate featur
    fallback, [steam_appid.txt](https://partner.steamgames.com/doc/sdk/api).
    Never ship that file.
 
-The window runs callbacks once per frame. A missing or incompatible runtime gives
+The window runs callbacks once per frame and shuts down Steam on exit. After
+initialization is attempted the library stays loaded until the process exits.
+A missing or incompatible runtime gives
 one log line and the game continues offline. Scripts can read the startup result
 without trying to connect. Keep account data out of the simulation and logs.
 

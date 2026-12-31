@@ -118,6 +118,14 @@ test "Steam loader: an old interface is refused before initialization" {
     try equal(0, counts());
 }
 
+// The test libraries have no client threads. Only a test may unmap them
+// before process exit so Windows can remove its temporary directory.
+fn finishFixture(client: *service.Client, session: *Session) void {
+    client.stop(session);
+    if (client.lib) |*lib| lib.close();
+    client.* = .{};
+}
+
 test "Steam loader: a runtime offering only Utils 011 starts" {
     if (comptime !service.enabled) return error.SkipZigTest;
     var project = try game.create();
@@ -128,7 +136,7 @@ test "Steam loader: a runtime offering only Utils 011 starts" {
     try session.project.writeFile(relative, @embedFile("next_fixture"));
     session.interactive_play = true;
     var client = service.Client{};
-    defer client.stop(session);
+    defer finishFixture(&client, session);
     client.start(session);
     try expect(client.info.reason == null);
 }
@@ -152,7 +160,7 @@ test "Steam loader: an invalid or clipped player name preserves the account and 
     for ([_][:0]const u8{ "A\xffB", &long }, [_][]const u8{ "AB", &prefix }) |input, expected| {
         setName(input);
         var client = service.Client{};
-        defer client.stop(session);
+        defer finishFixture(&client, session);
         client.start(session);
         try expect(client.info.reason == null);
         try strings(expected, client.info.name[0..client.info.name_len]);
@@ -176,7 +184,7 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     const counts = observer.lookup(*const fn () callconv(.c) u32, "testCounts").?;
     const result = observer.lookup(*const fn (c_int) callconv(.c) void, "testResult").?;
     var client = service.Client{};
-    defer client.stop(session);
+    defer finishFixture(&client, session);
     client.start(session);
     session.interactive_play = true;
     session.agent_run = true;
@@ -194,7 +202,9 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     client.pump();
     client.stop(session);
     try equal(10301, counts());
+    try expect(client.lib != null);
     try checkLua(session, "zigame.net.steam().ready", "false");
+    finishFixture(&client, session);
 
     result(3);
     client.start(session);
@@ -202,17 +212,21 @@ test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch 
     client.pump();
     client.stop(session);
     try equal(20301, counts());
+    try expect(client.lib != null);
+    finishFixture(&client, session);
     result(2);
     client.start(session);
     try strings("The Steam client is not running", client.info.reason.?);
     client.stop(session);
     try equal(30301, counts());
+    finishFixture(&client, session);
     result(0);
     try session.project.setManifestKey(allocator, "steam", "{\"app_id\":777,\"directory\":\"runtime\"}");
     client.start(session);
     try strings("Steam started a different App ID", client.info.reason.?);
-    try expect(client.lib == null);
+    try expect(client.lib != null);
     try equal(40302, counts());
+    finishFixture(&client, session);
 
     result(1);
     client.start(session);

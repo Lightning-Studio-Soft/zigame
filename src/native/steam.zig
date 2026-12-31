@@ -65,7 +65,7 @@ pub const Client = struct {
 
     /// One attempt on entering play. No retries or repeated warnings per frame.
     pub fn start(self: *Client, session: *Session) void {
-        if (!session.interactive_play or session.agent_run) return;
+        if (!session.interactive_play or session.agent_run or self.lib != null) return;
         if (session.scripts) |scripts| scripts.steam_info = &self.info;
         var message: [1024]u8 = @splat(0);
         self.open(session, &message) catch |err| {
@@ -112,9 +112,14 @@ pub const Client = struct {
 
     fn connect(self: *Client, path: []const u8, app_id: u32, message: *[1024]u8) !void {
         var lib = try Library.open(path);
-        errdefer lib.close();
+        errdefer if (self.lib == null) lib.close();
         const api = try Api.load(&lib);
-        switch (try initForApp(api, app_id, message)) {
+        const result = try initForApp(api, app_id, message);
+        // Once initialization has run, even a failed attempt may leave
+        // client threads or handlers pointing into the library. Let the
+        // operating system unmap it at process exit.
+        self.lib = lib;
+        switch (result) {
             0 => message[0] = 0,
             2 => return error.NoClient,
             3 => return error.Incompatible,
@@ -131,23 +136,19 @@ pub const Client = struct {
         self.info.name_len = copyText(&self.info.name, name);
         self.info.id_len = (try std.fmt.bufPrint(&self.info.id, "{d}", .{id})).len;
         self.api = api;
-        self.lib = lib;
         self.info.reason = null;
     }
 
     /// Once per display frame, even when paused or catching up on ticks.
     pub fn pump(self: *Client) void {
-        if (self.lib != null) self.api.SteamAPI_RunCallbacks();
+        if (self.info.reason == null) self.api.SteamAPI_RunCallbacks();
     }
 
-    /// Detach scripts first. No SDK call may follow unloading.
+    /// Detach scripts and shut down an initialized client exactly once.
     pub fn stop(self: *Client, session: *Session) void {
         if (session.scripts) |scripts| scripts.steam_info = null;
-        if (self.lib) |*lib| {
-            self.api.SteamAPI_Shutdown();
-            lib.close();
-        }
-        self.* = .{};
+        if (self.info.reason == null) self.api.SteamAPI_Shutdown();
+        self.* = .{ .lib = self.lib };
     }
 };
 
