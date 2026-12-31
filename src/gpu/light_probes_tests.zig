@@ -1965,7 +1965,7 @@ test "light_probes: the finest level comes along with a slow camera, and with on
 
 test "light_probes: the finest level never goes back for who runs and looks over the shoulder, half round, or turns round and round" {
     const device = try headless.sharedDevice();
-    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for ([_]?f32{ 2.8, 2, null }) |turned| for ([_]f32{ 30, 144 }) |rate| {
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for ([_]?f32{ 2.8, 2, null }) |turned| for ([_]f32{ 30, 144, 240 }) |rate| {
         var moves: usize = 0;
         var back: usize = 0;
         // Across the way, where nobody goes: it may come to lie better once.
@@ -1981,7 +1981,9 @@ test "light_probes: the finest level never goes back for who runs and looks over
                 // Once a second for a third of it. ⚠ At 115 degrees they see that side and it may lie less than a stride ahead there.
                 const angle: f32 = if (turned) |far| (if (@mod(time, 1) > 0.7) far else 0) else time * 2 * std.math.pi;
                 probes.looks = .{ @cos(angle), 0, @sin(angle) };
-                probes.follow(.{ first + 5 * time, 1.2, 0.7 });
+                // A match goes on 60 times a second, however often it is drawn, and the view turns in every picture.
+                const goes = if (rate == 240) @divFloor(time + 0.001, 1.0 / 60.0) / 60 else time;
+                probes.follow(.{ first + 5 * goes, 1.2, 0.7 });
                 const low = probes.levels[0].low;
                 if (was) |had| {
                     moves += @intFromBool(low[0] != had[0]);
@@ -1995,6 +1997,98 @@ test "light_probes: the finest level never goes back for who runs and looks over
         try testing.expect(moves > 40);
         try testing.expectEqual(0, back);
         try testing.expect(across <= 4);
+    };
+}
+
+test "light_probes: the finest level stays for who runs and turns between two steps of the game, and goes back once for who stops and turns on the spot" {
+    const device = try headless.sharedDevice();
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for ([_]bool{ true, false }) |runs| for ([_]f32{ 30, 60 }) |steps| for ([_]f32{ 144, 480 }) |rate| {
+        var moves: usize = 0;
+        // At a run, and the most of one that stands, along one axis.
+        var back: usize = 0;
+        var most: usize = 0;
+        for (0..4) |start| {
+            var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+            defer letGo(&probes, device);
+            probes.passes = @intFromFloat(@round(1000 / rate));
+            const first = 0.3 + @as(f32, @floatFromInt(start)) / 4 * light_probes.strides[0] * probes.spacingOf(0);
+            var was: ?[3]i32 = null;
+            var stood: [3]usize = @splat(0);
+            for (0..@intFromFloat(5 * rate)) |picture| {
+                const time = @as(f32, @floatFromInt(picture)) / rate;
+                // To the left and to the right, or round and round. ⚠ The place goes on only with a step, and the view with every picture.
+                const angle: f32 = if (runs) (if (@mod(time, 0.7) < 0.35) @as(f32, 1.57) else -1.57) else time * 2 * std.math.pi;
+                const step = @floor(time * steps + 0.001) / steps;
+                probes.looks = .{ @cos(angle), 0, @sin(angle) };
+                // ⚠ Who stands breathes: the camera never stands quite still in a game.
+                probes.follow(.{ first + (if (runs) 5 * step else 1.4 * @min(step, 1) + 0.01 * @sin(2 * step)), 1.2, 0.7 });
+                const low = probes.levels[0].low;
+                if (was) |had| {
+                    moves += @intFromBool(low[0] != had[0]);
+                    back += @intFromBool(low[0] < had[0]);
+                    for (&stood, low, had) |*times, is, before| times.* += @intFromBool(time > 1.02 and is != before);
+                }
+                was = low;
+            }
+            most = @max(most, stood[0], stood[2]);
+        }
+        errdefer std.debug.print("{t}, {s}, {d} steps and {d} pictures a second: the finest level goes back {d} times in {d} moves, and {d} times for who stands\n", .{ quality, if (runs) "looks to and fro at a run" else "stops and turns", steps, rate, back, moves, most });
+        if (runs) {
+            try testing.expect(moves > 40);
+            try testing.expectEqual(0, back);
+        } else try testing.expect(most <= 1);
+    };
+}
+
+test "light_probes: who stops anywhere and turns right round has as much of the finest level before them as somebody who comes from nowhere" {
+    const device = try headless.sharedDevice();
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for ([_]bool{ false, true }) |aside| {
+        const stops = 60;
+        const rate = 60;
+        var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+        defer letGo(&probes, device);
+        var fresh = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+        defer letGo(&fresh, device);
+        var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
+        var lacks: f32 = 0;
+        // How often it moves for one that has turned round and goes on looking to and fro.
+        var most: usize = 0;
+        for (0..stops) |stop| {
+            // ⚠ One after the other over two strides: where the level lies just a stride ahead, less than one place in twenty, it has to go back, too.
+            const spacing = probes.spacingOf(0);
+            const from = [3]f32{ 0.3 + 40 * @as(f32, @floatFromInt(stop)) + 2 * light_probes.strides[0] * spacing * @as(f32, @floatFromInt(stop)) / stops, 1.2, 0.7 };
+            var eye = from;
+            for (0..5 * rate) |picture| {
+                const time = @as(f32, @floatFromInt(picture)) / rate;
+                eye[0] = from[0] + 5 * @min(time, 2);
+                // Some look aside at a run, and along their way only once they stand.
+                const angle: f32 = if (aside and time < 2.4) 1.6 else std.math.pi * std.math.clamp((time - 3) / 0.4, 0, 1);
+                probes.looks = .{ @cos(angle), 0, @sin(angle) };
+                probes.follow(eye);
+            }
+            // Far away before, so they come from nowhere.
+            fresh.looks = probes.looks;
+            fresh.follow(.{ eye[0] - 500, 1.2, 0.7 });
+            for (0..rate) |_| fresh.follow(eye);
+            fresh.describe(&uniforms);
+            const should = allEnds(&uniforms, eye, 0)[0];
+            probes.describe(&uniforms);
+            lacks = @max(lacks, should - allEnds(&uniforms, eye, 0)[0]);
+            // ⚠ A camera never stands quite still in a game: where it lies just a stride off, three centimetres would send it to and fro with every look.
+            var moves: usize = 0;
+            for (0..4 * rate) |picture| {
+                const time = @as(f32, @floatFromInt(picture)) / rate;
+                const angle = std.math.pi * (1 + time);
+                const low = probes.levels[0].low[0];
+                probes.looks = .{ @cos(angle), 0, @sin(angle) };
+                probes.follow(.{ eye[0] + 0.03 * @sin(time * 5), eye[1], eye[2] });
+                moves += @intFromBool(probes.levels[0].low[0] != low);
+            }
+            most = @max(most, moves);
+        }
+        errdefer std.debug.print("{t}, {s}: after half a turn {d:.2} metres of the finest level are missing at the worst of {d} places, and it moves {d} times at most after that\n", .{ quality, if (aside) "looks aside at a run" else "looks along the way", lacks, stops, most });
+        try testing.expect(lacks < 0.5);
+        try testing.expect(most <= 1);
     };
 }
 
@@ -2303,7 +2397,9 @@ test "light_probes: whoever walks, runs, stands and turns as it comes sees no li
                             // The rules call a side seen that is a little behind, too.
                             const to_there = std.math.sign(side);
                             if (others or to_there * probes.looks[axis] <= -0.5 or to_there * saw[axis] <= -0.5) continue;
-                            const changes = @max(@abs(there - was.*) - goesBy(@abs(turns) / seconds / rate), 0) * rate;
+                            // Only for who stands the view's turn moves an end.
+                            const may = if (probes.levels[0].stands) goesBy(@abs(turns) / seconds / rate) else 0;
+                            const changes = @max(@abs(there - was.*) - may, 0) * rate;
                             // Who hardly moves sees no more than at half a metre a second.
                             if (pace == 0) stands = @max(stands, changes) else goes = @max(goes, changes * over / @max(pace, 0.5));
                         }
@@ -2417,7 +2513,8 @@ test "light_probes: no place comes into the finest level or out of it faster tha
                         // Over so many steps it may go from nothing to all of it.
                         const over = if (axis == 1) 1 else @as(f32, @floatFromInt(quality.shape().size[axis])) / 10;
                         // Who stands sees no more of it than who walks, and who hardly moves no more than at half a metre a second.
-                        const fast = @max(@abs(there - was.*) - goesBy(by), 0) * rate * over * spacing / @as(f32, if (going) @max(pace, 0.5) else 1.4);
+                        const may = if (probes.levels[0].stands) goesBy(by) else 0;
+                        const fast = @max(@abs(there - was.*) - may, 0) * rate * over * spacing / @as(f32, if (going) @max(pace, 0.5) else 1.4);
                         was.* = there;
                         if (picture == 0 or !seen or fast <= fastest) continue;
                         fastest = fast;

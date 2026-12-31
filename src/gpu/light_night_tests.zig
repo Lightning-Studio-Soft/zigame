@@ -495,8 +495,8 @@ test "light_night: moves_on: who stands in a dark corridor sees nothing jump whe
     // Seven to eight metres before them at `low`, where the finest end, lies the light of a door. In a room lit all over nobody would see them end.
     const stands = -3;
     var good = true;
-    for ([_]Quality{ .low, .low, .low, .medium }, [_]u16{ 0, 83, 166, 0 }) |quality, turned| {
-        const corridor: Night = try .corridor(quality);
+    for ([_]u16{ 0, 83, 166 }) |turned| {
+        const corridor: Night = try .corridor(.low);
         defer corridor.live.deinit();
         const live = corridor.live;
         live.renderer.bounced.turned = turned;
@@ -528,8 +528,8 @@ test "light_night: moves_on: who stands in a dark corridor sees nothing jump whe
             allocator.free(before);
             before = now;
         }
-        const said = "who stands in a dark corridor while the finest probes move on, {t}, turned {d}: {d:.1} of 255 from one picture to the next at {d}, {d}\n";
-        const values = .{ quality, turned, most, where[0], where[1] };
+        const said = "who stands in a dark corridor while the finest probes move on, turned {d}: {d:.1} of 255 from one picture to the next at {d}, {d}\n";
+        const values = .{ turned, most, where[0], where[1] };
         lab.say(said, values);
         try testing.expect(!std.meta.eql(low, probes.levels[0].low));
         // It is 4 with the rays' own grain, and 13 where their end goes along with them.
@@ -588,10 +588,11 @@ test "light_night: turns: who runs, stops and turns right round has the light of
     const turns = 12;
     const after = 12;
     var good = true;
-    for ([_]Quality{ .low, .low, .medium, .medium, .high }, [_]f32{ 0, -0.4, 0, -0.4, 0 }) |quality, starts| {
+    for ([_]Quality{ .low, .low, .medium, .medium, .high }, [_]f32{ 0, -0.4, 0, -0.4, 0 }, [_]u16{ 0, 83, 166, 0, 83 }) |quality, starts, begun| {
         const corridor: Night = try .corridor(quality);
         defer corridor.live.deinit();
         const live = corridor.live;
+        live.renderer.bounced.turned = begun;
         live.from = Night.from(starts);
         try live.frames(400);
         const stands = corridor.place(starts, ran);

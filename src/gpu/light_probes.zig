@@ -349,6 +349,9 @@ const sweeps = 2;
 /// Who hasn't moved for less than so many seconds hasn't stopped: a network match goes on 60 times a second and may be drawn 480 times, and each of
 /// those pictures counts as `usual_passes`.
 const pause = 0.2;
+/// But for so many only while the view turns, three steps of such a match: its ends go out with the turn. ⚠ Not at once: who runs would stand between two
+/// steps, and every look over the shoulder would fetch the level back.
+const turning_pause = 0.05;
 /// A picture's way counts as so many as have this length at most, in metres.
 const stretch = 0.05;
 /// Who is so many metres farther on from one picture to the next, and so many times as far as in all but one of the four before, has leapt. ⚠ Not
@@ -577,6 +580,8 @@ const Level = struct {
     stands: bool = false,
     /// For how many seconds it has lain farther off along each axis than it may for who stands.
     waited: [3]f32 = @splat(0),
+    /// Whether it has come to lie, along an axis, as for somebody who comes from nowhere since they stopped.
+    settled: [3]bool = @splat(false),
     /// For how many seconds nobody has gone anywhere.
     still: f32 = 0,
     /// Where the graphics card has it.
@@ -1157,7 +1162,9 @@ pub const LightProbes = struct {
         // Who goes there, or neither there nor away, leaves it where it lies, up to a stride ahead of them, wherever they look. ⚠ Else every look over the
         // shoulder at a run fetched it back, and the next step sent it on again.
         const least: f32 = if (axis != 1 and !stands and !from_there and self.ahead == 0) stride else 0;
-        const lag = if (turned) stride / 2 else @max(self.mayLag(axis, sign, stands), least);
+        // ⚠ A little more than half a stride once it lies so, or a camera that breathes sends it to and fro over that line. Not before: one place in
+        // twenty had it a whole stride off after half a turn, and the floor there 21 of 255 too light at `medium`.
+        const lag = if (turned) stride / 2 + @as(f32, if (level.settled[axis]) behind else 0) else @max(self.mayLag(axis, sign, stands), least);
         var times = @ceil((@abs(ahead) - lag) / stride);
         if (self.sees(axis, sign)) times = @min(times, (self.halfAsked(axis) + @abs(ahead) - level.ends[axis][@intFromBool(ahead >= 0)]) / stride);
         return @intFromFloat(-sign * stride * @max(@floor(times), 0));
@@ -1179,7 +1186,7 @@ pub const LightProbes = struct {
     /// keeps it, until the level has to give up what is there; and they go out again as far as it reaches, for who walks there.
     /// ⚠ No end that somebody sees runs over a wall faster than they walk, and one that is steep the slower for it: a wall that both levels
     /// light differently has another light all at once where one does. For who stands they go out to all that is there, too slowly to be seen (`creep`).
-    fn moveEnds(self: *const LightProbes, level: *Level, places: [3]i32, now: [3]f32, way: f32, seconds: f32) void {
+    fn moveEnds(self: *const LightProbes, level: *Level, places: [3]i32, now: [3]f32, way: f32, seconds: f32, turns: f32) void {
         var away: f32 = 0;
         for (now, level.follows) |at, follows| away += (at - follows) * (at - follows);
         away = @sqrt(away);
@@ -1211,7 +1218,7 @@ pub const LightProbes = struct {
                 all.* -= nearer;
                 if (level.stands) {
                     // Behind their back nobody sees it come: who looks round has all of it there, and again where they look back to.
-                    const creeps = if (seen) (creep * seconds + sweeps * self.turnedBy()) * (end.* - all.*) else self.halfAsked(axis) * 2;
+                    const creeps = if (seen) (creep * seconds + sweeps * turns) * (end.* - all.*) else self.halfAsked(axis) * 2;
                     // Where the level lies too far off to this side it goes back to the middle, once nobody asks for what it gives up here.
                     const less = if (waits) 0 else @max(@ceil((lies * sign - self.mayLag(axis, sign, true)) / strides[axis]), 0) * strides[axis];
                     // ⚠ Not farther than who goes away from this side has it, or the level could only follow them again when it lay behind them.
@@ -1255,7 +1262,7 @@ pub const LightProbes = struct {
         const times = @max(@ceil(far / stretch), 1);
         const seconds = @as(f32, @floatFromInt(self.passes * self.a_picture)) / 1000;
         level.still = if (far > 0) 0 else level.still + seconds;
-        if (far == 0 and level.still < pause and self.turnedBy() == 0) return level.low;
+        if (far == 0 and level.still < @as(f32, if (self.turnedBy() == 0) pause else turning_pause)) return level.low;
         var low = level.low;
         var time: f32 = 1;
         while (time <= times) : (time += 1) {
@@ -1263,8 +1270,16 @@ pub const LightProbes = struct {
             if (time < times) for (&now, from) |*at, was| {
                 at.* = was + (at.* - was) * time / times;
             };
-            self.moveEnds(level, low, now, far / times, seconds / times);
-            for (&low, now, 0..) |*number, at, axis| number.* += self.finestSteps(level, number.*, at, axis);
+            self.moveEnds(level, low, now, far / times, seconds / times, self.turnedBy() / times);
+            for (&low, now, 0..) |*number, at, axis| {
+                const sign: f32 = if (@as(f32, @floatFromInt(number.*)) < at) -1 else 1;
+                const by = self.finestSteps(level, number.*, at, axis);
+                number.* += by;
+                const arrived = axis != 1 and level.stands and !self.sees(axis, sign) and (level.follows[axis] - at) * sign <= nods / 3.0 / self.spacingOf(0);
+                level.settled[axis] = level.stands and (level.settled[axis] or arrived);
+                // Who has turned right round has come to where they are: the way there fetches it back no more.
+                if (by != 0 and arrived) level.follows[axis] = at;
+            }
         }
         return low;
     }

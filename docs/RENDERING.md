@@ -5035,8 +5035,10 @@ the camera's side of it. It takes the eight probes around the point, each by how
     that shadow still wasn't there ten seconds later. And only the end comes in there, never all of the finer light with it. It gets as steep
     as four tenths of a step for that (`steep_end`): with twice as much, half a metre of all of it went and came again.
     ⚠ Where it lies too far off behind their back it doesn't wait (`finestSteps`): who ran, stopped and turned right round had the floor
-    before them up to 32 of 255 too dark at `low`. It goes to where somebody who comes from nowhere has it, once, however often they look
-    to and fro, and its ends go out as the view turns (`sweeps`).
+    before them up to 32 of 255 too dark at `low`. It goes to where somebody who comes from nowhere has it, and its ends go out as the view
+    turns (`sweeps`). Once, however often they look to and fro: from then on the middle has a tenth of a step of room, or a camera that
+    breathes would send it to and fro (`settled`).
+    ⚠ The view turns between two steps of a network match, too: only after three of them does who turns count as standing (`turning_pause`).
     ⚠ And who goes one way and looks another leaves it where it lies, up to a stride ahead: else every look over the shoulder at a run
     fetched it back.
     ⚠ At rest no end goes out farther than who walks away from there has it: who went backwards, stood and went on came out of the grid behind.
