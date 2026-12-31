@@ -560,6 +560,8 @@ fn inDarkRoom(stands: [3]f32) bool {
 const Lamps = struct {
     live: *Live,
     size: [2]u32,
+    /// How many pixels wide and high the squares are that are held against a traced picture.
+    side: u32 = 8,
     heads: [3]Entity,
     sign: Entity,
     fire: Entity,
@@ -682,19 +684,27 @@ const Lamps = struct {
         defer allocator.free(picture);
         const light = try self.squaresOf(picture);
         // But for the squares that touch what glows: eight by eight texels have their light together, and it is too steep there.
-        const across = self.size[0] / 8;
+        const across = self.size[0] / self.side;
         for (0..self.size[0] * self.size[1]) |pixel| {
             if (@min(picture[pixel * 4], picture[pixel * 4 + 1]) < 240) continue;
-            const column = pixel % self.size[0] / 8;
-            const row = pixel / self.size[0] / 8;
-            for (row -| 1..@min(row + 2, self.size[1] / 8)) |down| for (column -| 1..@min(column + 2, across)) |beside| {
+            const column = pixel % self.size[0] / self.side;
+            const row = pixel / self.size[0] / self.side;
+            for (row -| 1..@min(row + 2, self.size[1] / self.side)) |down| for (column -| 1..@min(column + 2, across)) |beside| {
                 light[down * across + beside] = std.math.nan(f32);
             };
         }
         return light;
     }
 
-    /// Whether eight by eight pixels are ever this far from a traced picture of the same.
+    /// The same of a picture of another size, in squares of eight by eight of its pixels.
+    fn tracedAs(self: *const Lamps, size: [2]u32, samples: u32) ![]f32 {
+        var other = self.*;
+        other.size = size;
+        other.side = 8;
+        return other.traced(samples);
+    }
+
+    /// Whether a square is ever this far from a traced picture of the same.
     fn wrong(self: *const Lamps, quality: Quality, what: []const u8, right: []const f32, may: [2]f32) !bool {
         const are = try self.squares();
         defer allocator.free(are);
@@ -706,9 +716,9 @@ const Lamps = struct {
                 place.* = at;
             }
         };
-        const across = self.size[0] / 8;
+        const across = self.size[0] / self.side;
         const said = "at rest, {t}, {s}: {d:.1} of 255 too light at {d},{d} at most ({d} may), {d:.1} too dark at {d},{d} ({d} may)\n";
-        const told = .{ quality, what, most[0], where[0] % across * 8, where[0] / across * 8, may[0], most[1], where[1] % across * 8, where[1] / across * 8, may[1] };
+        const told = .{ quality, what, most[0], where[0] % across * self.side, where[0] / across * self.side, may[0], most[1], where[1] % across * self.side, where[1] / across * self.side, may[1] };
         lab.say(said, told);
         const bad = most[0] > may[0] or most[1] > may[1];
         if (bad) std.debug.print(said, told);
@@ -716,15 +726,16 @@ const Lamps = struct {
     }
 
     fn squaresOf(self: *const Lamps, picture: []const u8) ![]f32 {
-        const across = self.size[0] / 8;
-        const light = try allocator.alloc(f32, across * (self.size[1] / 8));
+        const side = self.side;
+        const across = self.size[0] / side;
+        const light = try allocator.alloc(f32, across * (self.size[1] / side));
         for (light, 0..) |*square, number| {
             var sum: u32 = 0;
-            for (0..64) |pixel| {
-                const at = ((number / across * 8 + pixel / 8) * self.size[0] + number % across * 8 + pixel % 8) * 4;
+            for (0..side * side) |pixel| {
+                const at = ((number / across * side + pixel / side) * self.size[0] + number % across * side + pixel % side) * 4;
                 for (picture[at..][0..3]) |lane| sum += lane;
             }
-            square.* = @as(f32, @floatFromInt(sum)) / 192;
+            square.* = @as(f32, @floatFromInt(sum)) / @as(f32, @floatFromInt(side * side * 3));
         }
         return light;
     }
@@ -955,24 +966,31 @@ test "light_night: a wall close to a flame or a sign at rest has the light a tra
     if (!try support.tracesFast()) return error.SkipZigTest;
     // A probe right beside a flame has its light as strong as it is there. A pillar a step away took that for its own: it had an
     // almost white band as if it were a lamp, and at `low`, where no probe stood so close, the wall behind a flame was dark.
+    // ⚠ Drawn as large as a small window. In a picture 320 wide the glow beside a pillar lost its top, 61 to 63 of 255 where traced it has 82, and
+    // which card it was decided whether that was more than the 20 allowed. At 1280 it has 72, and nothing is more than 12 too dark. With the fault
+    // above the wall beside the sign is 42 too dark at every quality, but the one behind the flames 17 at `high`: 20 would let that through.
+    // Traced in few pixels with many samples each: grain is darkness once it is shown, and with 64 all was too dark.
+    const drawn: [2]u32, const seen: [2]u32 = .{ .{ 1280, 736 }, .{ 320, 184 } };
     var bad = false;
     var right: [2]?[]f32 = @splat(null);
     defer for (right) |one| if (one) |light| allocator.free(light);
     for ([_]Quality{ .low, .medium, .high }) |quality| {
-        const dungeon: Lamps = try .dungeon(quality, .{ 320, 184 });
+        var dungeon: Lamps = try .dungeon(quality, drawn);
         defer dungeon.live.deinit();
+        dungeon.side = drawn[0] / seen[0] * 8;
         if (try dungeon.wrong(quality, "flames in a dungeon", right[0] orelse blk: {
-            right[0] = try dungeon.traced(1024);
+            right[0] = try dungeon.tracedAs(seen, 1024);
             break :blk right[0].?;
-        }, .{ 20, 20 })) bad = true;
-        const street: Lamps = try .init(quality, .{ 320, 184 });
+        }, .{ 20, 15 })) bad = true;
+        var street: Lamps = try .init(quality, drawn);
         defer street.live.deinit();
+        street.side = drawn[0] / seen[0] * 8;
         street.glow(street.sign, 10);
         try street.live.rest();
         if (try street.wrong(quality, "a sign in the street", right[1] orelse blk: {
-            right[1] = try street.traced(1024);
+            right[1] = try street.tracedAs(seen, 1024);
             break :blk right[1].?;
-        }, .{ 20, 20 })) bad = true;
+        }, .{ 20, 15 })) bad = true;
     }
     try testing.expect(!bad);
 }
