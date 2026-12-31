@@ -22,6 +22,7 @@ const files = read(path.join(repoRoot, "src", "shaders"));
 /** Runs in the page: what the browser says against each text. */
 async function compile(names) {
   const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("this Chrome has no WebGPU adapter, not even its software one: are libvulkan1 and a Vulkan driver installed?");
   const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features] });
   const wrong = [];
   for (const name of names) {
@@ -29,9 +30,14 @@ async function compile(names) {
     device.pushErrorScope("validation");
     const info = await device.createShaderModule({ code }).getCompilationInfo();
     const refused = await device.popErrorScope();
-    const errors = info.messages.filter((message) => message.type === "error");
-    for (const error of errors) wrong.push({ name, line: code.split("\n")[error.lineNum - 1] ?? "", said: error.message });
-    if (refused && !errors.length) wrong.push({ name, line: "", said: refused.message });
+    const before = wrong.length;
+    for (const { type, lineNum, message } of info.messages) {
+      const line = (code.split("\n")[lineNum - 1] ?? "").trim();
+      if (type === "error") wrong.push({ name, line, said: message, from: [] });
+      // What it says after an error: where that comes from.
+      else if (type === "info" && wrong.length > before) wrong.at(-1).from.push(`${message}: ${line}`);
+    }
+    if (refused && wrong.length === before) wrong.push({ name, line: "", said: refused.message, from: [] });
   }
   return wrong;
 }
@@ -51,10 +57,10 @@ try {
 
 // A fault stands in many texts, and is told once, where it is written.
 const told = new Set();
-for (const { name, line, said } of wrong) {
-  const file = files.find(({ text }) => line.trim() && text.includes(line));
+for (const { name, line, said, from } of wrong) {
+  const file = files.find(({ text }) => line && text.includes(line));
   const place = file ? `src/shaders/${file.name}:${file.text.slice(0, file.text.indexOf(line)).split("\n").length}` : name;
-  if (!told.has(place + said)) console.log(`FAIL ${place}: ${said}\n     ${line.trim()}`);
+  if (!told.has(place + said)) console.log([`FAIL ${place}: ${said}`, line, ...from, `in ${name}`].join("\n     "));
   told.add(place + said);
 }
 const missing = files.filter(({ text }) => !texts.some((one) => one.text.includes(text.trim())));

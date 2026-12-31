@@ -342,12 +342,13 @@ fn find(device: *anyopaque) ?*Device {
 
 /// **A test writes each shader's text into the folder `ZIGAME_SHADER_TEXTS` names**, for a browser to
 /// read (docs/WEB.md → "Shaders"): one file for each text, named after what it holds. One that wgpu
-/// refuses is left out: a test broke it on purpose.
+/// refuses is left out, as a test broke it on purpose, and one that says `not for a browser` itself.
 fn writeText(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDescriptor) !void {
     const folder = std.c.getenv("ZIGAME_SHADER_TEXTS") orelse return;
     const wgsl: *const wgpu.WGPUShaderSourceWGSL = @ptrCast(@alignCast(descriptor.nextInChain orelse return));
     if (wgsl.chain.sType != wgpu.WGPUSType_ShaderSourceWGSL) return;
     const text = wgsl.code.data[0..wgsl.code.length];
+    if (std.mem.indexOf(u8, text, "not for a browser") != null) return;
     var name: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&name, "{s}/{x:0>16}.wgsl", .{ folder, std.hash.Wyhash.hash(0, text) });
     const io = blocking_io.io();

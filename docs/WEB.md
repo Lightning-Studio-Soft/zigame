@@ -266,8 +266,9 @@ node tools/web/shader_check.mjs /tmp/shaders
 `-Dtest-times` has the tests run even where the build kept their result. A pull request does this with
 the tests nearest its change, and the nightly run with the whole GPU tier (the job `gpu ubuntu
 shaders`, which a release waits for too), there with `--every`: a file of `src/shaders` that no GPU test
-draws with fails. A text that wgpu refuses too is a test's own and isn't written. The check finds what a
-browser refuses to read, not what it draws differently.
+draws with fails. Two kinds of text aren't written: one that wgpu refuses too, which a test broke on
+purpose, and one with `not for a browser` in it, which a test's own shader says of itself. The check
+finds what a browser refuses to read, not what it draws differently.
 
 **A game's own shader** can be refused as well, on a page that draws the engine's without a word. The
 browser answers an error scope in a later task of the page (`wgpuInstanceProcessEvents` has nothing to
