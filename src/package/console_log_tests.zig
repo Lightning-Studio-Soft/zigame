@@ -9,6 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const console_log = @import("console_log.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
+const log_console = @import("../ops/log_console.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -31,8 +32,8 @@ test "with no standard error handle, a log line goes nowhere and nothing fails" 
     defer _ = kernel32.SetStdHandle(std_error_handle, saved);
 
     // A fresh Io reads the process's stderr the first time it is locked, as a
-    // launcher's does at its first warning; this is the path every
-    // `std.log.defaultLog` call (and so `console_log.logFn`) takes.
+    // launcher's does at its first warning; what is written on it is what
+    // `console_log.logFn` writes.
     var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
@@ -44,7 +45,10 @@ test "with no standard error handle, a log line goes nowhere and nothing fails" 
     // Longer than the buffer, so the write really reaches the (missing)
     // handle inside the call: refused with an error, never a panic.
     const line = "a warning with nowhere to go, long enough to be written out before the call returns";
-    const written = std.log.defaultLogFileTerminal(.warn, .default, "{s}", .{line}, locked.terminal());
+    const shown: log_buffer.Line = .of("{s}", &.{line});
+    var text: log_buffer.Text = undefined;
+    text.fill(shown, text.buffer.len);
+    const written = log_console.showOn(locked.terminal(), .warn, "", shown, &text);
     const reason = locked.file_writer.err;
     io.unlockStderr();
     try std.testing.expectError(error.WriteFailed, written);
@@ -63,4 +67,47 @@ test "the log drawer keeps a line whatever the console does with it" {
     const newest = snapshot.get(snapshot.len() - 1);
     try expectEqualStrings("kept for the drawer 42", newest.slice());
     try expectEqualStrings("console_check", newest.scopeName());
+}
+
+test "the console shows what passes the level and the scope, and all of it" {
+    // Standard error is a pipe for a moment, which Windows has other calls for.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    // Asked for the quiet scopes back, it would rightly show them.
+    if (std.c.getenv(console_log.verbose_env) != null) return error.SkipZigTest;
+    const posix = std.posix;
+    const before = console_log.stderrLevel();
+    defer console_log.setStderrLevel(before);
+
+    var ends: [2]posix.fd_t = undefined;
+    try expect(posix.system.pipe(&ends) == 0);
+    defer _ = posix.system.close(ends[0]);
+    {
+        const old: posix.fd_t = @intCast(posix.system.dup(posix.STDERR_FILENO));
+        defer _ = posix.system.close(old);
+        _ = posix.system.dup2(ends[1], posix.STDERR_FILENO);
+        _ = posix.system.close(ends[1]);
+        defer _ = posix.system.dup2(old, posix.STDERR_FILENO);
+
+        console_log.setStderrLevel(.warn);
+        console_log.logFn(.info, .console_check, "too low {d}", .{1});
+        console_log.logFn(.warn, .console_check, "loud enough {d}", .{2});
+        console_log.logFn(.err, .default, "an error {d}", .{3});
+        console_log.setStderrLevel(.debug);
+        console_log.logFn(.info, .dvui, "chatter {d}", .{4});
+        console_log.logFn(.warn, .dvui, "no chatter {d}", .{5});
+        console_log.logFn(.debug, .console_check, "everything {d}", .{6});
+    }
+    var said: [1024]u8 = undefined;
+    var length: usize = 0;
+    while (true) {
+        const more = posix.system.read(ends[0], said[length..].ptr, said.len - length);
+        if (more <= 0) break;
+        length += @intCast(more);
+    }
+    var lines = std.mem.tokenizeScalar(u8, said[0..length], '\n');
+    // What stands before the message has colours where somebody asks for them.
+    for ([_][]const u8{ "loud enough 2", "an error 3", "no chatter 5", "everything 6" }) |wanted| {
+        try expect(std.mem.endsWith(u8, lines.next() orelse "", wanted));
+    }
+    try expect(lines.next() == null);
 }
