@@ -2857,6 +2857,16 @@ cache, then 3 s after an edit to `world_renderer.zig`, 3 s after one to `pbr.wgs
 
 `bash tools/ci/watch_test.sh` tests the script with a stand-in for the compiler.
 
+## Removing a test
+
+**A test goes only with its proof: break the code the way the test was written for, and see another test go red.** The pull
+request names both, the break and the test that went red. When every other test stays green, the test holds something alone
+and stays. Reading is not enough for this: two tests that look alike often hold different things.
+
+Several tests that ask the same with other values become the rows of one table, and a row that fails is named
+(`errdefer std.debug.print`). Do it in a folder you are working in anyway: fewer tests make neither compiling nor a run much
+shorter. What does is a slow test that waits and draws less.
+
 ## A test file nobody imports
 
 **Every `*_tests.zig` under `src/` is in the `zig build test:all` binary**, kept there by
