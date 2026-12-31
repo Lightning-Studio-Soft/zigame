@@ -211,7 +211,7 @@ What would change a finished game has a switch and stands in the list above.
 
 ### Security
 
-- **Keys stay out of your builds and your history:** a build leaves out `.env` files under other names, private keys and older builds that may hold one. No checkpoint takes a new `.env` along, Discard and Undo never write over one, and a new history leaves the coding agents' settings out. A history made before may hold a key: `zigame check` finds a `.env` or your update key there while that file is still in the project's folder, but no deleted file and no other key. A key that was ever in a project's folder is best replaced. <!-- 65f131640 0c64b6d9f 6b840ba4f -->
+- **Keys stay out of your builds and your history:** a build leaves out `.env` files under other names, private keys and older builds that may hold one. No checkpoint takes a new `.env` along, Discard and Undo never write over one, and a new history leaves the coding agents' settings out. A history made before may hold a key: `zigame check` finds a `.env` or your update key there while that file is still in the project's folder, but no deleted file and no other key. Replace a key that others could read there, such as one in a `.env`. Don't replace the update key: the copies players have take no update signed with another, so keep a history that holds it to yourself. <!-- 65f131640 0c64b6d9f 6b840ba4f -->
 - **A project's own words can't slip into a command:** names, paths and versions from a project's files stay one quoted word in a command that zigame suggests, in every common shell. Names with spaces work there too. <!-- 4b7d86dee -->
 
 ## [1.1.0-rc.3] - 2026-12-22
