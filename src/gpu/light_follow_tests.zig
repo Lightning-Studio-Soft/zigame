@@ -1480,6 +1480,8 @@ const Approach = struct {
     /// The largest change from one picture to the next, as a part of what it was, and how far away.
     most: f64 = 0,
     where: f32 = 0,
+    /// The same within a tenth of a second: what comes in that time an eye takes for one change.
+    tenth: f64 = 0,
 
     /// Straight up to `place` at 1.4 metres a second, from a rest at `starts` metres.
     fn walk(now: *Live, place: math.Vec, starts: f32, ends: f32, bright: *const fn ([]const u8, f32, f32) f64) !Approach {
@@ -1488,6 +1490,7 @@ const Approach = struct {
         now.from.fov_y = math.toRadians(24.0);
         try now.rest();
         const pictures: usize = @trunc((starts - ends) * 60.0 / 1.4);
+        var were: [6]f64 = undefined;
         for (0..pictures + 1) |at| {
             const away = starts - @as(f32, @floatFromInt(at)) * 1.4 / 60.0;
             now.from.pos = place + math.vec3(0, 0, away);
@@ -1499,6 +1502,8 @@ const Approach = struct {
                 seen.most = @abs(is / seen.last - 1);
                 seen.where = away;
             }
+            for (were[0..@min(at, were.len)]) |was| seen.tenth = @max(seen.tenth, @abs(is / was - 1));
+            were[at % were.len] = is;
             seen.last = is;
         }
         return seen;
@@ -1538,14 +1543,20 @@ test "light_follow: a recess in a wall is as dark as traced from close by, and n
             _ = try now.build(.{ -3.4, 0, -10 - deep }, .{ -3, 0.8, -10 }, plaster);
             _ = try now.build(.{ -3.4, 1.2, -10 - deep }, .{ -3, 4, -10 }, plaster);
             try now.daylight(quality);
-            const seen = try Approach.walk(now, math.vec3(-3.2, 1, -10), 8, 3, beside.share);
-            lab.say("recess {t} from {d}: {d:.3} of the wall beside it from 8 m, {d:.3} from 3 m; {d:.3} of that at most in a picture, {d:.2} m away\n", .{ quality, start, seen.first, seen.last, seen.most, seen.where });
-            evenly = evenly and seen.most < 0.05;
+            var seen = try Approach.walk(now, math.vec3(-3.2, 1, -10), 8, 3, beside.share);
+            // The finest probes have all the say from 3.6 m on at `high`, and what they know of so small a place takes a second to settle.
+            const walked = seen.last;
+            try now.rest();
+            const close = try now.shown();
+            defer allocator.free(close);
+            seen.last = beside.share(close, 3, now.from.fov_y);
+            lab.say("recess {t} from {d}: {d:.3} of the wall beside it from 8 m, {d:.3} on coming to 3 m and {d:.3} at rest there; {d:.3} of that at most in a picture, {d:.2} m away, and {d:.3} within a tenth of a second\n", .{ quality, start, seen.first, walked, seen.last, seen.most, seen.where, seen.tenth });
+            evenly = evenly and seen.most < 0.04 and seen.tenth < 0.09;
             most += seen.most / starts.len;
             first += seen.first / starts.len;
             last += seen.last / starts.len;
         }
-        lab.say("recess {t}: {d:.3} of the wall beside it from 8 m, {d:.3} from 3 m, and {d:.3} at most in a picture, on average\n", .{ quality, first, last, most });
+        lab.say("recess {t}: {d:.3} of the wall beside it from 8 m, {d:.3} at rest at 3 m, and {d:.3} at most in a picture, on average\n", .{ quality, first, last, most });
         // Traced it has 0.825 of the wall from 8 m and from 3 m. From close by it has to be as dark as that, or this would say
         // nothing. From afar it may be lighter: at `high` one of the starts still finds it as light as the wall.
         // At `high` it grows darker by 0.030 at most in a picture where every texel asks, and by 0.041 where one in four does: one that

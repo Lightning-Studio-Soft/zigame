@@ -2250,7 +2250,7 @@ pub const WorldRenderer = struct {
 
     /// Which world a frame shows, and which shot of its films (`story/film_lens.zig`):
     /// the past of another picture is not this one's.
-    fn shotOf(world: *const World) u64 {
+    pub fn shotOf(world: *const World) u64 {
         return (world.write_revision >> 40) | @as(u64, film_lens.cutsIn(world)) << 24;
     }
 

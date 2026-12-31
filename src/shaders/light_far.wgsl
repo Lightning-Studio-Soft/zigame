@@ -270,9 +270,56 @@ fn probe_far_beside_pick(middle: vec2<f32>, first: u32) {
     }
 }
 
+// By how much a place is close to what glows (.x) and to what glows but is dark (.y), against a level's own steps.
+fn probe_far_beside_near(nearest: vec2<f32>, level: f32) -> vec2<f32> {
+    return 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / (env.probe_levels[0].w * exp2(level)));
+}
+
+// Where two levels share a place close to something that glows, how much of what they say together stays when each of them loses its own part
+// of it to the rays. Of the wider one's light nothing may be left, for it is several times too strong there, and the finer one keeps all of its.
+fn probe_far_beside_keeps(place: vec3<f32>, normal: vec3<f32>, nearest: vec2<f32>, last: f32, close: f32) -> f32 {
+    let texel = env.probe_flags.yz;
+    let at_normal = (probe_inside(probe_fold(normal), PROBE_LIGHT_TEXELS) + vec2<f32>(0.0, probe_light_top())) * texel;
+    var left = 1.0;
+    var all = 0.0;
+    var stays = 0.0;
+    // And of what the rays should take and don't the finest that holds the place has the light.
+    // ⚠ And how surely it sees the place: where next to none of its probes does, what it says is darker than the picture, which looks farther for one. The
+    // end wall of a corridor was dark for a second after somebody had turned round, and then a third lighter at a stroke.
+    var surely = 0.0;
+    var finest = -1.0;
+    var should = 0.0;
+    for (var level = 0.0; level <= last && left > 0.01; level += 1.0) {
+        let share = left * select(probe_within(level, place), 1.0, level == last);
+        // ⚠ Not `<= 0.0`: Direct3D 12's old compiler may take it that a number held to 0 and 1 is never quite either.
+        if (share < 1.0e-6) {
+            continue;
+        }
+        left -= share;
+        let spacing = env.probe_levels[0].w * exp2(level);
+        let at = (place - env.probe_origin.xyz) / spacing - PROBE_SHIFT + normal * PROBE_LIFT;
+        var sum = vec3<f32>(0.0);
+        for (var corner = 0u; corner < 8u; corner++) {
+            let probe = probe_far_corner(at, normal, level, spacing, corner);
+            let own_at = vec2<f32>(probe.slot.x + env.probe_size.x * probe.slot.y, probe.slot.z + env.probe_size.z * level) * PROBE_LIGHT_TEXELS * texel;
+            let sees = max(probe.sees * probe.sees * probe.sees * probe.surely, 1.0e-6);
+            sum += vec3<f32>(vec2<f32>(probe_far_bright(probe_lit(at_normal + own_at).rgb), 1.0) * sees, 1.0) * probe.says;
+        }
+        let light = sum.x / max(sum.y, 1.0e-20);
+        let near = probe_far_beside_near(nearest, level).x;
+        all += share * light;
+        stays += share * light * (1.0 - near);
+        should += share * near;
+        surely = select(surely, min(sum.y / max(PROBE_LEVEL_HEARD.x * sum.z, 1.0e-20), 1.0), finest < 0.0);
+        finest = select(finest, light, finest < 0.0);
+    }
+    return mix(1.0, clamp((stays + (should - close) * finest) / max(all * (1.0 - close), 1.0e-20), 0.0, 1.0), surely);
+}
+
 // How close a place is to something that glows, against the steps of the probes that know it, 0 to 1. A probe beside a flame has
 // its light as strong as it is there, and a wall a step away would take it for its own; the next probe has a fraction of it.
-fn probe_far_beside(place: vec3<f32>) -> f32 {
+// .y is how much of the probes' light stays then (`probe_far_beside_keeps`).
+fn probe_far_beside(place: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     // And the nearest of those that are dark.
     var nearest = vec2<f32>(1.0e9);
     for (var word = 0u; word * 32u < min(trace_frame.glow_count, PROBE_FAR_BESIDES); word++) {
@@ -287,17 +334,32 @@ fn probe_far_beside(place: vec3<f32>) -> f32 {
     }
     // Most of a picture has none.
     var close = 0.0;
+    var keeps = 1.0;
     if (min(nearest.x, nearest.y) < PROBE_FAR_BESIDE.y * probe_far_beside_step()) {
+        // In steps as long as the levels that hold the place have them, each by how much it does. By the one that holds half of it the rays lost
+        // their say all at once: for who walks up to a window the wall under its sill was 40 of 255 lighter from one picture to the next.
         let last = min(probe_far_from(PROBE_FAR_WIDE_STEP), env.probe_size.w - 1.0);
-        var level = 0.0;
-        while (level < last && probe_within(level, place) < 0.5) {
-            level += 1.0;
+        var step = env.probe_levels[0].w * exp2(last);
+        var between = false;
+        for (var level = last - 1.0; level >= 0.0; level -= 1.0) {
+            let within = probe_within(level, place);
+            // ⚠ A wider one than the finest counts only where it holds more than half: the next one learns later of a light that comes on, and with fewer rays
+            // the upper part of a wall across a street was too dark for two seconds after a sign had come on.
+            let counts = select(max(2.0 * within - 1.0, 0.0), within, level < 1.0);
+            step = mix(step, env.probe_levels[0].w * exp2(level), counts);
+            between = between || (within > 0.002 && within < 0.998);
         }
-        let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / (env.probe_levels[0].w * exp2(level)));
-        // One that is close to both has the lit one's, and says no number that means a dark one.
-        close = select(min(near.y, PROBE_FAR_BESIDE_DARK), max(near.x, PROBE_FAR_BESIDE_DARK + 1.0 / 255.0), near.x > 0.0);
+        let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / step);
+        if (between && nearest.x < PROBE_FAR_BESIDE.y * probe_far_beside_step()) {
+            // ⚠ Also where the rays have no share any more by the mixed steps: the wider level still has a part of the place then, and its light is much
+            // too strong so near to a flame. A pale band ran over the pillar beside a torch for who walked up to it, 15 of 255 within a tenth of a second.
+            keeps = probe_far_beside_keeps(place, normal, nearest, last, near.x);
+        }
+        // One that is close to both has the lit one's, and says no number that means a dark one. What only loses something is close by the least
+        // there is: who asks no ray isn't shown with less.
+        close = select(min(near.y, PROBE_FAR_BESIDE_DARK), max(near.x, PROBE_FAR_BESIDE_DARK + 1.0 / 255.0), near.x > 0.0 || keeps < 0.996);
     }
-    return close;
+    return vec2<f32>(close, keeps);
 }
 
 // One of four texels looks, another one in every picture: up or out from the place, and up from the way to who looks. For
@@ -314,16 +376,22 @@ fn cs_probe_far_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
         texel.x = 2 * texel.x + (texel.y & 1);
     }
     if (any(texel >= vec2<i32>(textureDimensions(probe_far_raw)))) {
+        // Nobody looks there, but the last texel of an odd row may ask it: all of the probes' light stays.
+        textureStore(probe_far_tested, vec2<i32>(id.xy), vec4<u32>(0u, 0xff000000u, 0u, 0u));
         return;
     }
     let raw = textureLoad(probe_far_raw, texel, 0);
     let line = unpack2x16float(raw.w).x;
+    // Which way it faces fills three bytes of the word, the fourth has how much of the probes' light stays: all of it but beside a flame.
+    var faces = raw.z | 0xff000000u;
     var says = 0u;
     if (line > 0.0) {
         let place = probe_far_place(texel, line);
         let share = probe_far_share(contact.eye.xyz + place);
         // Close to something that glows it tells how close, for the share it can be asked again.
-        let close = probe_far_beside(contact.eye.xyz + place);
+        let glows = probe_far_beside(contact.eye.xyz + place, probe_far_normal(raw.z));
+        let close = glows.x;
+        faces = (raw.z & 0xffffffu) | (u32(glows.y * 255.0 + 0.5) << 24u);
         let tells = select(share.x, max(close, 1.0 / 255.0), close > 0.0);
         if (max(tells, share.y) > 0.0) {
             says = u32(tells * 255.0 + 0.5) | (u32(share.y * 255.0 + 0.5) << 8u) | select(0u, 1u << 31u, close > 0.0);
@@ -368,7 +436,7 @@ fn cs_probe_far_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
             }
         }
     }
-    textureStore(probe_far_tested, vec2<i32>(id.xy), vec4<u32>(says, raw.z, 0u, 0u));
+    textureStore(probe_far_tested, vec2<i32>(id.xy), vec4<u32>(says, faces, 0u, 0u));
 }
 
 // ─── And its light ─────────────────────────────────────────────────────────
