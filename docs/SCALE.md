@@ -366,6 +366,10 @@ running crowd to reach) — `crowd_spawn` and `crowd_damage` are mutating tools 
 refuses, `crowd_stats` and `crowd_query` are not. The component itself is edited like any
 other: the drawer's sliders, `set_component`, `zigame scene set`.
 
+**Before a crowd's first step** `crowd_query`, `crowd_damage` and the Lua rows answer with the
+entity's height (0 where that is lower), not with the ground a unit is drawn on, and a sphere
+counts height too: one around a unit seen on a hill finds nothing until the crowd has stepped.
+
 Seeing it: the **`flow_field` debug-draw layer** ([EDITOR] → "Debug draw") draws
 each crowd's region as a dashed rectangle and its field cell by cell on the cell's own top — a
 direction as a short teal line, a blocked cell as a red cross, a target cell as a white ring —

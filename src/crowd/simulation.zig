@@ -479,10 +479,9 @@ pub const Simulation = struct {
         var units = self.units;
         if (self.tick_index != 0) return units;
         try heights.resize(allocator, units.count);
-        for (heights.items, 0..) |*height, index| {
-            const cell = self.field.clampedCellOf(units.x[index], units.z[index]);
-            height.* = self.field.ground[cell] + units.climb[index];
-            if (self.field.isBlocked(cell)) height.* = @max(height.*, self.field.top[cell]);
+        // A cell's top is its ground where nothing blocks it: one look a unit, and nothing to ask.
+        for (heights.items, units.x[0..units.count], units.z[0..units.count], units.climb[0..units.count]) |*height, px, pz, climb| {
+            height.* = self.field.top[self.field.clampedCellOf(px, pz)] + climb;
         }
         units.y = heights.items;
         return units;
