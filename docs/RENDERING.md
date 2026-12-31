@@ -4596,10 +4596,11 @@ it through windows and with lamps, as a real one.
 | … and up and down | 26 m | 51 m | 42 m |
 | Rays a frame while the light changes | 32,768 | 65,536 | 131,072 |
 | … and for a moment where it changes all at once | 131,072 | 196,608 | 262,144 |
-| GPU memory, without the scene for the rays | 37 MB | 84 MB | 142 MB |
+| GPU memory, without the scene for the rays | 38 MB | 87 MB | 147 MB |
 | … and for the picture of the light, 1920 × 1080 | 70 MB | 128 MB | 141 MB |
 | … at 3840 × 2160 | 192 MB | 187 MB | 576 MB |
 | … and what is kept of the picture before it, at either size | 12 and 27 MB | 27 MB | 29 and 116 MB |
+| … and while something toon is drawn, 1920 × 1080 | 7 MB | 17 MB | 17 MB |
 
 `medium` is the one to begin with. `low` is for a slow graphics card and for open landscapes, `high`
 for rooms with much in them. It stands on the `Environment` because it takes the place of the
@@ -5202,6 +5203,7 @@ the scene is drawn, in the same submit, but for rays that are too many for one (
 ```
 light_depth                  the depth of all that is solid and the way it faces, without its surfaces
 light_air                    the light in the air before that, only where something blends
+light_toon                   what toon surfaces ask, only where something is toon ("Toon shading")
 light_coarse                 that depth four times over, each half as fine as the one before
 light_keeps                  for each texel what the last picture had at the same place, or it is put
                              on the list of those that ask
@@ -7555,7 +7557,7 @@ rebuilds the scene bind group, which everything collected earlier would name sta
 | `toon_bands` | 1 | lit bands the light steps into (1–4): one is the two-tone shadow/lit, each more adds a step |
 | `toon_thresholds` | `[0.5, 0.72, 0.88, 0.96]` | where band `i + 1` begins on the **half-Lambert** scale (`N·L × 0.5 + 0.5`: 0 facing away, 0.5 the terminator, 1 facing the light) |
 | `toon_softness` | `0.04` each | half the width of each band's edge on that scale; 0 is a hard step. The first also widens a cast shadow's edge (below) |
-| `shadow_tint` | `[0.55, 0.5, 0.7]` | multiplied into the base colour on the shadow side; the shadow keeps `TOON_SHADOW_LEAK` (half) of the light's radiance so a tint reads (`pbr.wgsl`). It keeps that where the light doesn't get as well, so in a dark room a toon surface is brighter than what stands beside it; a darker tint in the materials for such rooms helps |
+| `shadow_tint` | `[0.55, 0.5, 0.7]` | multiplied into the base colour on the shadow side; the shadow keeps `TOON_SHADOW_LEAK` (half) of the light's radiance so a tint reads (`pbr.wgsl`); with bounced light only where light gets round to (below), without it in a dark room as well. The default is a lilac, and it colours the light that gets round into the shade as well: under a warm lamp the wall beside an open door is a little pink. A grey one, `[0.57, 0.57, 0.57]`, takes the colour out |
 | `rim_width` / `rim_color` | 0 / white | a band along the silhouette where `1 - N·V` passes `1 - rim_width`, brighter on the lit side |
 | `specular_size` / `specular_sharpness` | 0 / 0.8 | a painted dot where `N·H` is within `size / 2` of 1, its edge as hard as `sharpness`; only on the lit side, and only on a glossy surface: whole up to `roughness` 0.25, none from 0.5 (the default) |
 | `ramp_texture` | none | a PNG or JPEG (sRGB) sampled across `u` by the light value; its colour replaces the bands AND the tint (a hand-painted gradient); group 1, binding 5 |
@@ -7573,6 +7575,71 @@ by more than 8 in PBR; across the ball's centre row a one-band material shows 2�
 bands 4–7, PBR many more; the rim lifts the silhouette's red channel by 20+ and the specular dot
 the highlight by 15+ luma (on a 0.25 grey — a white ball under that sun saturates and nothing can
 add to it).
+
+**With bounced light** the shadow side keeps that half only of a light that gets round to where it is. A lamp or the sun behind a
+wall, a closed door or a building tints nothing there: a toon ball in a closed room was at 109 of 255 beside a plain one at 15, and is
+as dark as that one now (`light_toon_tests.zig`). What a light does reach keeps its tinted shadow side in one even tone, also at night
+under a lamp on ground that throws hardly any light back. Two things tell it, for the sun either of them and for a lamp the second, and
+`probe_arrives` asks the probes for both, ten centimetres before the surface and 30 towards the eye. Nothing is in the way there, and
+where a wall meets the ceiling a probe behind them would seem to see the surface itself:
+
+- **The light from everywhere around**, by what the sun brings there (`TOON_AROUND`): nothing up to 8.2 hundredths, all of
+  it from 11.2 on, and little of it at first. It tells by day. In a building's shadow, in a doorway and in an alley 2.5 metres wide it
+  is 11 hundredths and more, indoors on the wall beside a door 1.6 metres wide in full sun 9 at most. Close by no probe counts for more
+  than `toon_most` (`bounced_light.zig`), or beside a sunlit patch indoors, where one is far brighter than the next, the tone would come back within a hand's
+  breadth, as a pale strip with an edge.
+- **The share of its light that gets round to what lies around**, for each lamp its own (`TOON_ARRIVES`: up to a metre from
+  the lamp 36 to 50 hundredths, from three metres on 36 to 70),
+  whatever colour that has. It tells at night: close to a lamp and over dark ground the first is 1 or 2 hundredths, and beside lit
+  ground it tinted one side of a figure behind a house, and a wall indoors beside a wide open door. Every probe keeps for each lamp
+  how much of its light gets to where the probe's rays end, over how much would if nothing threw a shadow (`PROBE_GUIDE_LAMPS`).
+  What a ray meets within four metres counts for less, and all of it hardly by its brightness: a figure's own shadow lies close by
+  it, on the brightest ground under the lamp, and made a dark spot on the figure. So the share is 52 hundredths and more on a figure
+  90 centimetres from a lamp. With the lamps outside the open door it is 26 at most on the wall beside it, at every quality, and
+  right above it up to 35, however many they are. Through a door nearly as wide as the room 35 to 65 of them get to the walls, and with
+  50 as the upper end there too those had dark clouds. The sky is not in it, or a clear night would count as the light of the lamp behind
+  the house. Of the sun it takes twice that share: by day the first tells enough, and this one only has a say under a black sky.
+
+Only probes that surely see the place have a say, since others may stand outdoors behind the wall. Far from the eye, where they stand two
+metres apart and more, hardly any does (`PROBE_ARRIVES_SURELY`). There the bounced light that the surface itself gets stands for the first of
+the two: with the probes alone a corner of a room glowed, and a figure in a doorway had bands.
+
+**With several lamps** each has its own share. A ray of a probe asks one of the lights that would reach the place where it ends, the brighter ones
+more often, and tells whether that one gets through. So a weak lamp in a room keeps its tone beside a strong one outside, and that one tints
+nothing in there, wherever the two stand. A probe knows a lamp by its number: eleven for the lamps, and one for all suns together
+(`gpu/lamp_numbers.zig`). A lamp keeps its number for as long as it is there, so nothing changes on a wall when another one goes. Of more than
+eleven lamps some have the same number, and each of those has the share that they have together. Where hardly any of the light around a probe is
+a lamp's, few rays have asked it, and for a small part it has the share of all lights together (`PROBE_LAMP_AS_ALL`). Where no lamp is known yet
+the share is nothing, so that no figure behind a house lights up for a moment when one goes on. The tint of a figure that it does reach comes in
+with the bounced light, in a quarter of a second.
+
+In a doorway the tone goes softly from one to the other, and so it does on what stands in the light close to the edge of a building's shadow:
+a ball 30 centimetres from it has a soft gradient, one a metre away has its even tone. Between the slats of a blind no probe surely sees the
+place, the share is a guess there, and its way from none to all is longer at both ends (`TOON_UNSURE`), or the tone broke off along a ragged
+line. Without bounced light nothing of this is asked, and the picture is what it was. The
+rim (`rim_width`) doesn't follow it: a game sets that to keep a figure readable in the dark.
+
+**It has a small picture of its own** (`light_toon`, `cs_probe_toon`), since to ask eight probes for every lamp costs a pixel more than all else
+that it does. One texel is of 4 x 4 pixels at 1920 x 1080, 6 x 6 at `low`: twice the step of the picture of the light ("The picture of the
+light"). In a very large picture little room is left for it below that one, and it is of more: at `high` 6 x 6 at 3840 x 2160 and 12 x 12 at
+3840 x 2400. The light itself is no coarser for it. At `medium` and `high` one 7680 pixels high has no room left, and has the tone everywhere.
+
+A texel holds the share of every lamp, what comes from around, and how far away its surface is: once for the pixel in its middle, and once for the
+nearest surface among its pixels that is off that one's plane, a slat, a wire or a leaf. Every other texel tells the far end of either instead: of a
+slat seen nearly from the side a single pixel is half a metre, and its two ends have different tones. A pixel takes it from between the four texels
+around it that show its surface, so that a railing or a card of hair has nothing from the wall behind it (`toon_beside`; `TOON_BESIDE`, eight
+centimetres off its plane). At the edge of a slat seen nearly from the side four pixels are half a metre, and the last ones had a tone from there in some frames and not
+in others: beside an edge only what is within a few centimetres counts (`TOON_ALONG`). Where none of the four does, the one of all eight surfaces has
+a say that is closest to the pixel's own.
+
+⚠ A pixel keeps no more than where in that picture it reads, and reads each lamp's share in the loop over the lamps, right after its shadow. With all of
+the shares in hand before the loop, or with a way to ask the probes for a pixel that no texel shows, the shader held more while it looked up the
+shadows, fewer pixels ran side by side, and everything it does took longer: with nine lamps that was most of what all of this cost.
+
+What blends isn't in the picture's depth and asks the probes itself (`toon_see`). In a world without anything toon there is neither the pass nor
+room for it. The renderer looks through a world once when it first draws it; something toon that comes later is found by its first picture, which has
+the tone everywhere, and a still picture and a reflection probe's look again. From then on the room stays, or a figure would glow for a picture at every
+cut back to it, and the pass runs in the pictures that show something toon. `light_toon_tests.zig` holds it to a picture with a texel for each pixel (`toon_texel`).
 
 **The shadow's edge** (`toon_shadow`) is the filtered shadow's coverage sharpened around its half
 way: `smoothstep(0.5 − w, 0.5 + w, coverage)` over a 5×5 tent (`SHADOW_TENT_TOON`; a PBR surface keeps

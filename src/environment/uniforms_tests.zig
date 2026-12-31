@@ -160,3 +160,45 @@ test "a pixel of the sky looks the same way five kilometres from zero as at zero
         try std.testing.expect(ahead < 0.002);
     };
 }
+
+/// A field as the shader names it, and where it begins.
+const Place = struct { []const u8, usize };
+
+/// A block's fields in their order. A part with fields of its own (`air`, `clouds`) is written out there: `air_grid`.
+fn placesOf(comptime Part: type, comptime before: []const u8, comptime from: usize) []const Place {
+    var places: []const Place = &.{};
+    const fields = @typeInfo(Part).@"struct";
+    for (fields.field_names, fields.field_types) |name, Field| {
+        const at = from + @offsetOf(Part, name);
+        const own = if (std.mem.eql(u8, name, "full_sky")) "sky" else name;
+        places = places ++ if (@typeInfo(Field) == .@"struct") placesOf(Field, own ++ "_", at) else &[_]Place{.{ before ++ name, at }};
+    }
+    return places;
+}
+
+test "the shader's environment block has the same fields in the same order at the same places" {
+    const places = comptime placesOf(uniforms.EnvUniforms, "", 0);
+    const shader = @embedFile("../shaders/scene_uniforms.wgsl");
+    const begins = std.mem.indexOf(u8, shader, "struct EnvUniforms {").?;
+    var lines = std.mem.tokenizeAny(u8, shader[begins..std.mem.indexOfPos(u8, shader, begins, "\n}").?], "\r\n");
+    _ = lines.next();
+    var count: usize = 0;
+    var at: usize = 0;
+    while (lines.next()) |line| {
+        const field = std.mem.trim(u8, line[0 .. std.mem.indexOf(u8, line, "//") orelse line.len], " \t,");
+        if (field.len == 0) continue;
+        errdefer std.debug.print("field {d} of the shader's `EnvUniforms`, {d} bytes in: `{s}`\n", .{ count, at, field });
+        const name, const kind = std.mem.cut(u8, field, ": ").?;
+        try std.testing.expect(count < places.len);
+        try std.testing.expectEqualStrings(places[count][0], name);
+        try std.testing.expectEqual(places[count][1], at);
+        // Each of these begins at a multiple of 16 bytes, so they lie one after the other.
+        at += if (std.mem.eql(u8, kind, "vec4<f32>")) 16 else if (std.mem.eql(u8, kind, "mat4x4<f32>")) 64 else many: {
+            const lanes = std.mem.cutPrefix(u8, kind, "array<vec4<f32>, ") orelse return error.KindThisTestDoesNotKnow;
+            break :many 16 * try std.fmt.parseInt(usize, std.mem.trimEnd(u8, lanes, ">"), 10);
+        };
+        count += 1;
+    }
+    try std.testing.expectEqual(places.len, count);
+    try std.testing.expectEqual(@sizeOf(uniforms.EnvUniforms), at);
+}

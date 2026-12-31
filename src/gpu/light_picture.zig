@@ -15,6 +15,8 @@
 //! 4. **The light in the air before it** (`cs_probe_air`), in cells across the picture and away from
 //!    the camera, for what isn't in that depth: glass and the like (`probe_in_air`). Only for a
 //!    picture that shows something of the kind.
+//! 5. **What toon surfaces ask** (`cs_probe_toon`): how much of each lamp's light gets round to them,
+//!    for one pixel of sixteen and the nearest other surface beside it. Only for a picture that shows one.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const adapter_class = @import("adapter_class.zig");
@@ -77,6 +79,8 @@ pub const Step = enum {
     /// `asks` and `few` for probes that stand a metre apart (`Asks.apart`).
     asks_apart,
     few_apart,
+    /// What toon surfaces ask, for a picture that shows one.
+    toons,
 
     /// Whether it is one of those for what is far away.
     fn isFar(self: Step) bool {
@@ -96,6 +100,10 @@ pub const far_count = count: {
 
 /// How many pixels of a picture one texel of its light is wide and high at least.
 const finest_step = 2;
+/// And of how many texels, across and down, there is one of what toon surfaces ask, which goes softly from place to place.
+const toon_step = 2;
+/// In a picture so large that the light leaves little room for that, it is one of so many pixels, across and down, at most.
+const toon_widest = 64;
 
 /// A list has room for so many texels: a pass over it starts 65535 groups in a row at most, of 64 texels each (`PROBE_FEW_GROUP`),
 /// and what rays find the light for takes 128 MiB with a few more, the most that one binding holds.
@@ -140,6 +148,8 @@ pub const Room = struct {
     width: u32,
     height: u32,
     step: u32,
+    /// How many pixels wide and high a texel of what toon surfaces ask is; 0 where there is no room for them.
+    toon: u32 = 0,
 
     /// For a picture `width` x `height`: `coarse` pixels to a side of a texel at 1920 x 1080, fewer
     /// in a smaller one, where a pixel shows more, and more in a larger one, but `coarsest` at most. It
@@ -150,6 +160,13 @@ pub const Room = struct {
         const wanted: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(coarse)) * as_large));
         var room = Room{ .top = top, .width = width, .height = height, .step = @max(@min(wanted, coarsest), finest_step) };
         while (room.sides()[0] > longest or top + room.sides()[1] > longest or @as(u64, room.texels()[0]) * room.texels()[1] > most_listed) room.step += 1;
+        // What toon surfaces ask gets by with the room that this leaves: no picture's light is coarser for it.
+        room.toon = room.step * toon_step;
+        while (room.toon <= toon_widest) : (room.toon += 1) {
+            const both = room.sidesWithToon();
+            if (both[0] <= longest and top + both[1] <= longest) return room;
+        }
+        room.toon = 0;
         return room;
     }
 
@@ -182,6 +199,34 @@ pub const Room = struct {
 
     fn airTop(self: Room) u32 {
         return self.top + self.parts()[1];
+    }
+
+    /// `sides`, with what toon surfaces ask (`cs_probe_toon`) below the light in the air.
+    pub fn sidesWithToon(self: Room) [2]u32 {
+        const own = self.sides();
+        const toon = self.toonSides();
+        return .{ @max(own[0], toon[0]), own[1] + toon[1] };
+    }
+
+    /// Its four parts beside each other, as wide together as the two parts of the picture above, and below them those of the second surfaces.
+    fn toonSides(self: Room) [2]u32 {
+        const one = self.toonTexels();
+        return .{ one[0] * 4, one[1] * 2 };
+    }
+
+    fn toonTexels(self: Room) [2]u32 {
+        if (self.toon == 0) return .{ 0, 0 };
+        return .{ std.math.divCeil(u32, self.width, self.toon) catch unreachable, std.math.divCeil(u32, self.height, self.toon) catch unreachable };
+    }
+
+    fn toonTop(self: Room) u32 {
+        return self.top + self.sides()[1];
+    }
+
+    /// Where that is for the shaders (`EnvUniforms.probe_toon`): the row, 0 for none, and how many pixels a texel is of.
+    pub fn toonTold(self: Room) [2]f32 {
+        if (self.toon == 0) return .{ 0, 0 };
+        return .{ @floatFromInt(self.toonTop()), @floatFromInt(self.toon) };
     }
 
     /// The same for the shaders (`EnvUniforms.probe_picture`).
@@ -278,6 +323,8 @@ pub const Now = struct {
     probes: Texture,
     /// Something is drawn that isn't in the picture, and has the light in the air.
     air: bool,
+    /// There is room for what toon surfaces ask, and the picture before this one showed one.
+    toon: bool,
     /// How far around it a surface is closed in by what is near, in metres.
     reach: f32,
     room: Room,
@@ -334,6 +381,8 @@ pub const Held = struct {
     before: ?light_keep.Before = null,
     gathered: ?Texture = null,
     air: ?Texture = null,
+    /// What toon surfaces ask.
+    toon: ?Texture = null,
     /// The texels with something narrow (`ProbeFew`), and for how many groups of them there is work.
     few: ?wgpu.WGPUBuffer = null,
     few_groups: ?wgpu.WGPUBuffer = null,
@@ -358,6 +407,7 @@ pub const Held = struct {
         if (self.had) |both| for (both) |held| trace_pass.dropTexture(held.texture, held.view);
         if (self.gathered) |held| trace_pass.dropTexture(held.texture, held.view);
         if (self.air) |held| trace_pass.dropTexture(held.texture, held.view);
+        if (self.toon) |held| trace_pass.dropTexture(held.texture, held.view);
         self.* = .{};
     }
 };
@@ -494,6 +544,7 @@ pub const LightPicture = struct {
     shows_layout: wgpu.WGPUBindGroupLayout,
     show_few_layout: wgpu.WGPUBindGroupLayout,
     airs_layout: wgpu.WGPUBindGroupLayout,
+    toons_layout: wgpu.WGPUBindGroupLayout,
     coarse_layout: wgpu.WGPUBindGroupLayout,
     sky_layout: wgpu.WGPUBindGroupLayout,
     far_test_layout: wgpu.WGPUBindGroupLayout,
@@ -636,6 +687,7 @@ pub const LightPicture = struct {
             }),
             .coarse_layout = trace_pass.bindGroupLayout(device, "light_coarse", &.{ asks[0], camera, trace_pass.storageTextureEntry(16, flat, wgpu.WGPUTextureFormat_R32Float) }),
             .airs_layout = trace_pass.bindGroupLayout(device, "light_picture_airs", &.{ asks[0], camera, trace_pass.storageTextureEntry(15, flat, format) }),
+            .toons_layout = trace_pass.bindGroupLayout(device, "light_picture_toons", &.{ asks[0], camera, asks[2], trace_pass.storageTextureEntry(42, flat, format) }),
         };
     }
 
@@ -644,7 +696,7 @@ pub const LightPicture = struct {
         for ([_]wgpu.WGPUBuffer{ self.camera, self.far_part, self.far_nothing, self.keep_view }) |held| trace_pass.dropBuffer(held);
         self.drawer.deinit();
         for (self.pipelines.values) |held| if (held) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
-        for ([_]wgpu.WGPUBindGroupLayout{ self.probes_layout, self.told_layout, self.keeps_layout, self.asks_layout, self.groups_layout, self.few_layout, self.gathers_layout, self.shows_layout, self.show_few_layout, self.airs_layout, self.coarse_layout, self.sky_layout, self.far_test_layout, self.far_pick_layout, self.far_groups_layout, self.far_layout, self.far_gather_layout, self.far_show_layout }) |layout| pipeline_share.releaseBindGroupLayout(layout);
+        for ([_]wgpu.WGPUBindGroupLayout{ self.probes_layout, self.told_layout, self.keeps_layout, self.asks_layout, self.groups_layout, self.few_layout, self.gathers_layout, self.shows_layout, self.show_few_layout, self.airs_layout, self.toons_layout, self.coarse_layout, self.sky_layout, self.far_test_layout, self.far_pick_layout, self.far_groups_layout, self.far_layout, self.far_gather_layout, self.far_show_layout }) |layout| pipeline_share.releaseBindGroupLayout(layout);
         self.* = undefined;
     }
 
@@ -652,12 +704,12 @@ pub const LightPicture = struct {
     pub const pipeline_count = step_count + light_depth.LightDepth.pipeline_count;
 
     /// Whether the one at `place` is there, or none is asked for: a picture without the light
-    /// in the air (`air`) does without what makes that, one without rays for what is far
+    /// in the air (`air`) does without what makes that, one that shows nothing `toon` without what such surfaces ask, one without rays for what is far
     /// away (`finds_far`) without theirs, and one asks its probes as far apart as they stand (`Asks.apart`).
-    pub fn hasPipeline(self: *const LightPicture, air: bool, apart: bool, place: usize) bool {
+    pub fn hasPipeline(self: *const LightPicture, air: bool, toon: bool, apart: bool, place: usize) bool {
         if (place >= step_count) return self.drawer.pipelines[place - step_count] != null;
         const step: Step = @fromBackingInt(@intCast(place));
-        return self.pipelines.get(step) != null or (step == .airs and !air) or (step.isFar() and !self.finds_far) or switch (step) {
+        return self.pipelines.get(step) != null or (step == .airs and !air) or (step == .toons and !toon) or (step.isFar() and !self.finds_far) or switch (step) {
             .asks, .few => apart,
             .asks_apart, .few_apart => !apart,
             else => false,
@@ -698,27 +750,29 @@ pub const LightPicture = struct {
             .shows => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_show", &.{ self.told_layout, self.shows_layout }, &.{}),
             .show_few => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_show_few", &.{ self.told_layout, self.show_few_layout }, &.{}),
             .airs => trace_pass.pipeline(self.device, "light_air", source, "cs_probe_air", &.{ self.probes_layout, self.airs_layout }, &.{lit}),
+            .toons => trace_pass.pipeline(self.device, "light_toon", source, "cs_probe_toon", &.{ self.probes_layout, self.toons_layout }, &.{lit}),
         });
     }
 
     /// Have those there that a picture needs, where nobody had them made before
     /// (`bounced_light.warmUp`).
-    pub fn ensurePipelines(self: *LightPicture, scene: *const forward.ForwardPipeline, air: bool, apart: bool) void {
+    pub fn ensurePipelines(self: *LightPicture, scene: *const forward.ForwardPipeline, air: bool, toon: bool, apart: bool) void {
         const Work = struct {
             picture: *LightPicture,
             base: forward.PipelineBase,
             air: bool,
+            toon: bool,
             apart: bool,
 
             pub fn has(work: @This(), place: usize) bool {
-                return work.picture.hasPipeline(work.air, work.apart, place);
+                return work.picture.hasPipeline(work.air, work.toon, work.apart, place);
             }
 
             pub fn make(work: @This(), place: usize) void {
                 work.picture.makePipeline(work.base, place);
             }
         };
-        together.ensure(pipeline_count, Work{ .picture = self, .base = scene.base(), .air = air, .apart = apart });
+        together.ensure(pipeline_count, Work{ .picture = self, .base = scene.base(), .air = air, .toon = toon, .apart = apart });
     }
 
     /// A photo is taken: what it was made in is as large as the photo.
@@ -750,7 +804,7 @@ pub const LightPicture = struct {
     /// Room for a frame's picture, which `record` then makes. Nothing may fail after it.
     pub fn prepare(self: *LightPicture, scene: *const forward.ForwardPipeline, now: Now) !void {
         self.now = null;
-        self.ensurePipelines(scene, now.air, now.asks.apart);
+        self.ensurePipelines(scene, now.air, now.toon, now.asks.apart);
         const room = now.room;
         const held = &self.held[Held.whose(now.photo, now.captured)];
         const keeping = now.memory.pictures > 1;
@@ -786,6 +840,7 @@ pub const LightPicture = struct {
             held.keeps = keeping;
         }
         if (now.air and held.air == null) held.air = try self.createTexture("light_air", air_sides, format, wgpu.WGPUTextureUsage_StorageBinding | wgpu.WGPUTextureUsage_CopySrc);
+        if (now.toon and held.toon == null) held.toon = try self.createTexture("light_toon", room.toonSides(), format, wgpu.WGPUTextureUsage_StorageBinding | wgpu.WGPUTextureUsage_CopySrc);
         self.drawer.prepare(now.view_proj);
         var frame = shadow_contact.Frame.of(&now.view, room.width, room.height);
         frame.depths[2] = @floatFromInt(room.step);
@@ -918,6 +973,7 @@ pub const LightPicture = struct {
         const sides = now.room.texels();
         const asks_for = asking(now.room, now.asks.every_other);
         if (now.air) self.recordAir(encoder, probes, now, held);
+        if (now.toon) self.recordToon(encoder, probes, now, held);
         const coarse = trace_pass.bindGroup(self.device, "light_coarse", self.coarse_layout, &.{ trace_pass.viewEntry(0, held.depth.?.view), camera, trace_pass.viewEntry(16, held.coarse.?.view) });
         defer wgpu.wgpuBindGroupRelease(coarse);
         run(encoder, "light_coarse", self.pipelines.get(.coarse).?, .{ where, coarse }, .{ (now.room.width + 1) / 2, (now.room.height + 1) / 2 });
@@ -1070,6 +1126,26 @@ pub const LightPicture = struct {
             .part => wgpu.wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, held.far_groups.?, part_groups),
         }
         trace_pass.end(pass);
+    }
+
+    /// What toon surfaces ask, and below the light in the air with it.
+    fn recordToon(self: *LightPicture, encoder: wgpu.WGPUCommandEncoder, probes: wgpu.WGPUBindGroup, now: Now, held: *const Held) void {
+        const toon = held.toon.?;
+        const toons = trace_pass.bindGroup(self.device, "light_picture_toons", self.toons_layout, &.{
+            trace_pass.viewEntry(0, held.depth.?.view),
+            trace_pass.bufferEntry(1, self.camera, 0, @sizeOf(shadow_contact.Frame)),
+            trace_pass.viewEntry(2, held.faces.?.view),
+            trace_pass.viewEntry(42, toon.view),
+        });
+        defer wgpu.wgpuBindGroupRelease(toons);
+        const sides = now.room.toonSides();
+        run(encoder, "light_toon", self.pipelines.get(.toons).?, .{ probes, toons }, now.room.toonTexels());
+        wgpu.wgpuCommandEncoderCopyTextureToTexture(
+            encoder,
+            &.{ .texture = toon.texture, .mipLevel = 0, .origin = .{ .x = 0, .y = 0, .z = 0 }, .aspect = wgpu.WGPUTextureAspect_All },
+            &.{ .texture = now.probes.texture, .mipLevel = 0, .origin = .{ .x = 0, .y = now.room.toonTop(), .z = 0 }, .aspect = wgpu.WGPUTextureAspect_All },
+            &.{ .width = sides[0], .height = sides[1], .depthOrArrayLayers = 1 },
+        );
     }
 
     /// The light in the air, and below the picture with it.

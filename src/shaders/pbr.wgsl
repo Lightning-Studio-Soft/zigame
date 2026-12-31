@@ -1565,7 +1565,12 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     }
 
     // F0: base reflectance. Dielectrics = 0.04, metals = albedo color.
-    var f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+
+    // The last that needs the pixel's sides at full precision, before the probes are asked: kept as they are through that, they took a toon surface
+    // over a step, and fewer pixels ran side by side.
+    let nearer = probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
+    let pixel_sides = packed_sides(maps.dp_dx, maps.dp_dy);
 
     // Ambient: the sky's image-based lighting when the scene has an
     // Environment, otherwise the flat term every scene had before one existed
@@ -1574,15 +1579,10 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     if (!env_active()) {
         color = albedo * scene.ambient * ao;
     } else if (PROBE_LIT) {
-        let asks = in.world_position + probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
+        let asks = in.world_position + nearer;
         color = probe_ambient(asks, geometric_normal, normal, view_dir, albedo, metallic, roughness) * ao;
     } else {
         color = ambient_image_based(normal, view_dir, albedo, metallic, roughness, f0) * ao;
-    }
-    if (PROBE_LIT) {
-        // Again, so that the probes' loop doesn't hold it: three registers more
-        // there, and a graphics card shades fewer pixels at a time.
-        f0 = mix(vec3<f32>(0.04), albedo, metallic);
     }
 
     // Look up this fragment's cluster
@@ -1593,7 +1593,7 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     // the same lights and the same shadows, stepped instead of integrated.
     // Index 0 is every scene that never asked.
     let style_index = u32(in.style + 0.5);
-    color = shade_lights(in, LIT_TOON && style_index > 0u, style_index, cluster, albedo, normal, view_dir, metallic, roughness, f0, color, receives_shadows, maps.dp_dx, maps.dp_dy);
+    color = shade_lights(in, LIT_TOON && style_index > 0u, style_index, cluster, albedo, normal, view_dir, metallic, roughness, color, receives_shadows, pixel_sides);
 
     // Emission is radiance like any other, so it goes in before the tone mapper:
     // a strength above 1 then survives the curve and reads as a glow.
@@ -1608,6 +1608,130 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
 /// (times the material's shadow tint): the anime look is a tinted shadow, not
 /// a black one, and the flat ambient term alone is too dim to read a tint in.
 const TOON_SHADOW_LEAK: f32 = 0.5;
+
+/// With bounced light it keeps that only of a light that gets round to where it is, or a toon surface glows in a room with its door shut. For the
+/// sun one of two things is enough (`probe_arrives`): the light from everywhere around, by what the sun brings there, which is 11 hundredths and
+/// more in a building's shadow or an alley and 9 at most on a wall indoors beside a wide door. By the square of the way from the first number to
+/// the second: the picture shows a little light most, and the tone would begin at an edge.
+const TOON_AROUND: vec2<f32> = vec2<f32>(0.082, 0.112);
+
+fn toon_bright(color: vec3<f32>) -> f32 {
+    return dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+/// How much of its shadow side's light a toon surface keeps of a lamp `away` metres from it whose light gets round to it so far on the long way
+/// (`toon_ways`): close to the lamp the way is a short one.
+fn toon_kept(share: f32, unsure: f32, away: f32) -> f32 {
+    let wider = 2.0 * unsure * TOON_UNSURE;
+    let short_way = (TOON_ARRIVES.y - TOON_ARRIVES.x + wider) / (TOON_ARRIVES.z - TOON_ARRIVES.x + wider);
+    return smoothstep(0.0, mix(short_way, 1.0, smoothstep(TOON_CLOSE.x, TOON_CLOSE.y, away)), share);
+}
+
+/// What the probes say of the place that this pixel of a toon surface shows (`toon_see`), in the numbers that `shade_lights` keeps while it looks up
+/// a shadow: how much of each lamp's light gets round to there (`toon_shares`), by the lamp's number, a byte each, and first that of the suns. In w the
+/// light from everywhere around as a half; and a byte each, how much of that the surface's own light has to tell, and how much nobody can.
+var<private> toon_told: vec4<u32>;
+
+/// At the edge of a surface a texel of the toon surfaces' picture may show so many metres nearer or farther along it; none from twice that on.
+const TOON_ALONG: f32 = 0.03;
+
+/// How much of each lamp's light gets round to a toon surface (`TOON_ARRIVES`), and how bright it is around. At the top of a fragment stage, where
+/// every pixel of a quad comes by. From the picture of that (`cs_probe_toon` in light_picture.wgsl), as ordinary surfaces have their light from one;
+/// at the edge of a thing or on a thin one from what those beside it show nearest to it (`toon_beside`). Only what blends asks the probes itself.
+fn toon_see(in: VertexOut) {
+    if (!(LIT_TOON && PROBE_LIT)) {
+        return;
+    }
+    let across = dpdx(in.world_position);
+    let down = dpdy(in.world_position);
+    if (u32(in.style + 0.5) == 0u || in.unlit > 0.5) {
+        return;
+    }
+    if (env.probe_toon.w <= 0.0) {
+        // At this level the tone is everywhere: nobody can tell anything.
+        toon_told = vec4<u32>(0u, 0u, 0u, 0xff000000u);
+        return;
+    }
+    if (!PROBE_IN_AIR) {
+        if (env.probe_toon.x <= 0.0) {
+            // The first picture with something toon in it: the next one has them.
+            toon_told = vec4<u32>(0u, 0u, 0u, 0xff000000u);
+            return;
+        }
+        _ = probe_nearer(in.world_position, across, down);
+        let sides = toon_sides();
+        let place = toon_beside(sides);
+        let around = textureSampleLevel(env_brdf_lut, env_sampler, (place + vec2<f32>(3.0 * sides.x, env.probe_toon.x)) * env.probe_flags.yz, 0.0).yzw;
+        toon_told = vec4<u32>(pack2x16unorm(place / (sides * vec2<f32>(1.0, 2.0))), 0u, 0u, toon_packed(around));
+        return;
+    }
+    let told = toon_ask(in.world_position, normalize(in.world_normal), scene_to_eye(in.world_position));
+    toon_told = vec4<u32>(
+        pack4x8unorm(told.lamps_0),
+        pack4x8unorm(told.lamps_4),
+        pack4x8unorm(told.lamps_8),
+        toon_packed(told.around),
+    );
+}
+
+fn toon_packed(around: vec3<f32>) -> u32 {
+    return (pack2x16float(vec2<f32>(around.x, 0.0)) & 0xffffu) | (pack4x8unorm(vec4<f32>(0.0, 0.0, around.yz)) & 0xffff0000u);
+}
+
+/// How many texels that picture has across and down for one of its surfaces.
+fn toon_sides() -> vec2<f32> {
+    // Half a pixel less, for no card has to divide exactly.
+    return ceil((env.probe_picture.yz - 0.5) / env.probe_toon.y);
+}
+
+/// Where in that picture, in texels, what the pixel `probe_look` was told of has its shares: between those of the nearest four texels that show its
+/// surface, and where none does at the one of eight that is nearest to it: each has a second surface below.
+fn toon_beside(sides: vec2<f32>) -> vec2<f32> {
+    let wide = env.probe_toon.y;
+    // Each texel is of the pixel in its middle.
+    let at = clamp((probe_pixel - floor(0.5 * wide) - 0.5) / wide, vec2<f32>(0.0), sides - 1.0 - 1.0 / 128.0);
+    let first = min(floor(at), max(sides - 2.0, vec2<f32>(0.0)));
+    // Lower left, lower right, upper right and upper left, as a gather has them: 1 over how far away what they show is.
+    let corner = first + 1.0 + vec2<f32>(3.0 * sides.x, env.probe_toon.x);
+    let lines = textureGather(0, env_brdf_lut, env_sampler, corner * env.probe_flags.yz);
+    let flat = scene.view_proj[0].w == 0.0 && scene.view_proj[1].w == 0.0 && scene.view_proj[2].w == 0.0;
+    let metres = select(1.0 / probe_line.x, probe_line.x, flat);
+    let by_line = select(metres * metres, 1.0, flat);
+    let room = TOON_BESIDE + 0.001 * metres + 0.5 * by_line * (abs(probe_line.y) + abs(probe_line.z));
+    let begins = (first * wide + floor(0.5 * wide) + 0.5) - probe_pixel;
+    let plane = probe_line.x + probe_line.y * (begins.x + vec4<f32>(0.0, wide, wide, 0.0)) + probe_line.z * (begins.y + vec4<f32>(wide, wide, 0.0, 0.0));
+    let off = abs(lines - plane) * by_line / room;
+    if (max(max(off.x, off.y), max(off.z, off.w)) <= 1.0 / 3.0) {
+        // All of them show it, as nearly everywhere.
+        return max(at, vec2<f32>(1.0 / 1024.0)) + 0.5;
+    }
+    // Beside an edge the pixel lies past those that show its surface, not between them, and on one seen from the side they may be far along it.
+    let part = at - first;
+    let between = vec4<f32>(1.0 - part.x, part.x, part.x, 1.0 - part.x) * vec4<f32>(part.y, part.y, 1.0 - part.y, 1.0 - part.y);
+    let weights = between * saturate(1.5 - 1.5 * off) * saturate(2.0 - abs(lines - probe_line.x) * by_line / TOON_ALONG);
+    let whole = dot(weights, vec4<f32>(1.0));
+    if (whole >= PROBE_ENOUGH) {
+        // A row or a column of them or a single one, nearly always: the card's own filter mixes these where the pixel is moved to between them.
+        let to = vec2<f32>(weights.y + weights.z, weights.x + weights.y) / whole;
+        let mixes = vec4<f32>(1.0 - to.x, to.x, to.x, 1.0 - to.x) * vec4<f32>(to.y, to.y, 1.0 - to.y, 1.0 - to.y);
+        let strays = dot(mixes, select(vec4<f32>(0.0), vec4<f32>(1.0), weights <= vec4<f32>(0.0))) > 0.02;
+        return first + select(to, toon_corner(weights), strays) + 0.5;
+    }
+    let seconds = textureGather(0, env_brdf_lut, env_sampler, (corner + vec2<f32>(0.0, sides.y)) * env.probe_flags.yz);
+    // How far away along its plane a texel shows it counts less than how far off that plane.
+    let far_one = off + abs(lines - probe_line.x) * by_line;
+    // The second one is of any of the texel's pixels, not of the one in its middle.
+    let reach = 0.5 * wide * (abs(probe_line.y) + abs(probe_line.z));
+    let far_other = max(abs(seconds - plane) - reach, vec4<f32>(0.0)) * by_line / room + abs(seconds - probe_line.x) * by_line;
+    let below = min(min(far_other.x, far_other.y), min(far_other.z, far_other.w)) <= min(min(far_one.x, far_one.y), min(far_one.z, far_one.w));
+    return first + toon_corner(-select(far_one, far_other, below)) + vec2<f32>(0.5, 0.5 + select(0.0, sides.y, below));
+}
+
+/// Which of the four, as a gather has them, has the most.
+fn toon_corner(has: vec4<f32>) -> vec2<f32> {
+    let most = max(max(has.x, has.y), max(has.z, has.w));
+    return select(select(select(vec2<f32>(0.0), vec2<f32>(1.0, 0.0), has.z == most), vec2<f32>(1.0), has.y == most), vec2<f32>(0.0, 1.0), has.x == most);
+}
 
 /// The toon light level for a half-Lambert value `x` (0 facing away, 1 facing
 /// the light): each band steps in at its threshold, 0 is the shadow tone and
@@ -1733,6 +1857,13 @@ const TOON_GLOSS_GONE: f32 = 0.5;
 /// The half-Lambert the painted highlight starts at: none on the shadow side.
 const TOON_DOT_FROM: f32 = 0.2;
 
+/// The pixel's sides on the world (`dpdx` and `dpdy` of its place) as halves, none past `HALF_MOST`: three numbers for six.
+fn packed_sides(dp_dx: vec3<f32>, dp_dy: vec3<f32>) -> vec3<u32> {
+    let across = clamp(dp_dx, vec3<f32>(-HALF_MOST), vec3<f32>(HALF_MOST));
+    let down = clamp(dp_dy, vec3<f32>(-HALF_MOST), vec3<f32>(HALF_MOST));
+    return vec3<u32>(pack2x16float(across.xy), pack2x16float(vec2<f32>(across.z, down.x)), pack2x16float(down.yz));
+}
+
 /// What the lights of `cluster` add to `ambient`, the ambient term `shade`
 /// already computed (flat or image-based): the toon model for a surface with a
 /// style, else the BRDF. An Environment lights both kinds' base the same way.
@@ -1746,11 +1877,9 @@ fn shade_lights(
     view_dir: vec3<f32>,
     metallic: f32,
     roughness: f32,
-    f0: vec3<f32>,
     ambient: vec3<f32>,
     receives_shadows: bool,
-    dp_dx: vec3<f32>,
-    dp_dy: vec3<f32>,
+    pixel_sides: vec3<u32>,
 ) -> vec3<f32> {
     var color = ambient;
     var lit_max: f32 = 0.0;
@@ -1776,6 +1905,14 @@ fn shade_lights(
             let edge = 1.0 - rim_width;
             rim = smoothstep(edge - 0.05, edge + 0.05, 1.0 - saturate(dot(normal, view_dir)));
         }
+    }
+    // The light from everywhere around, and how much of it all the probes can't tell (`toon_see`). Far from the eye, where hardly any probe surely sees
+    // the place, the light that the surface itself gets says it. The loop keeps this while it looks up a shadow, where the shader needs the most registers.
+    var told_rest = 0u;
+    if (PROBE_LIT && toon) {
+        let own = toon_bright(ambient) / max(toon_bright(albedo), 1.0e-4);
+        let around = min(unpack2x16float(toon_told.w & 0xffffu).x + own * unpack4x8unorm(toon_told.w).z, HALF_MOST);
+        told_rest = (pack2x16float(vec2<f32>(around, 0.0)) & 0xffffu) | (toon_told.w & 0xffff0000u);
     }
     for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
         let light_idx = cluster_light_indices[cluster.offset + i];
@@ -1818,12 +1955,38 @@ fn shade_lights(
             shadow = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, select(SHADOW_TENT_PBR, SHADOW_TENT_TOON, toon));
         }
         if (!toon) {
-            color += calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, f0) * shadow;
+            // `f0` anew for each light: kept through the loop and the probes' it takes three registers more, and fewer pixels run side by side.
+            color += calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, mix(vec3<f32>(0.04), albedo, metallic)) * shadow;
             continue;
         }
         if (reads) {
-            let texels = shadow_texels_per_pixel(dp_dx, dp_dy, light_dir, light_shadow_texel(light, light_idx, in.world_position));
+            let middle = unpack2x16float(pixel_sides.y);
+            let side_x = vec3<f32>(unpack2x16float(pixel_sides.x), middle.x);
+            let side_y = vec3<f32>(middle.y, unpack2x16float(pixel_sides.z));
+            let texels = shadow_texels_per_pixel(side_x, side_y, light_dir, light_shadow_texel(light, light_idx, in.world_position));
             shadow = toon_shadow(style_index, shadow, texels);
+        }
+        var kept: f32 = 1.0;
+        // At its lightest a surface has nothing of that tone.
+        if (PROBE_LIT && (use_ramp || band * shadow < 1.0)) {
+            let around_here = unpack2x16float(told_rest & 0xffffu).x;
+            let rest = unpack4x8unorm(told_rest).zw;
+            let number = lamp_number(light.params.z);
+            var share = 0.0;
+            if (PROBE_IN_AIR) {
+                share = f32((toon_told[number / 4u] >> (8u * (number % 4u))) & 255u) / 255.0;
+            } else {
+                // Read here, and not before the loop: what that would have to keep while a shadow is looked up lets fewer pixels run side by side.
+                let sides = toon_sides();
+                let place = unpack2x16unorm(toon_told.x) * sides * vec2<f32>(1.0, 2.0) + vec2<f32>(f32(number / 4u) * sides.x, env.probe_toon.x);
+                let four = textureSampleLevel(env_brdf_lut, env_sampler, place * env.probe_flags.yz, 0.0);
+                share = dot(four, select(vec4<f32>(0.0), vec4<f32>(1.0), vec4<u32>(number % 4u) == vec4<u32>(0u, 1u, 2u, 3u)));
+            }
+            let sun = u32(light.direction_kind.w) == 0u;
+            kept = toon_kept(share, rest.x, select(length(light.position_range.xyz - in.world_position), 0.0, sun));
+            let around = select(0.0, saturate((around_here * PI / max(toon_bright(radiance), 1.0e-9) - TOON_AROUND.x) / (TOON_AROUND.y - TOON_AROUND.x)), sun);
+            kept = max(around * around, kept);
+            kept = mix(kept, 1.0, rest.y);
         }
         var tone: vec3<f32>;
         var level: f32;
@@ -1831,12 +1994,12 @@ fn shade_lights(
             // The ramp's tone for the angle, down to its darkest end in shadow.
             let lit_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(half_lambert, 0.5), 0.0).rgb;
             let dark_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(0.0, 0.5), 0.0).rgb;
-            tone = mix(dark_tone, lit_tone, shadow);
+            tone = mix(dark_tone * kept, lit_tone, shadow);
             level = half_lambert * shadow;
         } else {
             // A shadow pulls the band down into the shadow tone.
             level = band * shadow;
-            tone = mix(styles[style_index].shadow_tint.rgb * TOON_SHADOW_LEAK, vec3<f32>(1.0), level);
+            tone = mix(styles[style_index].shadow_tint.rgb * (TOON_SHADOW_LEAK * kept), vec3<f32>(1.0), level);
         }
         lit_max = max(lit_max, level);
         // On Lambert's scale (`calculate_light_pbr`'s albedo / PI): a toon
@@ -1880,7 +2043,7 @@ fn shade_toon(
     dp_dx: vec3<f32>,
     dp_dy: vec3<f32>,
 ) -> Shaded {
-    let color = shade_lights(in, true, style_index, cluster, albedo, normal, view_dir, metallic, roughness, vec3<f32>(0.0), ambient, receives_shadows, dp_dx, dp_dy);
+    let color = shade_lights(in, true, style_index, cluster, albedo, normal, view_dir, metallic, roughness, ambient, receives_shadows, packed_sides(dp_dx, dp_dy));
     return Shaded(color + emissive, alpha, false, fog);
 }
 
@@ -1896,6 +2059,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     }
     sun_normal_see(surf.world_normal, surf.world_position);
     sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
+    toon_see(surf);
     let shaded = shade(surf);
     var color = shaded.color;
     // Unlit skipped tone mapping before this refactor and still does; `shade`
@@ -1940,6 +2104,7 @@ fn fs_main_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locatio
     }
     sun_normal_see(surf.world_normal, surf.world_position);
     sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
+    toon_see(surf);
     let shaded = shade(surf);
     var color = shaded.color;
     if (shaded.fog > 0.0) {

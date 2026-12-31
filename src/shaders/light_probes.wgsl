@@ -1175,6 +1175,166 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
 
 // ─── What the air asks ─────────────────────────────────────────────────────
 
+// How much of the eight has to see a place surely for `probe_arrives` to go by them: from the first on, wholly from the second.
+const PROBE_ARRIVES_SURELY: vec2<f32> = vec2<f32>(0.05, 0.2);
+
+// What the probes of one level have to say of the light that gets to a place (`probe_arrives`).
+struct ProbeArrives {
+    // In x how bright the light from everywhere around is, in y how much the probes count beside which that is meant, and in z how much of the
+    // eight has learned anything.
+    around: vec4<f32>,
+    // How much of each lamp's light gets there, by the lamp's number, four at a time, and first that of the suns: 1 where nothing throws a shadow on
+    // what is around the place, 0 in a room that none of it comes into, whatever colour the things there have. ⚠ No array: FXC, which compiles this
+    // on Direct3D 12, can't write into one of a struct by a running number (`probe_picks`).
+    lamps_0: vec4<f32>,
+    lamps_4: vec4<f32>,
+    lamps_8: vec4<f32>,
+};
+
+const_assert LAMP_NUMBERS == 12u;
+
+// What the eight probes of `level` around `position` say of the light from everywhere. For a place at a surface: a probe that sees past the edge of a
+// house may stand behind its wall and hardly counts beside those that surely see the place (`probe_light` has the same rule). No probe counts for a
+// brighter light than `most`, and with none nobody asks how bright it is; more than a metre apart they do, or one in the dark house would darken a
+// whole figure in its doorway. The lamps have `fours` times four numbers.
+fn probe_arrives(level: f32, position: vec3<f32>, most: f32, fours: f32) -> ProbeArrives {
+    var out = ProbeArrives();
+    let texel = env.probe_flags.yz;
+    let reach_step = texel * PROBE_REACH_TEXELS;
+    let reach_top = probe_light_top() + 2.0 * probe_shine_below();
+    let across = env.probe_size.x * env.probe_size.y;
+    let means = PROBE_TABLE + across;
+    let spacing = env.probe_levels[0].w * exp2(level);
+    let apart = max(spacing, 1.0);
+    let asks = position / spacing - (env.probe_origin.xyz / spacing + PROBE_SHIFT);
+    let first = probe_slot(floor(asks)) + fract(asks);
+    for (var corner = 0u; corner < 8u; corner++) {
+        let upper = vec3<f32>((vec3<u32>(corner) >> vec3<u32>(0u, 1u, 2u)) & vec3<u32>(1u));
+        let after = floor(first) + upper;
+        let place = select(after, vec3<f32>(0.0), after + 0.5 >= env.probe_size.xyz);
+        let column = place.x + env.probe_size.x * place.y;
+        let row = place.z + env.probe_size.z * level;
+        let state = textureLoad(env_brdf_lut, vec2<i32>(vec2<f32>(PROBE_TABLE + column, row)), 0);
+        let aside = upper - fract(first);
+        // As even at a probe as between two: on a round surface a bend shows as a ring.
+        let straight = 1.0 - abs(aside);
+        let between = straight * straight * (3.0 - 2.0 * straight);
+        let near = between.x * between.y * between.z;
+        out.around.z += near * select(0.0, 1.0, state.w != 0.0);
+        if (state.w <= 0.0) {
+            continue;
+        }
+        let away = -(aside + state.xyz);
+        let couple = floor(place.x * 0.5);
+        let at_reach = vec2<f32>(couple + env.probe_size.x * 0.5 * place.y, row) * reach_step
+            + (probe_inside(probe_fold(away), PROBE_REACH_TEXELS) + vec2<f32>(0.0, reach_top)) * texel;
+        let pair = textureSampleLevel(env_brdf_lut, env_sampler, at_reach, 0.0);
+        let nearness = select(pair.xy, pair.zw, place.x > 2.0 * couple + 0.5);
+        let from_there = inverseSqrt(max(dot(away, away), 1.0e-4));
+        let past = max(nearness.x - from_there, 0.0);
+        let varies = max(nearness.y, nearness.x * nearness.x * 4.0e-4) + 1.0e-12;
+        let sees = varies / (varies + past * past);
+        let nearest = nearness.x + max(sqrt(varies), varies / max(nearness.x, 1.0e-6));
+        let hidden = PROBE_HIDDEN * min(1.0, 0.75 / spacing);
+        let surely = 1.0 - smoothstep(hidden.x, hidden.y, max(nearest - from_there, 0.0) / (from_there * max(nearest, from_there)));
+        // Where none surely sees the place, those that see it best say it.
+        let weight = near * (smoothstep(0.05, 0.5, sees) * surely + 1.0e-3 * sqrt(sees) + 1.0e-7);
+        out.around.y += weight;
+        if (most > 0.0) {
+            let mean = textureLoad(env_brdf_lut, vec2<i32>(vec2<f32>(means + column, row)), 0).rgb;
+            out.around.x += min(dot(max(mean, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722)), most * apart * apart) * weight;
+        }
+        if (fours > 0.5) {
+            out.lamps_0 += textureLoad(env_brdf_lut, vec2<i32>(vec2<f32>(means + across * 1.0 + column, row)), 0) * weight;
+        }
+        if (fours > 1.5) {
+            out.lamps_4 += textureLoad(env_brdf_lut, vec2<i32>(vec2<f32>(means + across * 2.0 + column, row)), 0) * weight;
+        }
+        if (fours > 2.5) {
+            out.lamps_8 += textureLoad(env_brdf_lut, vec2<i32>(vec2<f32>(means + across * 3.0 + column, row)), 0) * weight;
+        }
+    }
+    return out;
+}
+
+// ─── What a toon surface asks ──────────────────────────────────────────────
+
+// The largest number that `pack2x16float` takes, with something to spare.
+const HALF_MOST: f32 = 65000.0;
+// The second thing that tells a toon surface that a light gets round to it: the share of its light that gets round to what lies around. The first is
+// `TOON_AROUND` in pbr.wgsl. For a lamp this one alone: close to it, over dark ground, the first is next to nothing, and behind a house beside lit
+// ground it is enough to tint one side of a figure. None of its shadow side up to the
+// first number; beside an open door with a lamp outside it is a quarter at most, right above it a little less than that. All of it from the
+// second on close to the lamp, where a figure's own shadow lies around it and leaves it half and more, and from the third on farther away
+// (`TOON_CLOSE`): in a room with a wide door the share is about half everywhere, and with the short way dark clouds lay on its walls.
+const TOON_ARRIVES: vec3<f32> = vec3<f32>(0.36, 0.5, 0.7);
+// So many metres from a lamp are close, and so many are not.
+const TOON_CLOSE: vec2<f32> = vec2<f32>(1.0, 3.0);
+// Where no probe surely sees the place, as between the slats of a blind, the share is a guess, and the way from none to all of it so much longer at
+// both ends: else the tone broke off there along a ragged edge.
+const TOON_UNSURE: f32 = 0.18;
+// The sun is as bright in a shadow as beside it, so the light around tells enough by day, and its share says something under a black sky alone.
+const TOON_SUN_ARRIVES: f32 = 0.5;
+// So many metres off a surface's plane, along the way the camera looks, may be what the picture of toon surfaces' shares (`cs_probe_toon`) shows as the
+// same one. They change over half a metre and more, but not from one side of a wall to the other.
+const TOON_BESIDE: f32 = 0.08;
+// So far before the surface it asks, in metres,
+const TOON_ASKS_BEFORE: f32 = 0.1;
+// and so far towards the eye, where nothing is in the way: where a wall meets the ceiling a probe behind them seems to see the place itself.
+const TOON_ASKS_TOWARD: f32 = 0.3;
+
+// What the probes say of the place that a pixel of a toon surface shows (`toon_ask`).
+struct ToonTold {
+    // How far the share of each lamp's light that gets round to there is on the long way from none of the tone to all of it (`TOON_ARRIVES`, first to
+    // third), by the lamp's number, four at a time, and first that of the suns.
+    lamps_0: vec4<f32>,
+    lamps_4: vec4<f32>,
+    lamps_8: vec4<f32>,
+    // The light from everywhere around; how much of that the surface's own light has to tell; and how much nobody can.
+    around: vec3<f32>,
+};
+
+// The more `unsure`, the longer the way is, at both ends.
+fn toon_ways(shares: vec4<f32>, unsure: f32) -> vec4<f32> {
+    let wider = unsure * TOON_UNSURE;
+    return saturate((shares - TOON_ARRIVES.x + wider) / (TOON_ARRIVES.z - TOON_ARRIVES.x + 2.0 * wider));
+}
+
+// For the surface at `position` with `normal`, `eye` away from who looks: somewhat before it and nearer to the eye, where nothing is in the way.
+fn toon_ask(position: vec3<f32>, normal: vec3<f32>, eye: vec3<f32>) -> ToonTold {
+    let place = position + normal * TOON_ASKS_BEFORE + normalize(eye) * TOON_ASKS_TOWARD;
+    var level = 0.0;
+    // Not `<= 0.0`: FXC may drop that question of a number held to 0 and 1 (docs/RENDERING.md), and far off nobody could tell.
+    while (level < env.probe_size.w - 1.0 && probe_within(level, place) < 1.0e-4) {
+        level += 1.0;
+    }
+    // How bright it is around; how much of it the probes can't tell; how much of it those tell that surely see the place: x counts only so far, for
+    // without them one above the roof lights a room. And the lamps' shares.
+    var told = vec3<f32>(0.0, 1.0, 0.0);
+    var lamps_0 = vec4<f32>(0.0);
+    var lamps_4 = vec4<f32>(0.0);
+    var lamps_8 = vec4<f32>(0.0);
+    // The finest level that has the place, and the next one where that ends.
+    for (var turn = 0; turn < 2 && level < env.probe_size.w; turn++) {
+        let there = probe_within(level, place) * told.y;
+        if (there > 0.0) {
+            let found = probe_arrives(level, place, env.probe_toon.z, env.probe_toon.w);
+            let share = there * found.around.z;
+            let counts = max(found.around.y, 1.0e-20);
+            let surely = smoothstep(PROBE_ARRIVES_SURELY.x, PROBE_ARRIVES_SURELY.y, found.around.y / max(found.around.z, 1.0e-9));
+            told += vec3<f32>(found.around.x / counts * surely, -1.0, surely) * share;
+            lamps_0 += found.lamps_0 / counts * share;
+            lamps_4 += found.lamps_4 / counts * share;
+            lamps_8 += found.lamps_8 / counts * share;
+        }
+        level += 1.0;
+    }
+    let knows = 1.0 - probe_lacks();
+    lamps_0.x *= TOON_SUN_ARRIVES * told.z;
+    let rest = saturate(vec2<f32>((1.0 - told.y - told.z) * knows, 1.0 - (1.0 - told.y) * knows));
+    return ToonTold(toon_ways(lamps_0 * knows, rest.x), toon_ways(lamps_4 * knows, rest.x), toon_ways(lamps_8 * knows, rest.x), vec3<f32>(min(told.x * knows, HALF_MOST), rest));
+}
+
 // The light from everywhere around a place in the air, on average, and in w how
 // much of it the probes can't tell. Fog has no side that it faces: a probe counts
 // by how near it is and whether it sees the place. Where none does it is dark,

@@ -29,12 +29,18 @@ pub const GpuLight = extern struct {
     pos_y: f32 = 0,
     pos_z: f32 = 0,
     pos_w: f32 = 0,
-    // params: inner_cone, outer_cone, cast_shadows (1 = yes), 0
+    // params: inner_cone, outer_cone, cast_shadows and its number (`castsAs`), 0
     param_x: f32 = 0,
     param_y: f32 = 0,
     param_z: f32 = 0,
     param_w: f32 = 0,
 };
+
+/// `GpuLight.param_z`: over 0.5 for a light that casts a shadow. With it comes the lamp's number (gpu/lamp_numbers.zig); a sun has 0.
+pub fn castsAs(casts: bool, number: u8) f32 {
+    const told: f32 = @floatFromInt(number);
+    return if (casts) 1 + told else 0 - told;
+}
 
 pub const Light = struct {
     ptr: *const anyopaque,

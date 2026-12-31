@@ -41,8 +41,15 @@ override PROBE_APART: bool = false;
 override PROBE_FAR_RAYS: bool = true;
 // They are asked by a ray of a probe that is about to learn, and it has to be known which of them its light is from (`probe_teller`).
 override PROBE_TOLD: bool = false;
+// How many numbers there are for the lamps (`lamp_number`), with the suns'. Mirrors `LampNumbers.count` in gpu/lamp_numbers.zig.
+const LAMP_NUMBERS: u32 = 12u;
 // Texels along a side of the split sum's table.
 const PROBE_TABLE: f32 = 32.0;
+
+// Which number a light has (gpu/lamp_numbers.zig): it comes with whether that casts a shadow, `GpuLight.params.z`. A sun has 0.
+fn lamp_number(casts: f32) -> u32 {
+    return min(u32(select(-casts, casts - 1.0, casts > 0.5) + 0.5), LAMP_NUMBERS - 1u);
+}
 
 /// True when the scene has an `Environment`: image-based lighting replaces the
 /// flat `scene.ambient` term.

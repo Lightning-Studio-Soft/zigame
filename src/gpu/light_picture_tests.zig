@@ -189,6 +189,12 @@ test "light_picture: a texel of the light is a few pixels wide, as the picture's
         // One larger than there is room for has larger texels, and all of it fits.
         const room = light_picture.Room.of(100, light_probes.largest_side, light_probes.largest_side, shape.coarse, shape.coarsest, light_probes.largest_side);
         try testing.expect(room.sides()[0] <= light_probes.largest_side and 100 + room.sides()[1] <= light_probes.largest_side);
+        // What toon surfaces ask is of twice as many pixels, and of more in a picture that has little room for it below its light: that is as fine as it was.
+        for ([_][2]u32{ .{ 1920, 1080 }, .{ 3840, 2160 }, .{ 3840, 2400 }, .{ 4096, 2304 } }, [_]u32{ 4, 6, 12, 9 }) |size, toon| {
+            if (quality != .high) break;
+            const large = light_picture.Room.of(shape.texels()[1], size[0], size[1], shape.coarse, shape.coarsest, light_probes.largest_side);
+            try testing.expectEqual([2]u32{ 2, toon }, .{ large.step, large.toon });
+        }
     }
 }
 
@@ -207,6 +213,9 @@ test "light_picture: of the largest pictures too every list fits into a binding 
             const top = shape.texels()[1];
             const room = light_picture.Room.of(top, across, down, shape.coarse, shape.coarsest, largest);
             try testing.expect(room.sides()[0] <= largest and top + room.sides()[1] <= largest);
+            // And below it what toon surfaces ask, but for a picture so high that nothing is left.
+            try testing.expect(room.toon > 0 or down >= 7680);
+            try testing.expect(room.sidesWithToon()[0] <= largest and top + room.sidesWithToon()[1] <= largest);
             const texels = room.texels();
             const all = @as(u64, texels[0]) * texels[1];
             for ([_]u64{ light_picture.fewBytes(room), light_picture.farBytes(room, shape.asks.every_other), light_picture.farBytes(room, false) }) |bytes| try testing.expect(bytes <= most_bytes);

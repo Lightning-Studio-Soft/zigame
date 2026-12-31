@@ -67,6 +67,7 @@ const gpu_types = @import("gpu_types.zig");
 const constants = @import("constants.zig");
 const forward = @import("forward_pipeline.zig");
 const shadow = @import("shadow_system.zig");
+const LampNumbers = @import("lamp_numbers.zig").LampNumbers;
 const light_picture = @import("light_picture.zig");
 const shadow_contact = @import("shadow_contact.zig");
 const scene_mod = @import("../scene/scene.zig");
@@ -849,6 +850,7 @@ pub const WorldRenderer = struct {
     light_picture: ?light_picture.LightPicture = null,
     /// Whose each of the frame's lights is, in their order. In the frame's arena.
     light_entities: []const Entity = &.{},
+    lamp_numbers: LampNumbers = .{},
     /// What `cull_reach` lists: the sun, and the spot and point lights with a map
     /// (`shadow_atlas.Atlas` has room for its own). The last is the map from
     /// above (`world_downfall.zig`).
@@ -1047,6 +1049,7 @@ pub const WorldRenderer = struct {
         // Its threads read what is released below, and make what is lent to them.
         self.bounced.behind.deinit(self);
         self.pipeline.builder.deinit();
+        self.lamp_numbers.deinit(self.allocator);
         self.frame_clock.deinit();
         self.assets.deinit();
         for (&self.meshes) |*slot| {
@@ -1545,7 +1548,7 @@ pub const WorldRenderer = struct {
         self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
         try self.prepareOcclusion(world, view_proj, camera.position());
         var environment_uniforms = env_uniforms.disabled;
-        try bounced_light.begin(self, if (environment) |component| quality.bounces(component.bounced_light) else .off);
+        try bounced_light.begin(self, world, if (environment) |component| quality.bounces(component.bounced_light) else .off);
         if (self.bounced.behind.coming != null) self.frame_rate.leaveOut(self);
         // Traced paths have that light by themselves, but not what a reflection probe shows.
         const shades = self.bounced.used != null and (self.capturing or self.path_traced == null);
@@ -1605,6 +1608,7 @@ pub const WorldRenderer = struct {
             if (air == null) self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, maps.brdf_lut, maps.generation);
             environment_uniforms = env_uniforms.pack(value, &maps.sh, environment_maps_mod.max_lod, maps.hdri_ready);
             bounced_light.describe(self, &environment_uniforms);
+            environment_uniforms.probe_toon = bounced_light.toonTold(self, data.gpu_lights[0..data.light_count], if (shades) .{ size.width, size.height } else null);
             if (shades) {
                 environment_uniforms.probe_picture = bounced_light.pictureTold(self, .{ size.width, size.height });
                 environment_uniforms.probe_air = bounced_light.airTold(self, &.{ .view = view, .projection = proj, .eye = camera_view.position, .forward = camera_view.forward, .reach = 0 }, .{ size.width, size.height });

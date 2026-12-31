@@ -28,7 +28,7 @@ struct GpuLight {
     direction_kind: vec4<f32>,  // xyz=dir, w=kind (0=dir, 1=point, 2=spot)
     color_intensity: vec4<f32>, // xyz=color, w=intensity
     position_range: vec4<f32>,  // xyz=pos, w=range
-    params: vec4<f32>,          // x=inner_cone, y=outer_cone, z=cast_shadows
+    params: vec4<f32>,          // x=inner_cone, y=outer_cone, z=cast_shadows (1 + its number, or less than 1: `lamp_number`)
 };
 
 struct ClusterOffset {
@@ -339,6 +339,11 @@ struct EnvUniforms {
     probe_air: vec4<f32>,
     // .xyz the place the map from above lies around, before a camera without perspective.
     rain_around: vec4<f32>,
+    // What toon surfaces ask the probes, as a picture below the light in the air, `probe_air` (gpu/light_picture.zig): .x the
+    // row it begins at, 0 = there is none, .y how many pixels a texel of it is wide and high. And for whoever asks
+    // the probes himself as well: .z the brightest that one may say it is around, .w how many times four numbers
+    // the scene's lamps have (`lamp_number`).
+    probe_toon: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;

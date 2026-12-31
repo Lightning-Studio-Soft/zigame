@@ -832,6 +832,8 @@ pub const ForwardPipeline = struct {
     /// for a scene with no `Environment`, which is the shaders' signal to keep
     /// the path they had before one existed.
     env_uniform_buffer: wgpu.WGPUBuffer,
+    /// Something toon is in this picture: the next one has what such surfaces ask the light probes worked out before (`bounced_light.toonTold`).
+    drew_toon: bool = false,
     /// Repeat around (a panorama wraps), clamp top and bottom, trilinear.
     env_sampler: wgpu.WGPUSampler,
     /// A 1×1 black map bound to bindings 9–11 until a scene has an
