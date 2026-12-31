@@ -89,14 +89,14 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 - **What a player does starts at once:** a spell, a shot, a lever or a coin shows on their own screen right away, and the host confirms it or takes it back. Coins, switches and guns do it by themselves, scripts with `zigame.net.act`. <!-- 4138061e5 -->
 - **Cues:** one name plays an effect, a sound and an animation once on every screen (`zigame.cue`). <!-- 4138061e5 -->
 - **You say who is told:** by team, owner, room, distance or what can be seen, and how much a second. `zigame net told` shows which player hears of what. <!-- 4138061e5 -->
-- **Fair hits:** with `net.fair_hits` on, the host judges every shot and blow where that player saw the others. `zigame net simulate --shots N` tries it. <!-- 4138061e5 -->
+- **Fair hits:** with `net.fair_hits` on, the host judges every shot and blow where that player saw the others (a script's own ray or overlap with `as_seen_by`). `zigame net simulate --shots N` tries it. <!-- 4138061e5 -->
 - **Rollback matches can have physics** and change levels. <!-- 4138061e5 -->
 - **Players through an outside service:** a game written in Zig can host and join over a connection service of its own choice, beside UDP and WebSocket (`net.Provider`; docs/NETWORKING.md has the steps). <!-- 569575c58 -->
 
 #### Speed, saves and upgrades
 
 - **Why is it slow?** `F3`, `zigame perf <dir>` or the agent's `get_perf` names what costs most, down to a script's line, and the next step. The pages **10 min**, **Memory** and **Views** show which frames stuttered, what holds the memory and where on the picture the cost is. A game can set budgets for a frame, its memory and its download. <!-- de7466421 5456c1490 7c533c74e 1f69e1fed -->
-- **An upgraded game behaves as it did** until you say otherwise: `zigame behaviour <dir>`, or Settings → Project details, has a switch for each thing the newer zigame does otherwise. Your own shaders go on drawing, whatever the new version calls its functions, and a recording plays on the zigame that made it. A project that stays on 1.0.0 opens in 1.0.1, the same version built for every Mac and Linux PC. <!-- fc750114e 4fc8e0657 4021f7dd8 5759bc017 -->
+- **An upgraded game behaves as it did** until you say otherwise: `zigame behaviour <dir>`, or Settings → Project details, has a switch for each thing the newer zigame does otherwise. Your own shaders go on drawing, whatever the new version calls its functions, and a recording plays on the zigame that made it. On Linux and on a Mac, a project that stays on 1.0.0 opens in 1.0.1, the same version built for every 64-bit PC and every Mac with Apple silicon. <!-- fc750114e 4fc8e0657 4021f7dd8 5759bc017 -->
 - **Players' saves stay readable:** `zigame saves <dir> keep <slot>` keeps one as a sample, and `zigame saves <dir> check` says whether it still loads whole. <!-- fc750114e -->
 
 ### Changed
@@ -132,7 +132,7 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 These changes have no switch. `zigame upgrade <dir> --try` plays a copy of your game first and shows you the
 pictures that changed:
 
-- **Online, everybody needs the new version:** a copy built with 1.0, or with a release candidate of 1.1, and one built with 1.1 refuse each other and say who has to update. <!-- 4138061e5 -->
+- **Online, everybody needs the new version:** a copy built with 1.0, or with a release candidate of 1.1, and one built with 1.1 refuse each other, and the 1.1 copy says who has to update. <!-- 4138061e5 -->
 - **A published game that updates itself:** a copy built with 1.0.0 or 1.0.1 plays the first start after the update with its old engine. When the new version uses something that engine does not know, that start says "cannot start: its first scene could not be read", and the next one plays.
 - **A build leaves more files out:** private keys, sign-in files and older builds of the game. It names each one; if your game needs one, name it under `publish.include` in `project.json`. <!-- 6b840ba4f -->
 - **A game with an orthographic camera looks a little different:** shiny ground is lit evenly from edge to edge, highlights moved to where they belong, and fog no longer lies in rings. <!-- 0e8d35188 59780d16d -->
@@ -164,7 +164,7 @@ What would change a finished game has a switch and stands in the list above.
 #### The editor and the agent
 
 - Rolling back, switching to a fork, Undo and Discard lose no file that no checkpoint holds, and updating a package keeps what you added in its folder. Such files are put aside, and `/history` shows them and brings them back. <!-- 6f7ffb55a -->
-- A checkpoint waits two minutes at most for git to ask for a signing password; before it could wait for ever. <!-- 6b840ba4f -->
+- In the editor, a checkpoint waits two minutes at most for git, which may be asking for a signing password or running a hook; before it could wait for ever. <!-- 6b840ba4f -->
 - A message that was not sent, because there is no agent yet or it stopped, stays in the chat box, and the chat says why. <!-- f113d2a1a -->
 - zigames open at once keep each other's settings, recent projects and trust. <!-- 65f131640 d40902179 -->
 - The editor and a match's host close at once. On Windows, a program that says too much, an agent that hangs when asked for its version or a Blender export that hangs no longer holds zigame up. <!-- 65f131640 5759bc017 -->
@@ -211,7 +211,7 @@ What would change a finished game has a switch and stands in the list above.
 
 ### Security
 
-- **Keys stay out of your builds and your history:** a build leaves out `.env` files under other names, private keys and older builds that may hold one. No checkpoint takes a new `.env` along, Discard and Undo never write over one, and a new history leaves the coding agents' settings out. A history made before may hold a key: `zigame check` names the checkpoint, and a key that went out with it needs replacing. <!-- 65f131640 0c64b6d9f 6b840ba4f -->
+- **Keys stay out of your builds and your history:** a build leaves out `.env` files under other names, private keys and older builds that may hold one. No checkpoint takes a new `.env` along, Discard and Undo never write over one, and a new history leaves the coding agents' settings out. A history made before may hold a key: `zigame check` names the checkpoint of a `.env` or of your update key while that file is still in the project's folder, and doesn't look for others. A key that went out with a history needs replacing. <!-- 65f131640 0c64b6d9f 6b840ba4f -->
 - **A project's own words can't slip into a command:** names, paths and versions from a project's files stay one quoted word in a command that zigame suggests, in every common shell. Names with spaces work there too. <!-- 4b7d86dee -->
 
 ## [1.1.0-rc.3] - 2026-12-22
