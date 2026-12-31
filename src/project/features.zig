@@ -1321,16 +1321,17 @@ fn rows(comptime keys: Keys) []const Feature {
             .key = "online",
             .name = "Online multiplayer",
             .area = .players,
-            .what = if (@import("steam_settings.zig").enabled)
-                "Up to 8 players, or 16 in state sync. One of you hosts on a reachable address. A trusted game can read the current Steam player's name and ID. Steam invites and relayed matches are not available yet."
-            else
-                "Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts it, no server needed; over the internet the host's router has to let the others in. All need the same version; who joins with another is told who has to update. No accounts, lobbies, matchmaking, leaderboards or chat.",
+            .what = "Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts it, no server needed; over the internet the host's router has to let the others in. All need the same version; who joins with another is told who has to update. No accounts, lobbies, matchmaking, leaderboards or chat.",
             .how = "Ask the agent to make the game ready for it, and try it on one computer first. In a terminal, zigame net host <project> opens a match on your computer and zigame net join <project> <address>:<port> joins it; zigame serve <project> is for a server of your own.",
             .needs = &.{.agent},
             .ask = "Make this a game for four players over the internet, and test it.",
             .also = "online multiplayer multi player network networking netcode friends friend server servers dedicated host hosting join lan party mmo massively lobby matchmaking internet play together players people many leaderboard version versions another update refused share shared scores chat voice talk microphone",
             .doc = .{ .file = "NETWORKING.md", .heading = "Playing over the network: the doors" },
-            .more_docs = &.{ .{ .file = "NETWORKING.md", .heading = "A dedicated server" }, .{ .file = "NETWORKING.md", .heading = "Two versions that meet" } },
+            .more_docs = &.{
+                .{ .file = "NETWORKING.md", .heading = "A dedicated server" },
+                .{ .file = "NETWORKING.md", .heading = "Two versions that meet" },
+                .{ .file = "NETWORKING.md", .heading = "Optional Steam runtime" },
+            },
             .commands = &.{ "net_simulate", "net_status", "get_net_settings", "set_net_settings" },
             .recipes = &.{"netcode"},
             .components = &.{"Network"},
