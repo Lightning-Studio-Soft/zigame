@@ -1,6 +1,7 @@
 //! A non-blocking datagram service for a live match. The service knows its
 //! native connections. Only the local handle for each crosses this boundary.
 const std = @import("std");
+const log = @import("../util/log.zig").scoped(.net);
 const wire = @import("transport.zig");
 const Handle = wire.Handle;
 
@@ -98,7 +99,10 @@ pub const Provider = struct {
     fn poll(ctx: *anyopaque) void {
         const self: *Provider = @ptrCast(@alignCast(ctx));
         if (self.closed) return;
-        if (!self.callbacks.poll(self.ctx, self)) return self.close();
+        if (!self.callbacks.poll(self.ctx, self)) {
+            log.warn("The network provider stopped responding. Its connections are closed.", .{});
+            return self.close();
+        }
         defer self.draining_count = 0;
         for (0..capacity) |_| {
             if (self.closed or self.waiting == capacity) break;

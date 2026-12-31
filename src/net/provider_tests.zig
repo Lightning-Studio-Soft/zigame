@@ -146,7 +146,13 @@ test "provider: a close during poll or service loss ends every callback" {
         defer service.destroy();
         service.close_on_poll = inside;
         service.gone = !inside;
-        for (0..3) |_| service.endpoint.transport().poll();
+        var line: [256]u8 = undefined;
+        const last = @import("../util/log.zig").last;
+        _ = last.take(&line);
+        service.endpoint.transport().poll();
+        try std.testing.expectEqualStrings(if (inside) "" else "The network provider stopped responding. Its connections are closed.", last.take(&line));
+        for (0..2) |_| service.endpoint.transport().poll();
+        try std.testing.expectEqualStrings("", last.take(&line));
         try equal(1, service.polls);
         try equal(1, service.closes);
         try equal(0, service.reads);
