@@ -481,12 +481,14 @@ test "light_toon: toon slats and bars have from the picture before the scene wha
             for (0..3) |lane| most = @max(most, @abs(@as(f64, @floatFromInt(before[pixel * 4 + lane])) - @as(f64, @floatFromInt(alone[pixel * 4 + lane]))));
             single = @max(single, most);
             off += @intFromBool(most > 4);
-            far_off += @intFromBool(most > 12);
+            far_off += @intFromBool(most > 16);
         }
-        const said = "the toon blind around {any}: worked out before the scene {d:.0} away from what each pixel finds alone at most, {d} pixels by more than 4 and {d} by more than 12\n";
+        const said = "the toon blind around {any}: worked out before the scene {d:.0} away from what each pixel finds alone at most, {d} pixels by more than 4 and {d} by more than 16\n";
         lab.say(said, .{ look.at, single, off, far_off });
         // A texel is of 4 x 4 pixels, so a tone that goes from light to dark within a few more is a little softer. But a slat whose far edge has the
         // tone from farther up along it shows a whole column that is off, and the next picture none.
+        // How much softer an edge between light and dark is differs from card to card, so only what is off by more than 16 counts: at most 50 pixels
+        // of a view on a Radeon and on an Apple M5, and over 150 where a slat's edge has the tone of another place.
         const fits = off < width * height / 30 and far_off < width * height / 256;
         if (!fits) std.debug.print(said, .{ look.at, single, off, far_off });
         good = good and fits;
