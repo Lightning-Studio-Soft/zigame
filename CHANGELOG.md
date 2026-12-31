@@ -101,7 +101,7 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 
 ### Changed
 
-- **zigame has its own licence now, the zigame License 1.0, in place of MIT.** Nothing changes for your games: zigame stays free, you may change it, and what you make and sell with it is yours. New is that its code may not go into other engines without written permission. What was published before (up to 1.0.3 and 1.1.0-rc.3) stays under MIT. <!-- 57cfe7b4e -->
+- **zigame has its own licence now, the zigame License 1.0, in place of MIT.** Nothing changes for your games: zigame stays free, you may read and change it, and what you make and sell with it is yours. New is what needs our written permission: its code in another engine or in another tool for making games, its code in a game built with another engine, and selling zigame itself or offering it as an engine of your own. What was published before (up to 1.0.3 and 1.1.0-rc.3) stays under MIT. <!-- 57cfe7b4e -->
 
 #### The editor and the agent
 
@@ -211,7 +211,7 @@ What would change a finished game has a switch and stands in the list above.
 
 ### Security
 
-- **Keys stay out of your builds and your history:** a build leaves out `.env` files under other names, private keys and older builds that may hold one. No checkpoint takes a new `.env` along, Discard and Undo never write over one, and a new history leaves the coding agents' settings out. A history made before may hold a key: `zigame check` names the checkpoint of a `.env` or of your update key while that file is still in the project's folder, and doesn't look for others. A key that went out with a history needs replacing. <!-- 65f131640 0c64b6d9f 6b840ba4f -->
+- **Keys stay out of your builds and your history:** a build leaves out `.env` files under other names, private keys and older builds that may hold one. No checkpoint takes a new `.env` along, Discard and Undo never write over one, and a new history leaves the coding agents' settings out. A history made before may hold a key: `zigame check` finds a `.env` or your update key there while that file is still in the project's folder, but no deleted file and no other key. A key that was ever in a project's folder is best replaced. <!-- 65f131640 0c64b6d9f 6b840ba4f -->
 - **A project's own words can't slip into a command:** names, paths and versions from a project's files stay one quoted word in a command that zigame suggests, in every common shell. Names with spaces work there too. <!-- 4b7d86dee -->
 
 ## [1.1.0-rc.3] - 2026-12-22
