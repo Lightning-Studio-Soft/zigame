@@ -292,14 +292,19 @@ jobs:
         timeout-minutes: 25
         run: bash tools/ci/harness.sh zig-out/bin/zigame
 
+      - name: Linux compile check without the Steam loader
+        if: needs.changes.outputs.binary == 'true'
+        timeout-minutes: 10
+        run: bash tools/ci/retry.sh zig build check -Dsteam=false --summary all
+
       # The code only Windows compiles, up to the compiler's errors and no further. Linux's pkg-config
       # knows nothing of Windows' libraries, so the build finds none.
-      - name: Windows compile check (zigame without Steam)
+      - name: Windows compile check (zigame)
         if: needs.changes.outputs.binary == 'true'
         timeout-minutes: 20
         env:
           PKG_CONFIG: zigame-no-pkg-config
-        run: bash tools/ci/retry.sh zig build check -Dtarget=x86_64-windows-gnu -Dsteam=false --summary all
+        run: bash tools/ci/retry.sh zig build check -Dtarget=x86_64-windows-gnu --summary all
 
       # The core tier's tests compiled and linked for aarch64-macos (docs/RENDERING.md -> "The
       # surface, per platform"): no Mac and no Apple SDK needed.
