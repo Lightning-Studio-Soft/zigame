@@ -1567,9 +1567,7 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     // F0: base reflectance. Dielectrics = 0.04, metals = albedo color.
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-    // The last that needs the pixel's sides at full precision, before the probes are asked: kept as they are through that, they took a toon surface
-    // over a step, and fewer pixels ran side by side.
-    let nearer = probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
+    // Packed before the probes are asked: kept at full precision through that, they took a toon surface over a step, and fewer pixels ran side by side.
     let pixel_sides = packed_sides(maps.dp_dx, maps.dp_dy);
 
     // Ambient: the sky's image-based lighting when the scene has an
@@ -1579,7 +1577,9 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     if (!env_active()) {
         color = albedo * scene.ambient * ao;
     } else if (PROBE_LIT) {
-        let asks = in.world_position + nearer;
+        // ⚠ `probe_nearer` in here, never ahead of the branch: Windows' own software driver then lit a ball from the wrong side, and at one start of
+        // five drew the ground black (`sun_hard_render_tests.zig`).
+        let asks = in.world_position + probe_nearer(in.world_position, maps.dp_dx, maps.dp_dy);
         color = probe_ambient(asks, geometric_normal, normal, view_dir, albedo, metallic, roughness) * ao;
     } else {
         color = ambient_image_based(normal, view_dir, albedo, metallic, roughness, f0) * ao;
