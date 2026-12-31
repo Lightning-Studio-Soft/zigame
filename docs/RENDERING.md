@@ -4811,6 +4811,17 @@ bounced_light.learn, once a picture, before anything is drawn
   on from there. Of light behind a wall it hears nothing, and where none of the eight sees it, it begins with
   nothing. While light that is new all of a sudden comes in, it counts for one round: the next grid may still have
   what was there before. One that has long been there and gets out of somebody's way keeps its own light.
+- **Who is on their way is lit by the probes behind a surface as well** (`PROBE_LIFT_GOING`, `gpu/light_movers.zig`).
+  A surface asks for its light a quarter of a step before itself (`PROBE_LIFT`), and the probes behind it count for
+  nothing. So for three quarters of the way to the next row the nearest one lights it alone, and nearly all of the
+  change to the next comes in the last tenth of a step. On what stands nobody sees that. Who walked past a pier
+  between two windows went from the light of one row to that of the other in a picture: by 52 of 255, where a traced
+  picture has 8. Lit by the rows on both sides of them, half a step to each, they have one give way to the other evenly,
+  where a traced picture has it. That a probe has to see the place is as it was, so nothing comes from behind a wall. It
+  sets in within 0.1 s and is gone three seconds after they stop: who stands has the light that a still picture has. A
+  picture is told of the 16 nearest within 24 m that go faster than 0.2 m a second, and of their limbs, each a box that
+  turns with it. What is in one of those or right on it is theirs (`probe_limb_has`). Who stands beside them, a wall they
+  brush, or what a pole on their shoulder goes over keeps the light it has.
 - **A new place has more rays for its first 60 updates** (`opening_updates`): as many as there is room for,
   2 to 4 times a frame's, and what they say is shown at once. After those less than a hundredth of the
   picture still changes by more than 8 of 255.

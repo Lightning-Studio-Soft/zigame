@@ -220,8 +220,21 @@ fn asLightAsTraced(figure: *const Figure) !void {
 const Walk = struct {
     live: *Live,
     body: [2]Entity,
-    /// How far from the wall at the back they walk.
-    line: f32,
+    way: Way,
+
+    /// Down the middle, close by the windows, or in the dark: along the thin wall between them and a bright street, towards
+    /// it, seen from there, or away from it, seen from the other end of the hall, where wider grids light them.
+    const Way = enum {
+        middle,
+        windows,
+        dark_along,
+        dark_towards,
+        dark_away,
+
+        fn isDark(self: Way) bool {
+            return self != .middle and self != .windows;
+        }
+    };
 
     const long: f32 = 17;
     /// The middle between the long walls, as far from both as the finest grid needs nothing to light there.
@@ -234,7 +247,7 @@ const Walk = struct {
     const chest = 12;
     const Colour = [4][3]f32;
 
-    fn init(quality: Quality, shut: bool) !Walk {
+    fn init(quality: Quality, way: Way) !Walk {
         const live = try Live.init();
         errdefer live.deinit();
         const wall = live_tests.painted(.{ 0.75, 0.68, 0.58 }, 0.95);
@@ -244,7 +257,7 @@ const Walk = struct {
         _ = try live.build(.{ -0.3, 0, -0.3 }, .{ 0, 2.7, wide + 0.3 }, wall);
         _ = try live.build(.{ long, 0, -0.3 }, .{ long + 0.3, 2.7, wide + 0.3 }, wall);
         _ = try live.build(.{ 0, 0, -0.3 }, .{ long, 2.7, 0 }, wall);
-        if (shut) {
+        if (way.isDark()) {
             // No window, and a wall as thin as a hand is wide between the dark and the bright street.
             _ = try live.build(.{ 0, 0, wide }, .{ long, 2.7, wide + 0.1 }, wall);
         } else {
@@ -258,19 +271,20 @@ const Walk = struct {
         }
         _ = try live.build(.{ -60, -0.6, -60 }, .{ 80, -0.3, 60 }, live_tests.painted(.{ 0.16, 0.5, 0.2 }, 0.95));
         const cloth = live_tests.painted(.{ 0.6, 0.6, 0.6 }, 0.9);
+        const turned = math.quatFromAxisAngle(math.vec3(0, 1, 0), math.toRadians(if (way == .dark_towards or way == .dark_away) 90.0 else 0));
         const body = [2]Entity{
-            try live.stand("cube", .{ .position = math.vec3(0, 1.15, middle), .rotation = Transform.ident.rotation, .scale = math.vec3(0.26, 0.6, 0.42) }, cloth),
-            try live.stand("cube", .{ .position = math.vec3(0, 0.42, middle), .rotation = Transform.ident.rotation, .scale = math.vec3(0.16, 0.84, 0.36) }, cloth),
+            try live.stand("cube", .{ .position = math.vec3(0, 1.15, middle), .rotation = turned, .scale = math.vec3(0.26, 0.6, 0.42) }, cloth),
+            try live.stand("cube", .{ .position = math.vec3(0, 0.42, middle), .rotation = turned, .scale = math.vec3(0.16, 0.84, 0.36) }, cloth),
         };
-        // The sun comes in fifty degrees up: it lies on the floor beside the windows, and never reaches who walks in the middle.
+        // The sun comes in fifty degrees up: it lies on the floor beside the windows, and never reaches who walks in the middle. Close
+        // by them it comes from behind the house.
         const sun = try live.world.createEntity();
-        const high = math.quatFromAxisAngle(math.vec3(1, 0, 0), math.toRadians(-50.0));
+        const high = math.quatFromAxisAngle(math.vec3(1, 0, 0), math.toRadians(if (way == .windows) -130.0 else -50.0));
         try live.world.setComponent(sun, Transform, .{ .position = math.vec3(0, 20, 0), .rotation = high, .scale = @splat(1) });
         try live.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .color = .{ 1, 0.92, 0.8, 1 }, .intensity = 20, .range = 14 });
         const sky = try live.world.createEntity();
         try live.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.55, 0.85, 1.7, 1 }, .horizon_color = .{ 1.5, 1.7, 2, 1 }, .ground_color = .{ 0.3, 0.3, 0.3, 1 }, .bounced_light = quality });
-        // In the dark they go half a metre from the thin wall, where the probes of the wide grids next to them stand in the street.
-        const walk = Walk{ .live = live, .body = body, .line = if (shut) wide - 0.5 else middle };
+        const walk = Walk{ .live = live, .body = body, .way = way };
         walk.at(0);
         return walk;
     }
@@ -279,15 +293,34 @@ const Walk = struct {
         self.live.deinit();
     }
 
-    /// They are where they are after `gone` pictures.
-    fn at(self: Walk, gone: f32) void {
-        const x = 1.5 + pace * gone;
+    /// They are where they are after so many pictures. They set off within a fifth of a second.
+    fn at(self: Walk, gone: usize) void {
+        const wide = 2 * middle;
+        const starts: f32 = 12;
+        const number: f32 = @floatFromInt(gone);
+        const along = 1.5 + pace * if (number < starts) number * number / (2 * starts) else number - starts / 2;
+        const place: [2]f32 = switch (self.way) {
+            .middle => .{ along, middle },
+            .windows => .{ along, wide - 1 },
+            // Half a metre from the wall, where the probes of the wide grids next to them stand in the street.
+            .dark_along => .{ along, wide - 0.5 },
+            .dark_towards => .{ 6, @min(along + 2.3, wide - 0.5) },
+            // A row of those may stand in the street, and be the one behind their chest.
+            .dark_away => .{ long - 1.5, wide + 1.3 - along },
+        };
         for (self.body) |part| {
-            const place = &self.live.world.getComponentMut(part, Transform).?.position;
-            place[0] = x;
-            place[2] = self.line;
+            const position = &self.live.world.getComponentMut(part, Transform).?.position;
+            position[0] = place[0];
+            position[2] = place[1];
         }
-        self.live.from = .lookingAt(math.vec3(x + ahead, 1.5, self.line), math.vec3(x, 1.15, self.line));
+        self.live.from = switch (self.way) {
+            // From the wall, a little to the side: their front is in the middle of the picture.
+            .dark_towards => .lookingAt(math.vec3(place[0] + 0.5, 1.4, wide - 0.05), math.vec3(place[0], 1.15, place[1] + 0.13)),
+            .dark_away => .lookingAt(math.vec3(1.5, 1.5, 0.5), math.vec3(place[0], 1.15, place[1] - 0.13)),
+            else => .lookingAt(math.vec3(place[0] + ahead, 1.5, place[1]), math.vec3(place[0], 1.15, place[1])),
+        };
+        // Their chest is a hand wide from there, and fills the middle all the same.
+        if (self.way == .dark_away) self.live.from.fov_y = math.toRadians(2.0);
     }
 
     fn colour(self: Walk) !Colour {
@@ -306,68 +339,88 @@ const Walk = struct {
         };
         return sums;
     }
+
+    /// By how much their colour changes from one picture to the next at most.
+    fn mostAtOnce(self: Walk, quality: Quality, named: []const u8) !f32 {
+        try self.live.rest();
+        var before = try self.colour();
+        var most: f32 = 0;
+        var when: usize = 0;
+        var steps: [Walk.pictures]f32 = undefined;
+        for (&steps, 1..) |*step, number| {
+            self.at(number);
+            try self.live.frames(1);
+            const now = try self.colour();
+            step.* = 0;
+            for (now, before) |one, other| for (one, other) |lane, was| {
+                step.* = @max(step.*, @abs(lane - was));
+            };
+            if (lab.wants("figure-walk")) {
+                lab.say("walk {s}, {t}, {d}: {d:.1} {d:.1} {d:.1}, at once {d:.1}\n", .{ named, quality, number, now[0][0], now[0][1], now[0][2], step.* });
+                if (number % 44 == 0) {
+                    const picture = try self.live.shown();
+                    defer allocator.free(picture);
+                    try lab.showPictures("figure walk", self.live.target.width, self.live.target.height, &.{picture});
+                }
+            }
+            before = now;
+            if (step.* > most) when = number;
+            most = @max(most, step.*);
+        }
+        std.mem.sort(f32, &steps, {}, std.sort.desc(f32));
+        lab.say("figure, a walk {s}, {t}: {d:.1} of 255 in one picture at most, in number {d}; the largest {any}\n", .{ named, quality, most, when, steps[0..8].* });
+        return most;
+    }
 };
 
 test "light_figure: who walks through a hall has no other colour from one picture to the next" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var calm = true;
     for ([_]Quality{ .low, .medium, .high }) |quality| {
-        const walk = try Walk.init(quality, false);
+        const walk = try Walk.init(quality, .middle);
         defer walk.deinit();
-        try walk.live.rest();
-        var before = try walk.colour();
-        var most: f32 = 0;
-        var when: usize = 0;
-        var steps: [Walk.pictures]f32 = undefined;
-        for (&steps, 1..) |*step, number| {
-            walk.at(@floatFromInt(number));
-            try walk.live.frames(1);
-            const now = try walk.colour();
-            step.* = 0;
-            for (now, before) |one, other| for (one, other) |lane, was| {
-                step.* = @max(step.*, @abs(lane - was));
-            };
-            if (step.* > most) when = number;
-            most = @max(most, step.*);
-            if (lab.wants("figure-walk")) {
-                lab.say("walk, {t}, {d}: {d:.1} {d:.1} {d:.1}, at once {d:.1}\n", .{ quality, number, now[0][0], now[0][1], now[0][2], step.* });
-                if (number % 44 == 0) {
-                    const picture = try walk.live.shown();
-                    defer allocator.free(picture);
-                    try lab.showPictures("figure walk", walk.live.target.width, walk.live.target.height, &.{picture});
-                }
-            }
-            before = now;
-        }
-        std.mem.sort(f32, &steps, {}, std.sort.desc(f32));
-        lab.say("figure, a walk through a hall, {t}: {d:.1} of 255 in one picture at most, in number {d}; the largest {any}\n", .{ quality, most, when, steps[0..8].* });
-        // Its light itself changes by up to 8 from one row of probes to the next, for who goes a tenth as fast too.
-        if (most < 10) continue;
-        std.debug.print("\nwho walks through a hall, {t}: {d:.1} in picture {d}\n", .{ quality, most, when });
+        const most = try walk.mostAtOnce(quality, "through a hall");
+        if (most < 5) continue;
+        std.debug.print("\nwho walks through a hall, {t}: {d:.1} of 255 in one picture\n", .{ quality, most });
         calm = false;
     }
     try testing.expect(calm);
 }
 
+test "light_figure: who walks past a window gets its light bit by bit" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    var even = true;
+    for ([_]Quality{ .low, .medium, .high }) |quality| {
+        const walk = try Walk.init(quality, .windows);
+        defer walk.deinit();
+        // Who stood right before a row of probes goes over to the light of who walks in their first pictures, and a little more changes then.
+        const most = try walk.mostAtOnce(quality, "past the windows");
+        if (most < 11) continue;
+        std.debug.print("\nwho walks past a window, {t}: {d:.1} of 255 in one picture\n", .{ quality, most });
+        even = false;
+    }
+    try testing.expect(even);
+}
+
 test "light_figure: who walks through a dark room beside the bright street has none of its light" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var dark = true;
-    for ([_]Quality{ .low, .medium, .high }) |quality| {
-        const walk = try Walk.init(quality, true);
+    for ([_]Quality{ .low, .medium, .high }) |quality| for ([_]Walk.Way{ .dark_along, .dark_towards, .dark_away }) |way| {
+        const walk = try Walk.init(quality, way);
         defer walk.deinit();
         try walk.live.rest();
         var most: f32 = 0;
-        for (0..120) |number| {
-            walk.at(@floatFromInt(number));
+        for (0..45) |number| {
+            walk.at(number);
             try walk.live.frames(1);
             for (try walk.colour()) |quarter| for (quarter) |lane| {
                 most = @max(most, lane);
             };
         }
-        lab.say("figure, a walk through a dark room, {t}: {d:.2} of 255 at most\n", .{ quality, most });
+        lab.say("figure, a walk through a dark room, {t}, {t}: {d:.2} of 255 at most\n", .{ quality, way, most });
         if (most < 2) continue;
-        std.debug.print("\nwho walks through a dark room, {t}: {d:.2} of 255\n", .{ quality, most });
+        std.debug.print("\nwho walks through a dark room, {t}, {t}: {d:.2} of 255\n", .{ quality, way, most });
         dark = false;
-    }
+    };
     try testing.expect(dark);
 }

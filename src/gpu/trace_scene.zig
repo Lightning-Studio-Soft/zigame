@@ -27,6 +27,7 @@ const compute = @import("compute.zig");
 const constants = @import("constants.zig");
 const glow_groups = @import("glow_groups.zig");
 const glow_share = @import("glow_share.zig");
+const light_movers = @import("light_movers.zig");
 const light_mod = @import("../scene/light/light.zig");
 const painted_glows = @import("painted_glows.zig");
 const pipeline_share = @import("pipeline_share.zig");
@@ -928,6 +929,25 @@ pub const TraceScene = struct {
                 self.refresh(id);
             },
         }
+    }
+
+    /// One of `loose`, for `light_movers.zig`: where it is, and whether it moved just now. Null for what isn't one of them any more.
+    pub fn bodyOf(self: *const TraceScene, id: InstanceId) ?light_movers.Body {
+        const instance = &self.instances.items[id];
+        if (instance.place != .loose) return null;
+        const built = instance.mesh.built orelse return null;
+        return .{
+            .at = placeOf(instance.matrix),
+            .box = instance.box,
+            .limb = .of(&built.bounds, instance.matrix),
+            .moves = instance.goes or instance.moved + 1 >= self.commits,
+            .fresh = instance.fresh,
+        };
+    }
+
+    /// Whether it is an `isBody`: no wall that slides, and no lift.
+    pub fn isSomebody(self: *const TraceScene, id: InstanceId) bool {
+        return self.instances.items[id].isBody();
     }
 
     /// Whether a built instance is a good part of its size from where it was, at once: what

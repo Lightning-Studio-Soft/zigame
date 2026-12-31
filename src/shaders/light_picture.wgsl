@@ -388,6 +388,26 @@ fn probe_begins(pick: ProbePick, first: vec2<i32>) -> f32 {
 // Whether the texel has the light of the sky and no other, which is known without a question.
 var<private> probe_sky_alone: bool;
 
+// How far the surface at `place` goes along the way it looks, or away from there (`probe_goes`). Who stands is lit by the probes before
+// a surface alone, by the nearest row of them for three quarters of the way to the next: who walks went from one to the other within a
+// picture or two.
+fn probe_goes_there(place: vec3<f32>, face: vec3<f32>) -> f32 {
+    var most = 0.0;
+    for (var index = 0u; index < probe_keep.now.z; index++) {
+        let along = abs(dot(face, probe_keep.movers[index].way.xyz));
+        if (along <= most || any(abs(place - probe_keep.movers[index].middle.xyz) > probe_keep.movers[index].half.xyz)) {
+            continue;
+        }
+        // Who stands close beside them, or a wall they brush, is lit as before.
+        var theirs = 0.0;
+        for (var limb = u32(probe_keep.movers[index].middle.w); limb < u32(probe_keep.movers[index].half.w); limb++) {
+            theirs = max(theirs, probe_limb_has(probe_keep.limbs[limb], place));
+        }
+        most = max(most, along * theirs);
+    }
+    return min(most, 1.0);
+}
+
 // What one of a texel's surfaces has, into the picture: the first all that a texel says, and of the second its light
 // and where it is. `alone` is one that has nobody around it to share with, and `whole` one that looks all around itself.
 fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, turn: i32, alone: bool, whole: bool, later: u32) -> u32 {
@@ -439,6 +459,7 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
     // Level ground in the open far out has the sky, and needn't ask for it (`probe_keep_open`).
     var found = ProbeLight(vec4<f32>(0.0, 0.0, 0.0, 0.5 + 0.5 * normal.y), vec4<f32>(0.0, 0.0, 0.0, 1.0), 1.0, 1.0);
     if (!probe_sky_alone) {
+        probe_goes = probe_goes_there(contact.eye.xyz + place, faces);
         found = probe_light(contact.eye.xyz + place + nearer, faces, free.xyz, mirror, turn == 0, back, wide);
     }
     if (PROBE_PLAIN && probe_asks_on) {
