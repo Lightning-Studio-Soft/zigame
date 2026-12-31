@@ -3582,9 +3582,13 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   under both, which have no window icons and give a window no native handles
   (`platform/window_test_support.zig`); the Windows set runs them.
 - Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s summary
-  even after a time-out (each shard finished or the test it stopped in, each test whose process
+  even after a time-out (the processor, each shard finished or the test it stopped in, each test whose process
   ended in it, the slowest, then each shard's peak memory and the tests that added to it or raised
   it the most), and uploads the files as `gpu-test-times-<os>-<job>`.
+- Compare two runs' times on Windows only when both had the same processor (`processor.txt` beside the
+  times): GitHub's runners have different ones. On the AMD EPYC 7763, which has no AVX-512, a quarter of the
+  editor's tests, those that draw its panes, take 3 to 14 times as long as on an Intel one with it, in
+  processor time too; most of the renderer's own take about the same on both.
 - The pictures are held to the same tolerance as on a GPU ("Pictures"); there is no set of
   pictures per adapter. lavapipe runs with `GALLIVM_PERF=no_aos_sampling`: by default it filters
   an 8-bit texture in 8-bit fixed point, so a few of the comparisons FXAA's edge search makes
