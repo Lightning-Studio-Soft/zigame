@@ -248,7 +248,9 @@ fn wholePicture(walk: *const Walk) u64 {
 fn crowdArea(walk: *const Walk, entity: Entity) f32 {
     const settings = walk.world.getComponent(entity, components.Crowd) orelse return 0;
     const handle = walk.world.getComponent(entity, crowd_mod.Handle) orelse return 0;
-    const units = &handle.instance.sim.units;
+    // Where the picture has them; without the memory for it, where the rows do.
+    var heights: std.ArrayList(f32) = .empty;
+    const units = handle.instance.sim.drawnUnits(walk.arena, &heights) catch handle.instance.sim.units;
     const tall = @max(settings.unit_height, 0.01);
     const wide = @max(settings.radius, 0.01) * 2;
     // Pixels of a metre, a metre from the eye.

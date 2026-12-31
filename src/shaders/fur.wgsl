@@ -100,7 +100,8 @@ fn shell_vertex(v: FurIn, m: mat4x4<f32>) -> Shell {
     let height = level * v.size.x * reach;
     // A hair bends by its own length. Above its tip the shell carries on to where the long hair beside it ends.
     let own = shape.a * v.size.x;
-    let h = select(max(level, own / max(height, 1e-6)), height / max(own, 1e-6), height <= own);
+    // Where the hair is cut to nothing a shell under the skin is no share of it: without the limit it would be flung metres away.
+    let h = select(max(level, own / max(height, 1e-6)), max(height / max(own, 1e-6), -0.02), height <= own);
     let heavy = fur_heavy(textureSampleLevel(fur_state, fur_sampler, v.uv, 0.0).rg);
     let n = v.normal;
     let rgb = 2.0 * shape.rgb - 1.0;

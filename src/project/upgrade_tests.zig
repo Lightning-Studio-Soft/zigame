@@ -91,6 +91,12 @@ test "upgrade compare: a test that passed and fails now is the worst, then a rep
     try expectEqualStrings("scenes/level.json", report.differences[2].name);
     try expectEqualStrings(old_level, report.differences[2].old_path);
     try expectEqualStrings(new_level, report.differences[2].new_path);
+    const apart = report.differences[2].apart.?;
+    try expectEqual(1, apart.share);
+    try std.testing.expectApproxEqAbs(88.0 / 255.0, apart.most, 1e-9);
+    // Red 72, green and blue 88, and nothing of the alpha.
+    try std.testing.expectApproxEqAbs(62.0 / 255.0, apart.average, 1e-9);
+    for ([_]usize{ 0, 1, 3 }) |other| try expectEqual(null, report.differences[other].apart);
     try expectEqual(upgrade.Kind.speed, report.differences[3].kind);
     try expectEqual(2, report.compared.pictures);
     try expectEqual(2, report.compared.tests);

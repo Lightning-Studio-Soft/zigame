@@ -319,6 +319,28 @@ test "a crowd is a row with its name, its units' triangles and what they take of
     try testing.expectApproxEqRel(0.25, @as(f64, @floatFromInt(fewer.pixels)) / @as(f64, @floatFromInt(units.pixels)), 0.1);
 }
 
+test "a crowd on high ground covers what the picture shows of it before its first step, not what its own height would" {
+    var rig: Rig = try .init(.{ 0, 45, 14 }, .{ 0, 40, 0 });
+    defer rig.deinit();
+    try rig.sun();
+    const swarm = try rig.put("Swarm", .{ 0, 0, 0 });
+    try rig.world.setComponent(swarm, components.Crowd, .{ .capacity = 64, .spawn_at_start = 40, .spawn_radius = 4, .region_size = 20, .radius = 0.4, .unit_height = 1.5, .separation = 0 });
+    const hills = try rig.put("Hills", .{ 0, 40, 0 });
+    try rig.world.setComponent(hills, components.Terrain, .{ .size = 40, .resolution = 33, .height = 1 });
+    var crowds: Crowds = .init(allocator, testing.io);
+    defer crowds.deinit();
+    try crowds.sync(&rig.world);
+    // How many units a picture shows, the card counts: known a picture later.
+    try rig.draw();
+    _ = try rig.renderer.crowd_draw.readCountsNow(rig.device.instance, swarm);
+    const still = (try find(&(try rig.look()), "Swarm")).pixels;
+    try testing.expect(still > 0);
+    // The first step puts them where they were drawn.
+    try crowds.tick(&rig.world, 1.0 / 30.0);
+    const played = (try find(&(try rig.look()), "Swarm")).pixels;
+    try testing.expectApproxEqRel(@as(f64, @floatFromInt(played)), @as(f64, @floatFromInt(still)), 0.001);
+}
+
 test "what grows on a ground is a row, though none of it is an entity" {
     const side = 129;
     const samples = try allocator.alloc(u16, side * side);

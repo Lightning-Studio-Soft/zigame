@@ -10,6 +10,7 @@ const std = @import("std");
 const light_probes = @import("light_probes.zig");
 const shadow_contact = @import("shadow_contact.zig");
 const Box = @import("trace_bvh.zig").Box;
+const Movers = @import("light_movers.zig");
 
 /// `ProbeKeepView` in light_keep.wgsl.
 pub const View = extern struct {
@@ -18,6 +19,9 @@ pub const View = extern struct {
     now: [4]u32,
     /// Of each level its lowest corner, and then its highest one.
     anew: [2 * light_probes.most_levels][4]f32,
+    /// Who is on their way, as many as `now[2]` says.
+    movers: [Movers.most]Movers.Mover,
+    limbs: [Movers.most_known]Movers.Limb,
 };
 
 /// The most pictures a texel can have its light for: its age is told in two bits.
@@ -34,6 +38,9 @@ pub const Memory = struct {
     /// Where probes of each level have just gone to another place (`LightProbes.placedAnew`): all around them ask. ⚠ The light
     /// of those leaps in one picture, and beside a door that has just closed one saw the old one for a picture more.
     anew: [light_probes.most_levels]Box = @splat(light_probes.nowhere),
+    /// Who is on their way, and their limbs (`light_movers.zig`). They have nothing to do with the picture before.
+    movers: []const Movers.Mover = &.{},
+    limbs: []const Movers.Limb = &.{},
 };
 
 /// The picture before, for as long as its texels are there.
@@ -45,7 +52,10 @@ pub const Before = struct {
 
 /// How the shader finds the texels of the picture `before` in the one that `frame` shows.
 pub fn viewOf(before: ?*const Before, frame: *const shadow_contact.Frame, memory: Memory) View {
-    var view = View{ .before = frame.*, .moved = @splat(0), .now = .{ std.math.clamp(memory.pictures, 1, most_pictures), 0, 0, 0 }, .anew = @splat(@splat(0)) };
+    var view = View{ .before = frame.*, .moved = @splat(0), .now = .{ std.math.clamp(memory.pictures, 1, most_pictures), 0, 0, 0 }, .anew = @splat(@splat(0)), .movers = @splat(.{ .middle = @splat(0), .half = @splat(0), .way = @splat(0) }), .limbs = @splat(.{ .middle = @splat(0), .turn = @splat(0), .half = @splat(0) }) };
+    view.now[2] = @intCast(memory.movers.len);
+    @memcpy(view.movers[0..memory.movers.len], memory.movers);
+    @memcpy(view.limbs[0..memory.limbs.len], memory.limbs);
     const was = before orelse return view;
     if (memory.pictures <= 1 or was.of != memory.of) return view;
     view.before = was.frame;

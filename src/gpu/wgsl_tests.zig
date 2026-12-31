@@ -132,6 +132,7 @@ const light_files = [_][]const u8{
     @embedFile("../shaders/light_contact.wgsl"),
     @embedFile("../shaders/light_depth.wgsl"),
     @embedFile("../shaders/light_faces.wgsl"),
+    @embedFile("../shaders/light_movers.wgsl"),
     @embedFile("../shaders/light_far.wgsl"),
     @embedFile("../shaders/light_far_view.wgsl"),
     @embedFile("../shaders/light_picture.wgsl"),

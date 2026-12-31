@@ -2845,7 +2845,9 @@ one. The pinned compiler can also keep the binary and patch in what an edit chan
 ```bash
 tools/watch.sh start test:engine taa_render_tests culling_render_tests   # in a terminal of its own, or the background
 tools/watch.sh wait       # after saving: waits for that save's result, prints compile errors and failed tests; exit 0, 1 (failed),
-                          # 2 (still building after 100 s, or the seconds you give), 3 (no watch runs)
+                          # 2 (still building after 100 s, or the seconds you give), 3 (no watch runs), 4 (no build after
+                          # the last save: nothing it builds reads that file, a GPU file under test:core, say),
+                          # 5 (start the watch again: a file changed that it reads only at the start)
 tools/watch.sh stop
 ```
 
@@ -2853,8 +2855,29 @@ Measured on Linux with two render test files (687 tests with what the filter pul
 cache, then 3 s after an edit to `world_renderer.zig`, 3 s after one to `pbr.wgsl`, 1 to 2 s for a test. It keeps about
 3 GB while it runs, 1 GB for `test:core`, and a cache of its own in `.zig-cache/watch`.
 
-⚠ Incremental compiling is young, so it is for the loop and not for the verdict: run the same filters once with
-`tools/zig build` before a commit. If the two disagree, the ordinary build is right; remove `.zig-cache/watch` and start again.
+Two more watches can run beside that one, each with its own cache in `.zig-cache/`. `start program` keeps `zigame` and the
+game template built (Debug, in `.zig-cache/watch-program/out/bin`), `start check` finds compile errors only and takes
+`-Dtarget=x86_64-windows-gnu` as well. `wait` and `stop` then name the one you mean: `tools/watch.sh wait program`.
+
+A watch uses zigame-zig, the pinned compiler with our mends, where `tools/zig_bump.sh own` has installed it. Without it, it
+runs with the pinned one, which can keep old code after a struct changes its size: `start` and every `wait` say so.
+
+**What needs the watch started again.** `wait` finds these itself, by their content since the start: `build.zig` and what it
+imports, a `build.zig.zon`, the pins, and any C or C++ file or header in the tree, whose new library the kept program never
+takes in. It names the file and exits 5. A changed document is only named: the program carries a copy of the old docs. Two
+more it can't see: a variable that becomes `threadlocal`, and a change to the compiler's own `std.lang`.
+
+Closing the terminal ends a watch. One that a script or an agent started in the background runs on, with its 1 to 3 GB,
+until `stop`.
+
+A watch never packs its program, so one for Windows takes about four times the memory: 1 GB for the GPU tests of two files.
+Windows loads none over 2 GiB; the linker then says "the image takes ... in memory", and fewer tests help.
+
+**What a watch may be trusted for.** With zigame-zig, the tests near a change to Zig code or shaders need no second run
+before a commit: in sessions of 40 and of 100 edits (structs grown, fields swapped, types, signatures, enum tags and
+defaults changed, files renamed) no test ran old code, and a clean build at the end agreed on every one. With the pinned
+compiler, run the same filters once with `tools/zig build`. A pull request's checks on GitHub always build from the start.
+If a watch and an ordinary build disagree, the ordinary one is right: remove `.zig-cache/watch` and start again.
 
 `bash tools/ci/watch_test.sh` tests the script with a stand-in for the compiler.
 
@@ -2997,7 +3020,9 @@ a name that is still there and behaves differently.
 
 **With the version that made them:** `tools/ci/old_games.sh <zigame>` downloads the released 1.0.0,
 lets `zigame upgrade --try` play each of these games on both, and fails when a picture, a screen, a
-test or a recording differs. It also checks that a command on an old project is handed to its own
+test or a recording differs. A picture that 1.0.0 drew wrong may look different when the script has it on
+its list: with the reason, and how far it may go, so that a dark or a shifted one still fails (one
+as small as a digit can pass). It also checks that a command on an old project is handed to its own
 version, that a killed zigame takes the older one with it, and that a game's tests pass once it is
 upgraded. The release's nightly trial runs it on Windows and Linux, and on macOS with `MAC_CHECKS`, as
 only a build made with `-Drelease=true` hands a project over.

@@ -192,6 +192,19 @@ pub const cull_groups_x: u32 = 4096;
 pub const atlas_yaw_cells: u32 = 8;
 pub const atlas_pitch_cells: u32 = 4;
 pub const atlas_cell_texels: u32 = 64;
+/// A `CardOutline` for every cell of an atlas.
+const outlines_bytes: u64 = atlas_yaw_cells * atlas_pitch_cells * @sizeOf([6]f32);
+/// Up to how many drawn units a crowd's cards throw the figure's own outline, cut
+/// from the atlas. Past it a rectangle as large as the outline: in a dense swarm an
+/// alpha test is all overdraw (docs/SCALE.md → "Impostors").
+pub const cut_shadow_cap: u32 = 50_000;
+
+/// Whether a crowd of `drawn` units, followers too, has its cards' shadows cut. One
+/// that `was` keeps them until a quarter past the cap, so a crowd whose size goes
+/// up and down around it doesn't change its shadows with it.
+pub fn cutsShadows(was: bool, drawn: u64, cap: u32) bool {
+    return drawn <= if (was) cap + cap / 4 else cap;
+}
 
 /// All four tiles of the sun's page have the same axes. Project a sphere
 /// just once, then test its extents against all four translations at once.
@@ -535,6 +548,8 @@ const Atlas = struct {
     albedo_view: wgpu.WGPUTextureView,
     glow_texture: wgpu.WGPUTexture,
     glow_view: wgpu.WGPUTextureView,
+    /// How the outline lies in each cell (`crowd_outline.wgsl`).
+    outlines: wgpu.WGPUBuffer,
     key: u64,
     id: u64 = 0,
 
@@ -545,6 +560,7 @@ const Atlas = struct {
         wgpu.wgpuTextureRelease(self.albedo_texture);
         wgpu.wgpuTextureViewRelease(self.glow_view);
         wgpu.wgpuTextureRelease(self.glow_texture);
+        wgpu.wgpuBufferRelease(self.outlines);
     }
 };
 
@@ -589,6 +605,8 @@ const State = struct {
     /// Whose places they are (`Look.crowd`).
     crowd: u64 = 0,
     atlas: ?Atlas = null,
+    /// Whether its cards' shadows are cut to the outline (`cutsShadows`).
+    cuts_shadows: bool = true,
     seen: u64 = 0,
 
     fn shadowLists(self: *const State, draw: *forward.IndirectDraw, first: u32, page: u32, cascades: u32) void {
@@ -730,14 +748,22 @@ pub const CrowdDraw = struct {
     shadow_vat_lod_closed: ShadowPair = @splat(null),
     /// One line, once: a mid-distance mesh that plays other frames.
     warned_lod: bool = false,
-    /// A card's shadow: the unit's box outline turned to the sun, depth only.
+    /// The heights units are drawn at before their first step (`Simulation.drawnUnits`).
+    heights: std.ArrayList(f32) = .empty,
+    /// A card's shadow: a rectangle as large as the unit's outline from the light, depth only.
     shadow_card: ShadowPair = @splat(null),
+    /// The outline itself, for a crowd of at most `cuts_shadows_to`.
+    shadow_card_cut: ShadowPair = @splat(null),
+    /// `cut_shadow_cap`, or what a test sets to see the other kind of a small crowd.
+    cuts_shadows_to: u32 = cut_shadow_cap,
     /// The depth and the way it faces, for the picture of the bounced light (`IndirectDraw.seen`):
     /// of a mesh, of a vertex-animated model and of its mid-distance mesh. Made with such light on.
     seen: ?wgpu.WGPURenderPipeline = null,
     seen_vat: ?wgpu.WGPURenderPipeline = null,
     seen_vat_lod: ?wgpu.WGPURenderPipeline = null,
     bake: ?wgpu.WGPURenderPipeline = null,
+    outline_layout: ?wgpu.WGPUBindGroupLayout = null,
+    outline: ?wgpu.WGPUComputePipeline = null,
     /// Bound where a crowd has no vertex animation / no atlas.
     dummy_vat: ?wgpu.WGPUBuffer = null,
     dummy_atlas: ?Atlas = null,
@@ -770,6 +796,7 @@ pub const CrowdDraw = struct {
         }
         self.states.deinit(self.allocator);
         self.ground_floors.deinit(self.allocator);
+        self.heights.deinit(self.allocator);
         for (self.vats.items) |entry| entry.release(self.allocator);
         self.vats.deinit(self.allocator);
         for (&self.main) |*targets| for (targets) |*shadings| for (shadings) |*sets| for (sets) |*lights| for (lights) |*suns| for (suns) |*set| {
@@ -783,6 +810,8 @@ pub const CrowdDraw = struct {
         }
         if (self.cull_pipeline) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
         if (self.cull_layout) |layout| pipeline_share.releaseBindGroupLayout(layout);
+        if (self.outline) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
+        if (self.outline_layout) |layout| pipeline_share.releaseBindGroupLayout(layout);
         if (self.render_layout) |layout| pipeline_share.releaseBindGroupLayout(layout);
         if (self.dummy_vat) |buffer| wgpu.wgpuBufferRelease(buffer);
         if (self.dummy_atlas) |*atlas| atlas.release();
@@ -1070,7 +1099,6 @@ pub const CrowdDraw = struct {
         const toon = look_now.material.style > 0;
         if (toon) pipeline.drew_toon = true;
         const holes = look_now.material.alpha_cutoff > 0;
-        const main = self.ensurePipelines(pipeline, hdr, toon, holes, look_now.vat != null, look_now.lod != null, cards, card_shadows);
         if (look_now.model_look) {
             if (look_now.vat) |vat| {
                 if (vat.textured > 0 and !self.warned_textured) {
@@ -1086,6 +1114,12 @@ pub const CrowdDraw = struct {
         state.seen = self.frame;
         if (state.crowd != look_now.crowd) for (0..state.motion.len) |line| state.dropPlaces(@intCast(line));
         state.crowd = look_now.crowd;
+        state.cuts_shadows = cutsShadows(state.cuts_shadows, @as(u64, rows) * (followers + 1), self.cuts_shadows_to);
+        const cut_shadows = card_shadows and state.cuts_shadows;
+        // Both kinds where the crowd may grow past the cut, so that nothing is compiled
+        // on the frame it does, or on the one it comes back.
+        const plain_shadows = card_shadows and (!cut_shadows or !cutsShadows(true, @as(u64, units.capacity) * (followers + 1), self.cuts_shadows_to));
+        const main = self.ensurePipelines(pipeline, hdr, toon, holes, look_now.vat != null, look_now.lod != null, cards, card_shadows, plain_shadows);
 
         // 1. The rows, one copy per field, and the alive bytes.
         const stride_bytes: u64 = @as(u64, state.capacity) * 4;
@@ -1109,6 +1143,7 @@ pub const CrowdDraw = struct {
         var args: [(section_count + 1) * args_words]u32 = @splat(0);
         for (0..section_count) |section| args[section * args_words] = mesh_indices;
         args[section_impostor * args_words] = 6;
+        // A folded quad's strip (`strip_corner`).
         args[section_under_card * args_words] = 6;
         for (0..max_cascades + 1) |list| args[(section_card_cascade + list) * args_words] = 6;
         if (look_now.lod) |lod| {
@@ -1118,8 +1153,8 @@ pub const CrowdDraw = struct {
         }
         wgpu.wgpuQueueWriteBuffer(self.queue, state.args, 0, &args, args_bytes);
 
-        // The atlas, baked before the first frame that may draw a card.
-        if (look_now.impostor_distance > 0) try self.ensureAtlas(state, look_now, params);
+        // The atlas, baked before the first frame that may draw a card or its shadow.
+        if (cards or card_shadows) try self.ensureAtlas(state, look_now, params);
         try self.ensureRenderGroups(state, look_now);
 
         // 3. The cull pass runs in `dispatch`, once every crowd is prepared
@@ -1190,17 +1225,17 @@ pub const CrowdDraw = struct {
         if (card_shadows) {
             state.impostor_draw = .{
                 // No cards in the main pass without an impostor distance:
-                // only the mid level's quad shadows.
+                // only the mid level's shadows.
                 .main = if (!cards) .{ null, null } else if (hdr) .{ null, main.get(.impostor) } else .{ main.get(.impostor), null },
                 .main_group = state.render_groups[section_impostor],
                 .args = state.args,
                 .main_offset = section_impostor * args_words * 4,
                 .indexed = false,
-                .shadow = &self.shadow_card,
+                .shadow = if (cut_shadows) &self.shadow_card_cut else &self.shadow_card,
                 .stage = .card,
                 .shadow_copies = state.counts.card_shadow,
             };
-            // The same quad into every shadow map.
+            // The same shadow into every map.
             state.shadowLists(&state.impostor_draw, section_card_cascade, section_under_card, cull.cascade_count);
             prepared.draws[prepared.count] = .{
                 .vertex_buffer = null,
@@ -1370,6 +1405,7 @@ pub const CrowdDraw = struct {
                 .{ .nextInChain = null, .binding = 5, .buffer = null, .offset = 0, .size = 0, .sampler = self.sampler.?, .textureView = null },
                 .{ .nextInChain = null, .binding = 6, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = atlas.albedo_view },
                 .{ .nextInChain = null, .binding = 7, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = atlas.glow_view },
+                bufferEntry(8, atlas.outlines, 0, outlines_bytes),
             };
             group.* = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{
                 .nextInChain = null,
@@ -1447,6 +1483,7 @@ pub const CrowdDraw = struct {
             .{ .nextInChain = null, .binding = 5, .buffer = null, .offset = 0, .size = 0, .sampler = self.sampler.?, .textureView = null },
             .{ .nextInChain = null, .binding = 6, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = self.dummyAtlas().albedo_view },
             .{ .nextInChain = null, .binding = 7, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = self.dummyAtlas().glow_view },
+            bufferEntry(8, self.dummyAtlas().outlines, 0, outlines_bytes),
         };
         const group = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{
             .nextInChain = null,
@@ -1491,10 +1528,27 @@ pub const CrowdDraw = struct {
         wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, mesh.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, mesh.index_count) * 4);
         wgpu.wgpuRenderPassEncoderDrawIndexed(pass, mesh.index_count, atlas_yaw_cells * atlas_pitch_cells, 0, 0, 0);
         passes.endRender(pass);
+        self.measureOutlines(encoder, atlas);
         // Baked once and kept: one the graphics card refused is baked again by the next frame.
         if (!submit.submitEncoderChecked(self.queue, encoder, "crowd_bake")) return atlas.release();
         state.atlas = atlas;
         self.atlas_bakes += 1;
+    }
+
+    /// Record how the outline lies in each cell of an atlas that was just baked.
+    fn measureOutlines(self: *CrowdDraw, encoder: wgpu.WGPUCommandEncoder, atlas: Atlas) void {
+        const entries = [_]wgpu.WGPUBindGroupEntry{
+            .{ .nextInChain = null, .binding = 0, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = atlas.view },
+            bufferEntry(1, atlas.outlines, 0, outlines_bytes),
+        };
+        const group = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{ .nextInChain = null, .label = label("crowd_outline"), .layout = self.outline_layout.?, .entryCount = entries.len, .entries = &entries });
+        defer wgpu.wgpuBindGroupRelease(group);
+        const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("crowd_outline"), .timestampWrites = null });
+        wgpu.wgpuComputePassEncoderSetPipeline(pass, self.outline.?);
+        wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+        wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, atlas_yaw_cells, atlas_pitch_cells, 1);
+        wgpu.wgpuComputePassEncoderEnd(pass);
+        wgpu.wgpuComputePassEncoderRelease(pass);
     }
 
     fn ensureLayouts(self: *CrowdDraw) void {
@@ -1532,6 +1586,7 @@ pub const CrowdDraw = struct {
                 sampler_entry,
                 albedo_entry,
                 glow_entry,
+                bufferLayout(8, wgpu.WGPUShaderStage_Vertex, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
             };
             self.render_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_draw"), .entryCount = entries.len, .entries = &entries });
         }
@@ -1574,7 +1629,7 @@ pub const CrowdDraw = struct {
     /// is a full compile of `pbr.wgsl`. What this gives is drawn with: the scene's
     /// own, or while a person watches those for the other kind of sun
     /// (`ForwardPipeline.eitherOf`).
-    fn ensurePipelines(self: *CrowdDraw, pipeline: *forward.ForwardPipeline, hdr: bool, toon: bool, holes: bool, vat: bool, lod: bool, impostors: bool, card_shadows: bool) MainDrawn {
+    fn ensurePipelines(self: *CrowdDraw, pipeline: *forward.ForwardPipeline, hdr: bool, toon: bool, holes: bool, vat: bool, lod: bool, impostors: bool, card_shadows: bool, plain_shadows: bool) MainDrawn {
         const soft_sun = pipeline.soft_sun;
         const suns = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)][@intFromBool(pipeline.probes)];
         const recipe = Recipe{
@@ -1605,7 +1660,7 @@ pub const CrowdDraw = struct {
             const there = pipeline.eitherOf(own, other, pipeline.misses(soft_sun), .{ .crowd = one });
             drawn.set(stage, if (there != null) there else null);
         }
-        const casters = [throwers.len]bool{ true, true, vat, vat, lod, lod, card_shadows };
+        const casters = [throwers.len]bool{ true, true, vat, vat, lod, lod, plain_shadows, card_shadows };
         self.ensureShadows(pipeline, .whole, casters);
         // With a coat in the scene the same for its maps, before it is in view (`warmCoatShadows`).
         if (pipeline.short_shadow_pipelines != null) self.ensureShadows(pipeline, .short, casters);
@@ -1630,7 +1685,7 @@ pub const CrowdDraw = struct {
             if (wants and slot.* == null) {
                 if (module == null) module = createShaderModule(self.device, "crowd_shadow", shadow_source);
                 const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.shadow_bind_group_layout, self.render_layout.? };
-                slot.* = createLitPipeline(self.device, module, &.{}, &layouts, thrower.vertex, null, &.{}, thrower.mesh, thrower.cull, map);
+                slot.* = createLitPipeline(self.device, module, &.{}, &layouts, thrower.vertex, thrower.fragment, &.{}, thrower.mesh, thrower.cull, map);
             }
         }
     }
@@ -1650,6 +1705,23 @@ pub const CrowdDraw = struct {
         defer pipeline_share.releaseShaderModule(module);
         const layouts = [_]wgpu.WGPUBindGroupLayout{self.render_layout.?};
         self.bake = createRenderPipeline(self.device, module, &layouts, "vs_bake", "fs_bake", &.{ atlas_format, atlas_format, atlas_glow_format }, true, .none);
+
+        var atlas_entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
+        atlas_entry.binding = 0;
+        atlas_entry.visibility = wgpu.WGPUShaderStage_Compute;
+        atlas_entry.texture = .{ .nextInChain = null, .sampleType = wgpu.WGPUTextureSampleType_Float, .viewDimension = wgpu.WGPUTextureViewDimension_2D, .multisampled = @intFromBool(false) };
+        const entries = [_]wgpu.WGPUBindGroupLayoutEntry{ atlas_entry, bufferLayout(1, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage) };
+        self.outline_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_outline"), .entryCount = entries.len, .entries = &entries });
+        const outline_module = createShaderModule(self.device, "crowd_outline", outline_source);
+        defer pipeline_share.releaseShaderModule(outline_module);
+        const layout = pipeline_share.pipelineLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_outline"), .bindGroupLayoutCount = 1, .bindGroupLayouts = &[_]wgpu.WGPUBindGroupLayout{self.outline_layout.?} });
+        defer pipeline_share.releasePipelineLayout(layout);
+        self.outline = pipeline_share.computePipeline(self.device, &.{
+            .nextInChain = null,
+            .label = label("crowd_outline"),
+            .layout = layout,
+            .compute = .{ .nextInChain = null, .module = outline_module, .entryPoint = label("cs_outline"), .constantCount = 0, .constants = null },
+        });
     }
 };
 
@@ -1660,7 +1732,7 @@ const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++
 const ShadowPair = [forward.MapDepth.count]?wgpu.WGPURenderPipeline;
 
 /// The kinds of caster: the field that holds each one's pipelines, and how it is drawn.
-const throwers = [_]struct { slot: []const u8, vertex: []const u8, mesh: bool = true, cull: FaceCull }{
+const throwers = [_]struct { slot: []const u8, vertex: []const u8, fragment: ?[]const u8 = null, mesh: bool = true, cull: FaceCull }{
     .{ .slot = "shadow", .vertex = "vs_crowd_shadow", .cull = .back },
     .{ .slot = "shadow_open", .vertex = "vs_crowd_shadow", .cull = .none },
     .{ .slot = "shadow_vat", .vertex = "vs_crowd_shadow_vat", .cull = .none },
@@ -1668,11 +1740,13 @@ const throwers = [_]struct { slot: []const u8, vertex: []const u8, mesh: bool = 
     .{ .slot = "shadow_vat_lod", .vertex = "vs_crowd_shadow_vat_lod", .cull = .none },
     .{ .slot = "shadow_vat_lod_closed", .vertex = "vs_crowd_shadow_vat_lod", .cull = .back },
     .{ .slot = "shadow_card", .vertex = "vs_card_shadow", .mesh = false, .cull = .none },
+    .{ .slot = "shadow_card_cut", .vertex = "vs_card_shadow_cut", .fragment = "fs_card_shadow_cut", .mesh = false, .cull = .none },
 };
 
 const shadow_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_shadow.wgsl");
 const seen_source = shadow_source ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/crowd_seen.wgsl");
 const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_bake.wgsl");
+const outline_source = @embedFile("../shaders/crowd_outline.wgsl");
 /// The crowd's main stages spliced into the forward pipeline's module, as a
 /// custom material is (`custom_module.zig`).
 pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
@@ -1918,6 +1992,7 @@ fn createAtlas(device: wgpu.WGPUDevice, width: u32, height: u32, key: u64, id: u
         .albedo_view = wgpu.wgpuTextureCreateView(albedo, null),
         .glow_texture = glow,
         .glow_view = wgpu.wgpuTextureCreateView(glow, null),
+        .outlines = createBuffer(device, "crowd_outlines", wgpu.WGPUBufferUsage_Storage, outlines_bytes),
         .key = key,
         .id = id,
     };
@@ -2055,7 +2130,8 @@ fn createLitPipeline(
         },
         .primitive = .{
             .nextInChain = null,
-            .topology = wgpu.WGPUPrimitiveTopology_TriangleList,
+            // A card's shadow is a strip (`strip_corner` in crowd_shadow.wgsl).
+            .topology = if (!mesh and formats.len == 0) wgpu.WGPUPrimitiveTopology_TriangleStrip else wgpu.WGPUPrimitiveTopology_TriangleList,
             .stripIndexFormat = wgpu.WGPUIndexFormat_Undefined,
             .frontFace = wgpu.WGPUFrontFace_CCW,
             .cullMode = if (cull_mode == .back) wgpu.WGPUCullMode_Back else wgpu.WGPUCullMode_None,

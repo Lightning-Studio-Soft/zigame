@@ -3581,12 +3581,13 @@ material's (`shaders/crowd_vs.wgsl` + `pbr.wgsl`, so a unit is lit by the very `
   `crowd_gpu_driven = false` as the reference). A closed primitive's shadow culls back faces (same map, half the triangles).
 - **Impostors**: past `impostor_distance` a unit is a camera-facing card blending the four
   cells of an 8 × 4 atlas (yaw × pitch, 64 texels a cell) baked once from its mesh — normals and
-  coverage, lit at draw time — and it casts a quad into the sun's cascades and every point or
-  spot map alike, turned to the light and stepped back just past its own card so it never
-  shadows itself (`shaders/crowd_shadow.wgsl`).
+  coverage, lit at draw time — and it casts its outline from the same atlas into the sun's
+  cascades and every point or spot map alike, on a quad turned to the light and stepped back
+  just past its own card so it never shadows itself; past 50,000 units the quad is whole
+  (`shaders/crowd_shadow.wgsl`, docs/SCALE.md → "Impostors").
 - **The mid-distance mesh**: between the two, past `lod_distance`, a unit is `lod_model` — a
   lower-poly glTF with the model's rig and clips, drawn from the model's frame numbers at the
-  model's scale; it casts its own mesh's shadow to twice that distance and its card's quad past
+  model's scale; it casts its own mesh's shadow to twice that distance and its card's past
   it (docs/SCALE.md → "A mid-distance mesh").
 - **Attack and climb**: the cull pass picks, per mesh instance, the attack clip in reach of
   what the crowd attacks, the climb clip high on the pile, or the walk and idle, and every pass
@@ -4801,6 +4802,27 @@ bounced_light.learn, once a picture, before anything is drawn
   can be off by a small part of what they say. Indoors, between lit walls, its rays soon agree, and the rooms
   ahead of a runner have their light. One that met a lit room once isn't sure of it. And while light that is
   new all of a sudden is held back and comes in, none is: it would show that light before the others do.
+- **And it begins with the light that the next grid knows there** (`probe_lends`), from every direction. Who walks
+  through the middle of a room is met by probes that had nothing to light before: at `high` a chest can hang on a row
+  of them after two or three rounds. The rule above holds how bright they are, but not from where and in what colour
+  their light comes, and the third round is two thirds of all that a probe knows. One that saw out into the garden
+  made a chest teal from one picture to the next, by 36 of 255, and it faded over ten. So a new probe takes over
+  the light of the next grid's eight probes around it, of those that surely see its place, and that counts as many
+  rounds as they have had, 40 at most (`PROBE_BORROWS`), and fewer where only some of them see it. Its own rounds go
+  on from there. Of light behind a wall it hears nothing, and where none of the eight sees it, it begins with
+  nothing. While light that is new all of a sudden comes in, it counts for one round: the next grid may still have
+  what was there before. One that has long been there and gets out of somebody's way keeps its own light.
+- **Who is on their way is lit by the probes behind a surface as well** (`PROBE_LIFT_GOING`, `gpu/light_movers.zig`).
+  A surface asks for its light a quarter of a step before itself (`PROBE_LIFT`), and the probes behind it count for
+  nothing. So for three quarters of the way to the next row the nearest one lights it alone, and nearly all of the
+  change to the next comes in the last tenth of a step. On what stands nobody sees that. Who walked past a pier
+  between two windows went from the light of one row to that of the other in a picture: by 52 of 255, where a traced
+  picture has 8. Lit by the rows on both sides of them, half a step to each, they have one give way to the other evenly,
+  where a traced picture has it. That a probe has to see the place is as it was, so nothing comes from behind a wall. It
+  sets in with their first 7.5 centimetres, and goes evenly over the three seconds after they stop: who stands has the
+  light that a still picture has. A picture is told of the 16 nearest within 24 m that go faster than 0.2 m a second, and
+  of their limbs, each a box that turns with it. What is in one of those or right on it is theirs (`probe_limb_has`). Who
+  stands beside them, a wall they brush, or what a pole on their shoulder goes over keeps the light it has.
 - **A new place has more rays for its first 60 updates** (`opening_updates`): as many as there is room for,
   2 to 4 times a frame's, and what they say is shown at once. After those less than a hundredth of the
   picture still changes by more than 8 of 255.
@@ -4976,9 +4998,74 @@ the camera's side of it. It takes the eight probes around the point, each by how
 - **Where two grids meet each has as large a part in the light as in the place.** In one sum the finer one,
   which alone knows of a recess in a wall, has all the say as soon as it begins there, and the recess is dark
   from one picture to the next as one walks up to it. A grid whose probes count for little has less, or one of
-  them far off in the sun brings the day into a shed, but at least a fifth of what the surest has
-  (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
+  them far off in the sun brings the day into a shed, but at least a fifth of what the surest has, and as much as that
+  where the finest only ends (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
   claim, or the day comes under a low stage. So it is in the picture; a ray takes all grids in one sum.
+- **The finest grid takes over at the pace somebody walks.** On each side it has an end of its own (`probe_ends_low`, `probe_ends_high`), and
+  its share grows from there inward, across a tenth of its width. Across one step, half of all that changes had changed within a hand's
+  breadth, and the wall beside a sofa went dark in a third of a second. Across an eighth, whoever ran up to a lit door and
+  stopped had its light on the floor only seconds later: at `low` 15 of 255 were missing after a fifth of a second. Up and
+  down it is one step, for a grid is half as high as it is wide, and at `low` a ceiling would have next to nothing of the
+  finest. How the ends move: `LightProbes.moveEnds`.
+  - ⚠ The share grows evenly, and **what the finest leaves there the next grid says as loudly as it does** (`ends` in `probe_light`).
+    One of the finest's probes counts up to nine times as much as one of the next grid's, and by that the first twentieth of an even
+    share took over a quarter of the light. Measured across a twelfth of the width, the wall beside that sofa changed by 33 of 255
+    within a tenth of a second, by 17 with a share that grew with the square and by 14 with this. Across a tenth it is 11.
+  - ⚠ **It never lies behind who goes where they look** (`mayLag`), nor behind who glides to a stop there: in front of them
+    they see its light come.
+  - **They stay where they are in the world**, so a place that has the finer light keeps it. Who comes from nowhere, or to another shot, has
+    all that is there, down to the last step: it knows what a door seven metres away does sooner than the next grid, and the gap over a
+    cupboard five metres away was 42 of 255 too light with that one's light. When this went back to a narrower part for whoever sets off,
+    and out again once they stood, the wall behind a plant six metres away got lighter by 36 for who walked away from it, and dark again
+    while they stood there.
+  - ⚠ For who walks an end moves along with them, and half as fast again at most while it catches up; the slower the steeper it
+    is. So however they move and however often a picture comes, no place comes in or goes out much faster than who walks up to it would see.
+    A camera that shakes by a hand's breadth or two doesn't walk (`nods`).
+  - ⚠ Only on a side they leave does an end come in, so that the grid may follow them. On all sides alike, who set off lost up to half of the finer
+    light over a metre of what they walked towards.
+  - **While somebody stands the ends go out to all that the grid has**, so slowly that a place takes over three seconds for its light (`creep`), and after
+    some ten seconds they lie as for who comes from nowhere. Without that, who had walked five metres and stood there had other light than
+    who came straight there, for good: the shadow on the wall beside a bookshelf was gone, by 43 of 255.
+    ⚠ Who is moved in some pictures only stands in none of the others: a network match goes on 60 times a second and is drawn 144 times. The end
+    that was to come in went out in those, and who walked backwards came out of the grid (`pause`).
+    ⚠ And the grid goes back to the middle then. For who walks aside it lies up to three steps behind, for on both sides one sees where it ends:
+    it may follow only once the end they leave has come in, and on the side they go to the finer light is up to four metres short.
+    ⚠ For who stands nothing gives way in the first three seconds (`patience`), and behind their back the ends go out at once: who looked round
+    for a second found a bookshelf 41 of 255 lighter, and its shadow took six seconds to come back. Who has just come doesn't wait: after a run
+    that shadow still wasn't there ten seconds later. And only the end comes in there, never all of the finer light with it. It gets as steep
+    as four tenths of a step for that (`steep_end`): with twice as much, half a metre of all of it went and came again.
+    ⚠ Where it lies too far off behind their back it doesn't wait (`finestSteps`): who ran, stopped and turned right round had the floor
+    before them up to 32 of 255 too dark at `low`. It goes to where somebody who comes from nowhere has it, and its ends go out as the view
+    turns (`sweeps`). Once, however often they look to and fro: from then on the middle has a tenth of a step of room, or a camera that
+    breathes would send it to and fro (`settled`).
+    ⚠ The view turns between two steps of a network match, too: only after three of them does who turns count as standing (`turning_pause`).
+    ⚠ And who goes one way and looks another leaves it where it lies, up to a stride ahead: else every look over the shoulder at a run
+    fetched it back.
+    ⚠ At rest no end goes out farther than who walks away from there has it: who went backwards, stood and went on came out of the grid behind.
+  - ⚠ The grid moves a whole step at once, and only once nobody asks for what it gives up there, unless that lies behind who looks. When it
+    moved sooner its end jumped by up to four metres for who went backwards slowly, aside or down on their knees.
+  - **It stays behind for who goes away from what they look at** (`stays`), up to three steps more than it has to, and half as much for who
+    goes aside: a camera before a figure that runs towards it does nothing else. What it lacks on the other side meanwhile lies behind them.
+    Whoever turns right round there has as much of it as always again after some eight steps of the grid.
+  - ⚠ Who leaps has not gone there: the ends are there with them at once, as for who comes from nowhere. At the pace of somebody who walks, after
+    a leap of four metres that nobody had called a cut, the finest grid ended half a metre too near for good, and under a sofa it was up to 7 of
+    255 lighter than for who came straight there. A leap is more than three metres from one picture to the next and three times as far as in all
+    but one of the four before: by the metres alone, a fast car leaps in every picture, and at one and a half metres a dash of fifty metres a
+    second was a leap at thirty pictures a second and none at sixty.
+    The world's origin moves without anybody going, and takes the ends along.
+  - ⚠ **The way of one picture is gone in stretches of five centimetres** (`stretch`), the ends and the grid by turns. An end stops at what the
+    grid has, and the grid comes after it: at one go, whoever stopped lost as much of the finer light for good as the last pictures were long.
+    After a dash of five metres it ended up to four metres nearer than after a walk, and it hung on the pictures a second and on how somebody
+    stops: in a hall of torches a pillar's shadow was 22 of 255 too light. Now only the way counts: at 8 to 75 metres a second, at 30 to 240
+    pictures a second, with a hard stop, braking or gliding, the ends lie within 15 centimetres of where a walk the same way leaves them.
+  - ⚠ In the picture of the light each texel in between asks both grids. Asking one of the two, by its place among the sixteen that share their
+    light, is cheaper, but what they find only adds up where all sixteen lie on one surface and none has its light from the picture before: a
+    strip of floor before a post was off by 11 of 255, and the wall beside a sofa changed by 9 within a tenth of a second for who sets off
+    from it, and not by 2.
+  - ⚠ The wider grids give way across one step, evenly. Past them rays light a place, and few of those find much of many lamps: a wall
+    under ninety of them had dark patches.
+  - The tests (`gpu/light_shelf_tests.zig`, `gpu/light_follow_tests.zig`) hold what changes within a tenth of a second, not from one
+    picture to the next only: many small steps in a row are seen as one.
 - **The surface's own normal** says where it asks and what it sees; the normal map's only picks the light.
 - **The place a probe has to see lies a little off the surface, half towards who looks at it.** That way is
   free. The way the surface faces may not be: at the rim of a pipe a hand's breadth before a wall it leads
@@ -5116,6 +5203,12 @@ the camera's side of it. It takes the eight probes around the point, each by how
   where something stands before the place on the whole, not just at the edge of the texel, and there who isn't
   sure still counts a fiftieth (`strict`). ⚠ Hold the side of a window to more and it is black: it is often lit
   by one that isn't sure.
+  A wall is no such strip because something hides it. In the corner of a room, beside somebody who stands before the
+  rest of the wall, no metre of it is in sight. There it goes on all the same unless something farther back shows past an
+  edge of it (`PROBE_WIDE_HIDES`, straight off the wall: the sides of a round tunnel hide nothing). ⚠ Taken for a strip the
+  end of a shut passage was white for a moment beside who walked there, with the day from outside a wall 20 cm thick.
+  The edge is looked for close by as well, 6 to 50 cm off: of the side of a window far down a hall only a strip is in sight,
+  and half a metre on is what stands before it. Without that it was a third as light as it should be.
 - **Who doesn't surely see a place has no say in it as long as anybody else does**, near or on another grid. How
   well a grid finds a place (`plain`) goes by the sure ones and those indoors alone, however narrow the surface is, and
   for a ray's end as for the picture. An edge in the texel counts against them there too (`widest`): at the foot of a
@@ -5339,10 +5432,17 @@ light_few_shows              the last of those once more for the few that have t
   away by other rules, which go by what the first one hears, so the two of them ask in one picture. What is slim, a twig or
   whatever else is a second surface or has few of its own around it, takes only from the texel it was in itself
   (`PROBE_KEEP_SLIM`): the light of the twig beside it was a dark dot on it for a picture. Slim and new, it asks again in
-  the next picture: its first answer can be too bright, and stood on a dark wall as a streak for three. ⚠ Nothing
-  old is mixed with what is new: that would drag a trail behind whatever moves. What is taken over is three pictures old at most, and
-  then gone. Each texel keeps how old it is in the signs of its light, and new ones begin at different ages
+  the next picture: its first answer can be too bright, and stood on a dark wall as a streak for three. ⚠ Nothing old is mixed with what is new for
+  longer than the picture it asks in: that would drag a trail behind whatever moves. What is taken over is
+  three pictures old at most, and then gone. Each texel keeps how old it is in the signs of its light, and new ones begin at different ages
   (`probe_first_age`), so that not all of them ask again in one picture.
+- **In the picture it asks in it shows the middle of what it had and what it finds** (`probe_shows`), and in the next one all of it. That
+  goes for how bright it is; the colour is the new one at once. What it had is held for that picture anyway (`probe_made_had`, below). ⚠ With
+  all of it at once a wall changed by four pictures' worth in one: the one beside a sofa by 11 of 255 within a tenth of a second for who
+  walks up to it, and not by 10, which is what asking in every picture gives. Bit by bit over all four pictures it fell behind by 10 where
+  the camera turns. Around a lamp that goes out nothing is held back, nor where the first answer was a guess from few rays, nor on what is
+  slim. ⚠ The texel itself holds that middle, and in the next picture whoever takes it over works out the whole (`probe_found`). Looked up
+  where the light is smoothed, at nine texels for each, it cost 0.4 ms on an M5.
 - **What has just come into view and has its light from rays asks again in the next picture** (`PROBE_UNSURE`): it has few
   rays until then, and what those happened to find stood on a post for three pictures while one turned past it.
 - **Where the light goes on changing, it asks in every picture.** One that asks keeps what it had until then for one picture
@@ -5484,6 +5584,22 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
   glows and one by chance, in every other picture. Each square of eight by eight texels notes the things close to it first, a bit
   each, so hundreds of lamps cost no more than a few. ⚠ All 64 texels go through the list together: with one that went through
   it while the others waited, a street with ninety lamps took up to a millisecond longer.
+  - The steps are those of the grids that hold the place, mixed by how much each of them does. ⚠ Not those of the one that
+    holds half of it: as somebody walked up to a window the finest grid took over the wall under its sill, the steps halved,
+    the lamp in the ceiling was too many of them away at once, and at `low` the wall was 40 of 255 lighter from one picture to
+    the next.
+    ⚠ Of two wider grids the finer one counts only where it holds more than half: the other one learns later of a light that comes on, and with
+    fewer rays the upper part of a wall across a street was up to 13 of 255 too dark for two seconds after a sign had come on.
+  - ⚠ Where two grids share a place each loses its own part of the light to the rays (`probe_far_beside_keeps`), the coarse one all of it where
+    it is a step of its own from the flame: it has a flame's light much too strong there. While both lost as much, a pillar beside its
+    torch was 29 of 255 too light for a moment for who ran through a hall, whenever the finest grid came to it.
+    ⚠ And it loses it until it is out, not only as long as the rays have a share by the mixed steps: a pale band ran over that pillar for who
+    walked up to it, 15 of 255 within a tenth of a second.
+    ⚠ How much each grid counts in the picture is only estimated here, so the light never goes below what the rays found: a wall two to three
+    metres from a torch had a dark strip 16 of 255 deep, also for who stood there.
+    ⚠ And only as far as the finer one surely sees the place. Where next to none of its probes does, the picture looks farther for one, and
+    here the place seems dark: the end wall of a corridor, with a lamp in the room beside it, stayed so for a second after somebody had turned
+    round, and then it was a third lighter at a stroke.
   - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
     chose, a hall's ceiling had an edge.
   - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand
