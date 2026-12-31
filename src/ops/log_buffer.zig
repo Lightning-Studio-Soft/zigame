@@ -7,11 +7,14 @@
 //! pub const std_options: std.Options = .{ .logFn = zigame.ops.log_buffer.logFn };
 //! ```
 //!
-//! Every line still reaches stderr through `std.log.defaultLog`; a copy is kept here.
+//! Every line still reaches stderr, as `std.log.defaultLog` writes it; a copy is kept here.
 //! Fixed storage, no allocation, safe to call from any thread (the MCP listener and
 //! the agent reader log from workers).
 const std = @import("std");
 const secret_words = @import("../util/secret_words.zig");
+// Only the generic functions below may name it: a browser has no console, and
+// `core_web.zig` compiles every other function here.
+const log_console = @import("log_console.zig");
 
 /// How many lines are kept (the drawer lists them all).
 pub const capacity = 200;
@@ -67,18 +70,17 @@ var error_count: usize = 0;
 /// `clear` still counts from where it was.
 var total_errors: u64 = 0;
 
-/// `std.Options.logFn`: forwards to the default stderr logger, then records the line.
+/// `std.Options.logFn`: onto stderr as the default logger writes it, and into the buffer.
 pub fn logFn(
     comptime level: std.log.Level,
     comptime scope: @EnumLiteral(),
     comptime format: []const u8,
     args: anytype,
 ) void {
-    toConsole(level, scope, format, args);
-    record(level, scope, format, args);
+    log_console.write(level, comptime nameOf(scope), true, .of(format, &args));
 }
 
-/// The default stderr logger, with the person's secrets hidden while an account that has
+/// Onto stderr only, with the person's secrets hidden while an account that has
 /// some is in use.
 pub fn toConsole(
     comptime level: std.log.Level,
@@ -86,30 +88,66 @@ pub fn toConsole(
     comptime format: []const u8,
     args: anytype,
 ) void {
-    if (secret_words.count() == 0) return std.log.defaultLog(level, scope, format, args);
-    var buf: [4 * max_line_len]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&buf);
-    printHidden(&writer, format, args);
-    std.log.defaultLog(level, scope, "{s}", .{writer.buffered()});
+    const line: Line = .of(format, &args);
+    var text: Text = undefined;
+    text.fill(line, text.buffer.len);
+    log_console.show(level, comptime nameOf(scope), line, &text);
 }
 
-/// Format one line and push it (without touching stderr).
+/// Into the buffer only.
 pub fn record(
     comptime level: std.log.Level,
     comptime scope: @EnumLiteral(),
     comptime format: []const u8,
     args: anytype,
 ) void {
-    var buf: [max_line_len]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&buf);
-    printHidden(&writer, format, args);
-    const scope_name = if (scope == .default) "" else @tagName(scope);
-    pushScoped(level, scope_name, writer.buffered());
+    var text: Text = undefined;
+    text.fill(.of(format, &args), max_line_len);
+    keep(level, comptime nameOf(scope), &text);
 }
 
-/// One line without the person's secrets. One longer than `writer`'s buffer is simply cut.
-fn printHidden(writer: *std.Io.Writer, comptime format: []const u8, args: anytype) void {
-    if (writer.print(format, args)) secret_words.hide(writer.buffered()) else |_| _ = secret_words.hideCut(writer.buffered());
+/// A line that is not written out yet. Every line has a format of its own, so
+/// the compiler makes a function for each; what is behind this is plain code,
+/// made once.
+pub const Line = struct {
+    values: *const anyopaque,
+    print: *const fn (values: *const anyopaque, writer: *std.Io.Writer) std.Io.Writer.Error!void,
+
+    /// `args` is a pointer to the format's arguments. It has to outlive the line.
+    pub inline fn of(comptime format: []const u8, args: anytype) Line {
+        return .{ .values = @ptrCast(args), .print = struct {
+            fn print(values: *const anyopaque, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+                return writer.print(format, @as(@TypeOf(args), @ptrCast(@alignCast(values))).*);
+            }
+        }.print };
+    }
+};
+
+/// A line written out, once for the console and the buffer.
+pub const Text = struct {
+    buffer: [4 * max_line_len]u8,
+    length: usize,
+    /// Whether all of the line is here.
+    whole: bool,
+
+    /// Write out the first `most` bytes of `line`.
+    pub fn fill(self: *Text, line: Line, most: usize) void {
+        var writer: std.Io.Writer = .fixed(self.buffer[0..most]);
+        self.whole = if (line.print(line.values, &writer)) true else |_| false;
+        self.length = writer.end;
+    }
+};
+
+/// The name of `scope`; empty for the default scope.
+pub fn nameOf(comptime scope: @EnumLiteral()) []const u8 {
+    return if (scope == .default) "" else @tagName(scope);
+}
+
+/// The start of `text` into the buffer, without the person's secrets.
+pub fn keep(level: std.log.Level, scope_name: []const u8, text: *Text) void {
+    const start = text.buffer[0..@min(text.length, max_line_len)];
+    if (text.whole and text.length <= max_line_len) secret_words.hide(start) else _ = secret_words.hideCut(start);
+    pushScoped(level, scope_name, start);
 }
 
 /// Append an already-formatted line in the default scope.

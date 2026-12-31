@@ -19,6 +19,7 @@
 //!    back on.
 const std = @import("std");
 const log_buffer = @import("../ops/log_buffer.zig");
+const log_console = @import("../ops/log_console.zig");
 
 /// `std.log.Level` as its integer (err = 0 … debug = 3), so the gate is one
 /// atomic load and the launcher can lower it before the game starts.
@@ -50,10 +51,7 @@ pub fn logFn(
     comptime format: []const u8,
     args: anytype,
 ) void {
-    if (consoleShows(level, scope)) {
-        log_buffer.toConsole(level, scope, format, args);
-    }
-    log_buffer.record(level, scope, format, args);
+    log_console.write(level, comptime log_buffer.nameOf(scope), consoleShows(level, scope), .of(format, &args));
 }
 
 /// Whether one line reaches stderr: the runtime level gate, then the scope gate.

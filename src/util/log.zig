@@ -38,26 +38,30 @@ pub const last = struct {
     }
 };
 
+/// As `std.log.scoped`, which asks the same (`logEnabled`) and calls the same
+/// `logFn`, but through two more functions made for each line.
 pub fn scoped(comptime scope: @EnumLiteral()) type {
     return struct {
-        const base = std.log.scoped(scope);
-
         pub fn err(comptime format: []const u8, args: anytype) void {
-            if (builtin.is_test) last.keep(format, args);
-            if (builtin.is_test) base.warn("error: " ++ format, args) else base.err(format, args);
+            @branchHint(.cold);
+            if (builtin.is_test) {
+                last.keep(format, args);
+                return std.log.scoped(scope).warn("error: " ++ format, args);
+            }
+            if (comptime std.log.logEnabled(.err, scope)) std.options.logFn(.err, scope, format, args);
         }
 
         pub fn warn(comptime format: []const u8, args: anytype) void {
             if (builtin.is_test) last.keep(format, args);
-            base.warn(format, args);
+            if (comptime std.log.logEnabled(.warn, scope)) std.options.logFn(.warn, scope, format, args);
         }
 
         pub fn info(comptime format: []const u8, args: anytype) void {
-            base.info(format, args);
+            if (comptime std.log.logEnabled(.info, scope)) std.options.logFn(.info, scope, format, args);
         }
 
         pub fn debug(comptime format: []const u8, args: anytype) void {
-            base.debug(format, args);
+            if (comptime std.log.logEnabled(.debug, scope)) std.options.logFn(.debug, scope, format, args);
         }
     };
 }

@@ -29,9 +29,9 @@ const std = @import("std");
 // straight out of linear memory.
 //
 // `record`, not `log_buffer.logFn`: the latter mirrors every line to
-// `std.log.defaultLog` first, and that one call chain is enough to pull stderr
-// back in. Any module that logs — `runtime/input_map.zig` is the one in this set —
-// fails the wasm build without this line.
+// stderr first (`ops/log_console.zig`), and that is enough to pull `Io` back in.
+// Any module that logs — `runtime/input_map.zig` is the one in this set — fails
+// the wasm build without this line.
 pub const std_options: std.Options = .{ .logFn = ops.log_buffer.record };
 
 // ─── Math ────────────────────────────────────────────────────────────────────
