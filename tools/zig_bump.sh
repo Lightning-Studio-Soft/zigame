@@ -44,6 +44,16 @@ if [[ "$want" == own ]]; then
   [[ -n "$listed" ]] || { echo "there is no zigame-zig for $arch-$os: development builds use stock Zig here" >&2; exit 1; }
   dest="$install_root/zigame-zig-$version"
   runs() { [[ "$("$1/zig.exe" version 2>/dev/null || "$1/zig" version 2>/dev/null)" == "$version" ]]; }
+  # Windows renames no folder while a program in it is open, and a virus scanner keeps a new one open for a while.
+  move() {
+    local try
+    for try in {1..60}; do
+      mv "$1" "$2" 2>/dev/null && return 0
+      [[ "$try" != 1 ]] || echo "$1 is still in use, by a virus scanner perhaps: trying again for a minute"
+      sleep 1
+    done
+    mv "$1" "$2"
+  }
   if runs "$dest"; then echo "already installed: $dest"; exit 0; fi
   [[ ! -e "$dest" ]] || echo "$dest is there and does not run: a new one takes its place"
   mkdir -p "$install_root"
@@ -60,8 +70,8 @@ if [[ "$want" == own ]]; then
   mkdir "$tmp/unpacked"
   tar -xf "$archive" -C "$tmp/unpacked" --strip-components=1
   runs "$tmp/unpacked" || { echo "zigame-zig $version does not run on this machine, so it is not installed" >&2; exit 1; }
-  [[ ! -e "$dest" ]] || mv "$dest" "$tmp/broken"
-  mv "$tmp/unpacked" "$dest"
+  [[ ! -e "$dest" ]] || move "$dest" "$tmp/broken"
+  move "$tmp/unpacked" "$dest"
   echo "installed: $dest"
   exit 0
 fi

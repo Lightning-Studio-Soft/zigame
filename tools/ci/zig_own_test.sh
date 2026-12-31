@@ -65,6 +65,12 @@ printf 'not a program' > "home/.zig/zigame-zig-$own/zig"
 expect "a broken one says how to mend it" 0 "tools/zig_bump.sh own" tools/zig build -Dtarget=x86_64-windows-gnu
 expect "and that mends it" 0 "a new one takes its place" tools/zig_bump.sh own zigame.tar.xz
 expect "now it runs" 0 "already installed" tools/zig_bump.sh own zigame.tar.xz
+printf '#!/bin/sh\nn="$(cat "%s/held" 2>/dev/null || echo 0)"\n[ "$n" = 0 ] || { echo $((n - 1)) > "%s/held"; echo "mv: Permission denied" >&2; exit 1; }\nexec "%s" "$@"\n' "$repo" "$repo" "$(command -v mv)" > system/mv
+chmod +x system/mv
+rm -r "home/.zig/zigame-zig-$own"
+echo 2 > held
+expect "a new folder a virus scanner still holds" 0 "trying again" tools/zig_bump.sh own zigame.tar.xz
+expect "and it is there after that" 0 "already installed" tools/zig_bump.sh own zigame.tar.xz
 expect "a system without one" 1 "no zigame-zig for" env SYSTEM=Darwin tools/zig_bump.sh own
 expect "the pin does not move" 0 "$stock" cat .zigversion
 if [ ! -e /d ]; then # a computer without that drive, where nobody can make one: here some could
