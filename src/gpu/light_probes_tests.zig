@@ -1167,9 +1167,13 @@ test "light_probes: at rest they trace nothing, and a step of the camera only fo
     for (0..10) |_| try probes.update(stage.inputs());
     try testing.expectEqual(whole, probes.groups_traced);
 
-    // One step to the side: most of what the camera sees is lit as it was.
+    // One step to the side: most of what the camera sees is lit as it was. ⚠ As another shot: for who walks there the finest level stays where
+    // it is for three steps longer (`stays`), and nobody is new.
     var eye = in_room.eye;
     eye[2] -= 1;
+    try learnAll(&stage, &probes, eye);
+    try testing.expectEqual(whole, probes.groups_traced);
+    probes.cut = true;
     try learnAll(&stage, &probes, eye);
     const step = probes.groups_traced - whole;
     const after = try probeLook(&stage, &probes, in_room.eye, in_room.target, 1.4, 64);
@@ -1741,6 +1745,100 @@ test "light_probes: who goes backwards keeps the finest level on what they look 
     };
 }
 
+test "light_probes: who leaps has the finest level like who comes from nowhere, and the world's origin moves without anybody going" {
+    const device = try headless.sharedDevice();
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for ([_]usize{ 0, 2 }) |axis| {
+        // How near the finest level ends after a leap, and how far an end is off once the origin has moved, in its steps.
+        var nearest: f32 = 100;
+        var off: f32 = 0;
+        for ([_]f32{ -6, -4, -1.6, 1.6, 2.5, 4, 6 }) |leap| for ([_]f32{ -1, 0, 1 }) |looks| {
+            var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+            defer probes.deinit();
+            var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
+            probes.looks[axis] = looks;
+            var eye = [3]f32{ 0.3, 1.2, 0.7 };
+            for (0..40) |_| probes.follow(eye);
+            // Another one right before it: a picture on the way there is none somebody walks through.
+            if (looks == 0) {
+                eye[axis] -= 3;
+                probes.follow(eye);
+            }
+            eye[axis] += leap;
+            for (0..40) |_| probes.follow(eye);
+            const spacing = probes.spacingOf(0);
+            probes.describe(&uniforms);
+            nearest = @min(nearest, (eye[axis] - uniforms.probe_ends_low[axis]) / spacing, (uniforms.probe_ends_high[axis] - eye[axis]) / spacing);
+
+            // Two metres on their feet: the ends lie where that has left them.
+            for (0..80) |_| {
+                eye[axis] += 0.025;
+                probes.follow(eye);
+            }
+            probes.describe(&uniforms);
+            // Nobody sees the end behind their back, and it goes as it likes.
+            const seen = [2]bool{ looks <= 0, looks >= 0 };
+            const had = [2]f32{ eye[axis] - uniforms.probe_ends_low[axis], uniforms.probe_ends_high[axis] - eye[axis] };
+            const by = [3]f64{ -1000, 512, 1500 };
+            probes.shiftOrigin(by);
+            for (&eye, by) |*at, metres| at.* += @floatCast(metres);
+            for (0..2) |_| probes.follow(eye);
+            probes.describe(&uniforms);
+            const has = [2]f32{ eye[axis] - uniforms.probe_ends_low[axis], uniforms.probe_ends_high[axis] - eye[axis] };
+            for (seen, had, has) |is_seen, before, after| if (is_seen) {
+                off = @max(off, @abs(after - before) / spacing);
+            };
+        };
+        const half = @as(f32, @floatFromInt(quality.shape().size[axis])) / 2 - 0.75 - light_probes.sway[axis];
+        const said = "{t}, along {d}: after a leap the finest level ends {d:.2} steps away, {d:.2} it has to; an end is {d:.3} steps off once the origin has moved\n";
+        say(said, .{ quality, axis, nearest, half, off });
+        errdefer std.debug.print(said, .{ quality, axis, nearest, half, off });
+        try testing.expect(nearest > half - 0.01);
+        try testing.expect(off < 0.01);
+    };
+}
+
+test "light_probes: who drives fast has an end of the finest level go along with them, and no picture is a leap" {
+    const device = try headless.sharedDevice();
+    // So many metres in one picture and in the next: 1.5 is 160 kilometres an hour at 30 pictures a second.
+    // The last one is a game that moves it in every other picture only.
+    const drives = [_][2]f32{ .{ 1.4, 1.4 }, .{ 1.5, 1.5 }, .{ 1.6, 1.6 }, .{ 1.4, 1.6 }, .{ 0.8, 1.9 }, .{ 0, 1.6 } };
+    for ([_]light_probes.Quality{ .low, .medium, .high }) |quality| for (drives) |drive| for ([_]f32{ 1, -1 }) |looks| {
+        var fastest: f32 = 0;
+        // How far off the end ahead of who looks is, in steps, and how much less that is than for somebody who walks.
+        var nearest: f32 = 100;
+        var lacks: f32 = -100;
+        for ([_]usize{ 0, 2 }) |axis| {
+            var probes = try LightProbes.init(allocator, device.device, device.queue, quality.shape(), false);
+            defer probes.deinit();
+            var uniforms = std.mem.zeroes(env_uniforms.EnvUniforms);
+            probes.looks[axis] = looks;
+            var eye = [3]f32{ 0.3, 1.2, 0.7 };
+            const reaches = @as(f32, @floatFromInt(quality.shape().size[axis])) / 2 - 0.75 - light_probes.sway[axis];
+            var was: f32 = 0;
+            for (0..200) |picture| {
+                eye[axis] += drive[picture % 2];
+                probes.follow(eye);
+                probes.describe(&uniforms);
+                const end = if (looks > 0) uniforms.probe_ends_high[axis] else uniforms.probe_ends_low[axis];
+                if (picture > 60) {
+                    const away = @abs(end - eye[axis]) / probes.spacingOf(0);
+                    fastest = @max(fastest, @abs(end - was) / @max(drive[picture % 2], 0.01));
+                    nearest = @min(nearest, away);
+                    lacks = @max(lacks, reaches - away);
+                }
+                was = end;
+            }
+        }
+        const said = "{t}, {d} and {d} metres a picture, {s}: an end goes {d:.2} times as fast as the car at most and is {d:.2} steps away at least, {d:.2} less than for who walks\n";
+        const there = if (looks > 0) "forwards" else "backwards";
+        say(said, .{ quality, drive[0], drive[1], there, fastest, nearest, lacks });
+        errdefer std.debug.print(said, .{ quality, drive[0], drive[1], there, fastest, nearest, lacks });
+        try testing.expect(fastest < 1.55);
+        // The level is there a picture later, so its end lacks as much as the car goes in one, and what it is behind by while it catches up.
+        try testing.expect(lacks < @max(drive[0], drive[1]) / quality.shape().spacing + 2);
+    };
+}
+
 test "light_probes: no place comes into the finest level or out of it faster than somebody walks, whatever they do" {
     const device = try headless.sharedDevice();
     // Somebody goes for so long, then stands, and looks another way after so many seconds. Each of these but the first two had an end jump by one
@@ -1983,6 +2081,7 @@ test "light_probes: when the world's origin moves they go along, and none learns
 
         // What is new to the levels there is learned as anywhere.
         eye[2] -= 1;
+        probes.cut = true;
         try learnAll(&stage, &probes, eye);
         const step = probes.groups_traced - whole;
         try testing.expect(step > 0 and step < whole / 5);

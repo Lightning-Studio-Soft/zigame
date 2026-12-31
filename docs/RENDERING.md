@@ -4999,6 +4999,11 @@ the camera's side of it. It takes the eight probes around the point, each by how
   - **It stays behind for who goes away from what they look at** (`stays`), up to three steps more than it has to, and half as much for who
     goes aside: a camera before a figure that runs towards it does nothing else. What it lacks on the other side meanwhile lies behind them.
     Whoever turns right round there has as much of it as always again after some eight steps of the grid.
+  - ⚠ Who leaps has not gone there: the ends are there with them at once, as for who comes from nowhere. At the pace of somebody who walks, after
+    a leap of four metres that nobody had called a cut, the finest grid ended half a metre too near for good, and under a sofa it was up to 7 of
+    255 lighter than for who came straight there. A leap is more than a metre and a half from one picture to the next and three times as far as
+    in all but one of the four before: by the metres alone, a fast car leaps in every picture. The world's origin moves without anybody going, and takes
+    the ends along.
   - ⚠ In the picture of the light each texel in between asks both grids. Asking one of the two, by its place among the sixteen that share their
     light, is cheaper, but what they find only adds up where all sixteen lie on one surface and none has its light from the picture before: a
     strip of floor before a post was off by 11 of 255, and the wall beside a sofa changed by 9 within a tenth of a second for who sets off

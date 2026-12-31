@@ -328,6 +328,11 @@ const stays = 3;
 const haste = 1.5;
 /// So many metres to and fro are no way that somebody has gone: a camera that shakes when something bursts, or a head that nods.
 const nods = 0.3;
+/// Who is so many metres farther on from one picture to the next, and so many times as far as in all but one of the four before, has leapt. ⚠ Not
+/// for the metres alone: a fast car goes as far in every picture, or in every other where a game moves it more seldom than it is drawn. All but one,
+/// for a leap may follow another.
+const bound = 1.5;
+const times_farther = 3;
 
 /// How many strides from a level's end its rim is. What the rays of a pair there meet lies past the
 /// level's last probes, and the next level lights it, whose steps may be longer than a shed is deep:
@@ -672,6 +677,8 @@ pub const LightProbes = struct {
     looks: [3]f32 = .{ 0, 0, 0 },
     /// The next picture is another shot: whoever looks sees no end move from here to there.
     cut: bool = false,
+    /// How many metres they went in each of the last pictures, the newest last.
+    paces: [4]f32 = @splat(0),
     /// None of the finest level's probes is one it had the picture before: the
     /// camera is somewhere else. Whoever reacts to it takes it back.
     elsewhere: bool = false,
@@ -933,6 +940,10 @@ pub const LightProbes = struct {
                 level.low[axis] += steps << @intCast(coarsest - index);
                 level.there[axis] += steps << @intCast(coarsest - index);
             }
+            // And where the finest had them, or it takes this for a way somebody has gone and pulls its ends in.
+            const along_with: f32 = @floatFromInt(steps << @intCast(coarsest));
+            self.levels[0].walked[axis] += along_with;
+            self.levels[0].follows[axis] += along_with;
             for (self.fresh.items) |*slab| {
                 slab.low[axis] += steps << @intCast(coarsest - slab.level);
                 slab.high[axis] += steps << @intCast(coarsest - slab.level);
@@ -1010,8 +1021,9 @@ pub const LightProbes = struct {
     /// is still in its level stays where it is and keeps what it knows.
     pub fn follow(self: *LightProbes, middle: [3]f32) void {
         for (&self.middle, middle) |*at, wanted| at.* = if (std.math.isFinite(wanted)) std.math.clamp(wanted, -4.0e6, 4.0e6) else 0;
+        const far = self.went();
         for (self.levels[0..self.shape.levels], 0..) |*level, index| {
-            const goes_on = index == 0 and level.placed and !self.cut and !self.jumped();
+            const goes_on = index == 0 and level.placed and !self.cut and !self.jumped(far);
             if (goes_on) self.moveEnds(level);
             var low = level.low;
             var spread: f32 = 1;
@@ -1040,12 +1052,25 @@ pub const LightProbes = struct {
                 level.stale = true;
             };
         }
+        self.paces = self.paces[1..].* ++ .{far};
         self.cut = false;
     }
 
-    /// Whether the finest level goes to another place at once, for whoever looks is somewhere else now.
-    fn jumped(self: *const LightProbes) bool {
+    /// How many metres whoever looks is from where they were in the last picture.
+    fn went(self: *const LightProbes) f32 {
+        var far: f32 = 0;
+        for (self.wantedLow(0), self.levels[0].walked) |wanted, was| far += (wanted - was) * (wanted - was);
+        return @sqrt(far) * self.spacingOf(0);
+    }
+
+    /// Whether whoever looks is somewhere else now, `far` metres on, and has not gone there. The finest level is there at once then, and its ends
+    /// with it. ⚠ Its ends go no faster than somebody walks and none moves for who stands: after a leap of four metres the level ended half a metre
+    /// before them for good.
+    fn jumped(self: *const LightProbes, far: f32) bool {
         const finest = &self.levels[0];
+        var shorter: usize = 0;
+        for (self.paces) |pace| shorter += @intFromBool(far > times_farther * pace);
+        if (far > bound and shorter + 1 >= self.paces.len) return true;
         return for (self.wantedLow(0), finest.low, self.shape.size) |wanted, low, count| {
             if (@abs(wanted - @as(f32, @floatFromInt(low))) > @as(f32, @floatFromInt(count)) / 2) break true;
         } else false;
