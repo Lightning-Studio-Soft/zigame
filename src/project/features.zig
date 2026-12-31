@@ -395,6 +395,10 @@ pub fn writeUnclaimed(writer: *std.Io.Writer, kind: Kind, name: []const u8) std.
 
 fn rows(comptime keys: Keys) []const Feature {
     const mod = keys.mod;
+    const steam_docs = if (@import("steam_settings.zig").enabled)
+        [_]Section{.{ .file = "NETWORKING.md", .heading = "Optional Steam runtime" }}
+    else
+        [_]Section{};
     return &[_]Feature{
         // ── Make a game ─────────────────────────────────────────────────────
         .{
@@ -1327,11 +1331,10 @@ fn rows(comptime keys: Keys) []const Feature {
             .ask = "Make this a game for four players over the internet, and test it.",
             .also = "online multiplayer multi player network networking netcode friends friend server servers dedicated host hosting join lan party mmo massively lobby matchmaking internet play together players people many leaderboard version versions another update refused share shared scores chat voice talk microphone",
             .doc = .{ .file = "NETWORKING.md", .heading = "Playing over the network: the doors" },
-            .more_docs = &.{
+            .more_docs = &([_]Section{
                 .{ .file = "NETWORKING.md", .heading = "A dedicated server" },
                 .{ .file = "NETWORKING.md", .heading = "Two versions that meet" },
-                .{ .file = "NETWORKING.md", .heading = "Optional Steam runtime" },
-            },
+            } ++ steam_docs),
             .commands = &.{ "net_simulate", "net_status", "get_net_settings", "set_net_settings" },
             .recipes = &.{"netcode"},
             .components = &.{"Network"},

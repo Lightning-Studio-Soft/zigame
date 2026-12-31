@@ -13,6 +13,14 @@ const strings = std.testing.expectEqualStrings;
 const relative = "runtime/" ++ config.file_name;
 const valid = "{\"app_id\":12345,\"directory\":\"runtime\"}";
 
+test "Steam settings: only a Steam player carries the extra help link" {
+    const online = @import("../project/features.zig").find("online") orelse return error.MissingFeature;
+    for (online.more_docs) |section| {
+        if (std.mem.eql(u8, section.heading, "Optional Steam runtime")) return expect(service.enabled);
+    }
+    try expect(!service.enabled);
+}
+
 test "Steam settings: only a positive App ID and a project directory" {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
