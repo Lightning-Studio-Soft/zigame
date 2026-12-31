@@ -169,8 +169,8 @@ pub const Native = struct {
     }
 
     /// Unload the library and free everything. The registry keeps its
-    /// registrations (a Session frees the registry itself); call `unregister`
-    /// first for a registry that outlives this.
+    /// registrations, which point into the library: after this it may only be
+    /// freed.
     pub fn destroy(self: *Native) void {
         const allocator = self.allocator;
         self.dropLoaded();

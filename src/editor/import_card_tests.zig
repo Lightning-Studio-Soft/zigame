@@ -94,11 +94,10 @@ test "an AudioSource's clip is the card's asset" {
     try std.testing.expectEqualStrings("coin.wav", asset.name());
 }
 
-test "each kind draws its own keys, and a font draws none" {
+test "each kind draws its own keys" {
     try std.testing.expectEqual(@as(usize, 6), import_card.fieldsFor(.texture).len);
     try std.testing.expectEqual(@as(usize, 5), import_card.fieldsFor(.model).len);
     try std.testing.expectEqual(@as(usize, 3), import_card.fieldsFor(.sound).len);
-    try std.testing.expectEqual(@as(usize, 0), import_card.fieldsFor(.font).len);
     // Every key of the format is reachable from some kind: a field the card
     // cannot draw is a field a person cannot edit.
     var seen: std.EnumSet(import_card.Field) = .empty;

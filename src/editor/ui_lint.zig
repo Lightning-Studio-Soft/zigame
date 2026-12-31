@@ -26,7 +26,7 @@
 //!    someone gives it a `.name` or a `.tag`.
 //!  - **the glyphs.** Nothing here has a font, so `clipped` — the one rule
 //!    about text — works from a width the CALL SITE measured and wrote into the
-//!    dump (`ui_dump.noteTextWidth`). It is therefore as wide as the call sites
+//!    dump (`ui_dump.noteTextBox`). It is therefore as wide as the call sites
 //!    that opt in, and says nothing at all about the rest. dvui's capture does
 //!    record WHAT every label and text layout shows (`Widget.text`), but not
 //!    how wide it is, so the text alone never makes a finding.
@@ -127,7 +127,7 @@ pub const Widget = struct {
     text: []const u8 = "",
     /// How wide that text is in the font the widget draws it in, LOGICAL
     /// pixels — measured by the call site, because a pure rule cannot measure a
-    /// glyph (`ui_dump.noteTextWidth`). `0` is "nobody measured", and `clipped`
+    /// glyph (`ui_dump.noteTextBox`). `0` is "nobody measured", and `clipped`
     /// skips it rather than guessing.
     text_width: f32 = 0,
     /// How TALL that text is, in the same font and the same terms: the line box
@@ -566,7 +566,7 @@ const Runner = struct {
     ///
     /// **What it cannot see:** anything nobody measured. The dump has no text
     /// and no text width unless a call site recorded them
-    /// (`ui_dump.noteTextWidth`), because a pure rule has no font — so this
+    /// (`ui_dump.noteTextBox`), because a pure rule has no font — so this
     /// rule is as wide as the call sites that opt in, and silent everywhere
     /// else. That is deliberate: a guess about a glyph is worse than a gap.
     fn clipped(self: *Runner) !void {

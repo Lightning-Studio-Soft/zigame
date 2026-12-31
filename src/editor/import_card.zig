@@ -21,7 +21,7 @@ const Entity = world_mod.Entity;
 
 /// What kind of file the card is showing settings for. A sidecar's keys are
 /// per kind, so this is what decides the rows.
-pub const Kind = enum { texture, model, sound, font };
+pub const Kind = enum { texture, model, sound };
 
 /// The asset one entity shows, and where it came from.
 pub const Asset = struct {
@@ -47,8 +47,8 @@ pub const Asset = struct {
 /// specific asset the entity carries wins.
 ///
 /// A font is deliberately absent from the components: `Label.font` is a
-/// project font NAME, not a path (docs/ASSETS.md → "Fonts"), so it is resolved
-/// by the caller, which has the project.
+/// project font NAME, not a path (docs/ASSETS.md → "Fonts"), and the format has
+/// no keys for one.
 pub fn assetOf(world: *const World, entity: Entity) ?Asset {
     if (world.getComponent(entity, components.MeshRenderer)) |renderer| {
         const mesh = renderer.getMesh();
@@ -147,14 +147,12 @@ pub const texture_fields = [_]Field{ .color_space, .filter, .mipmaps, .compress,
 pub const model_fields = [_]Field{ .scale, .up_axis, .merge, .detail_levels, .compress };
 pub const sound_fields = [_]Field{ .loop_start, .loop_end, .normalize };
 
-/// The keys a kind has. A font has none — the format defines nothing for one —
-/// so the card is not drawn at all for a `Label`.
+/// The keys a kind has.
 pub fn fieldsFor(kind: Kind) []const Field {
     return switch (kind) {
         .texture => &texture_fields,
         .model => &model_fields,
         .sound => &sound_fields,
-        .font => &.{},
     };
 }
 

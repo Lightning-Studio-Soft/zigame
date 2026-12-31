@@ -1624,7 +1624,6 @@ pub const ChatPane = struct {
     pub const planFirstOn = chat_composer.planFirstOn;
     const drawAgentPicker = chat_model_picker.drawAgentPicker;
     pub const historyIcon = chat_history_strip.historyIcon;
-    const pointerOver = chat_history_strip.pointerOver;
     pub const drawUndoRedo = chat_history_strip.drawUndoRedo;
     const drawStripDivider = chat_history_strip.drawStripDivider;
     pub const drawThumbnail = chat_history_strip.drawThumbnail;

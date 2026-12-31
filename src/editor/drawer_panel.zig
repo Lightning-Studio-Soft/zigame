@@ -433,8 +433,7 @@ const CardRows = struct {
 
 /// The entity shows a file with import settings: the import card is drawn.
 pub fn hasImportCard(session: *Session, entity: Entity) bool {
-    const asset = import_card.assetOf(&session.world, entity) orelse return false;
-    return import_card.fieldsFor(asset.kind).len > 0;
+    return import_card.assetOf(&session.world, entity) != null;
 }
 
 /// **Measure the primary entity against its prefab**, for this frame's
