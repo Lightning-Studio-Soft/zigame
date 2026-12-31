@@ -451,14 +451,16 @@ fn wallLight(live: *Live, picture: []const u8, aside: f32, up: f32, along: f32) 
 
 /// How light a wall is from `place` on, four centimetres along `across` and two up.
 fn placeLight(live: *Live, picture: []const u8, place: [3]f32, across: [3]f32) f64 {
-    const seen = zm.mul(live.from.viewMatrix(), live.from.projectionMatrix(@as(f32, width) / height));
+    const columns: f32 = @floatFromInt(live.target.width);
+    const rows: f32 = @floatFromInt(live.target.height);
+    const seen = zm.mul(live.from.viewMatrix(), live.from.projectionMatrix(columns / rows));
     var light: f64 = 0;
     for (0..4) |beside| for (0..4) |over| {
         const along = 0.01 * @as(f32, @floatFromInt(beside));
         const at = zm.mul(math.vec4(place[0] + across[0] * along, place[1] + 0.006 * @as(f32, @floatFromInt(over)), place[2] + across[2] * along, 1), seen);
-        const x: usize = @intFromFloat((at[0] / at[3] * 0.5 + 0.5) * width);
-        const y: usize = @intFromFloat((0.5 - at[1] / at[3] * 0.5) * height);
-        for (picture[(y * width + x) * 4 ..][0..3]) |lane| light += @as(f64, @floatFromInt(lane)) / (4 * 4 * 3);
+        const x: usize = @intFromFloat((at[0] / at[3] * 0.5 + 0.5) * columns);
+        const y: usize = @intFromFloat((0.5 - at[1] / at[3] * 0.5) * rows);
+        for (picture[(y * live.target.width + x) * 4 ..][0..3]) |lane| light += @as(f64, @floatFromInt(lane)) / (4 * 4 * 3);
     };
     return light;
 }

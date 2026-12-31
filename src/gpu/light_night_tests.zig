@@ -864,21 +864,21 @@ test "light_night: flames that flicker throw no patches of their light on the wa
     try testing.expect(!bad);
 }
 
-test "light_night: beside_torch: a wall two or three steps from a torch changes evenly for who walks up to it" {
+test "light_night: beside_torch: a pillar two steps from a torch changes evenly for who walks past it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
-    // The last torch hangs two metres before the end wall. What the coarse probes have too much of there goes as soon as a place is close to the
-    // flame by the steps of both levels, mixed: where that began, a third of the light went at once.
-    const wall = comptime places: {
+    // Its face looks at the torch, 1.8 metres away. That is close by the steps of the wider level and not by those of the finest: while one takes
+    // over from the other the rays did too little for it, and what the wider one has too much of so near to a flame ran over the stone as a pale band.
+    const face = comptime places: {
         var all: [6][3]f32 = undefined;
-        for (&all, 0..) |*place, index| place.* = .{ -2 + 0.28 * @as(f32, @floatFromInt(index)), 1.7, -12 };
+        for (&all, 0..) |*place, index| place.* = .{ -2.34 + 0.05 * @as(f32, @floatFromInt(index)), 1.3 + 0.15 * @as(f32, @floatFromInt(index)), -3.8 };
         break :places all;
     };
     var good = true;
     for ([_]Quality{ .low, .medium }) |quality| {
         const hall: Night = try .hall(quality);
         defer hall.live.deinit();
-        const has = try shelf.walks(hall.live, .{ 0.4, 1.65, -1.5 }, .{ 0.4, 1.65, -8 }, 0, wall, .{ 1, 0, 0 });
-        const said = "`{t}`, up to a wall beside a torch: changes by {d:.1} of 255 at most in a picture and {d:.1} within a tenth of a second, {d:.2} m on the way; {d:.0} to {d:.0}\n";
+        const has = try shelf.walks(hall.live, .{ -0.4, 1.65, 7.5 }, .{ -0.4, 1.65, 0 }, 0, face, .{ 1, 0, 0 });
+        const said = "`{t}`, past a pillar beside a torch: changes by {d:.1} of 255 at most in a picture and {d:.1} within a tenth of a second, {d:.2} m on the way; {d:.0} to {d:.0}\n";
         const told = .{ quality, has.picture, has.tenth, has.where, has.darkest, has.lightest };
         lab.say(said, told);
         if (has.tenth < 12 and has.darkest > 20) continue;

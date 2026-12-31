@@ -231,8 +231,6 @@ fn probe_far_unlike(place: vec3<f32>, normal: vec3<f32>) -> f32 {
 // How many steps of the probes from something that glows a place asks it itself: all of its light as far as the first, none from
 // the second on.
 const PROBE_FAR_BESIDE: vec2<f32> = vec2<f32>(1.0, 2.0);
-// Where a fifth of it is asked for, two grids that share the place lose all that each of them should (`probe_far_beside_keeps`).
-const PROBE_FAR_BESIDE_BEGINS: f32 = 5.0;
 // A square of eight by eight texels notes which things those are, a bit each. Where there are more of them than bits one stands for
 // several.
 const PROBE_FAR_BESIDES: u32 = 1024u;
@@ -344,12 +342,14 @@ fn probe_far_beside(place: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
             between = between || (within > 0.002 && within < 0.998);
         }
         let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / step);
-        if (between && near.x > 0.0) {
-            // Bit by bit: by its own steps the wider level is close to it a little farther out than by the mixed ones, and the wall had an edge.
-            keeps = mix(1.0, probe_far_beside_keeps(place, normal, nearest, last, near.x), saturate(near.x * PROBE_FAR_BESIDE_BEGINS));
+        if (between && nearest.x < PROBE_FAR_BESIDE.y * probe_far_beside_step()) {
+            // ⚠ Also where the rays have no share any more by the mixed steps: the wider level still has a part of the place then, and its light is much
+            // too strong so near to a flame. A pale band ran over the pillar beside a torch for who walked past, 15 of 255 within a tenth of a second.
+            keeps = probe_far_beside_keeps(place, normal, nearest, last, near.x);
         }
-        // One that is close to both has the lit one's, and says no number that means a dark one.
-        close = select(min(near.y, PROBE_FAR_BESIDE_DARK), max(near.x, PROBE_FAR_BESIDE_DARK + 1.0 / 255.0), near.x > 0.0);
+        // One that is close to both has the lit one's, and says no number that means a dark one. What only loses something is close by the least
+        // there is: who asks no ray isn't shown with less.
+        close = select(min(near.y, PROBE_FAR_BESIDE_DARK), max(near.x, PROBE_FAR_BESIDE_DARK + 1.0 / 255.0), near.x > 0.0 || keeps < 0.996);
     }
     return vec2<f32>(close, keeps);
 }
