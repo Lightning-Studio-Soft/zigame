@@ -113,13 +113,12 @@ pub const EnvUniforms = extern struct {
     /// none, `.y` how many pixels a texel of it is wide and high, `.z` the brightest that a probe may say it is
     /// around, `.w` how many times four numbers the scene's lamps have (`gpu/lamp_numbers.zig`), 0 where toon surfaces ask nothing.
     probe_toon: [4]f32 = @splat(0),
-    /// The part of the finest level that surfaces ask for who stands: `.xyz` its middle.
-    probe_rest: [4]f32 = @splat(0),
-    /// `.xyz` how far that reaches from there, in the level's steps, `.w` 0 for who stands and 1 for who walks.
-    probe_reach: [4]f32 = @splat(0),
-    /// The part of it for who walks: `.xyz` its middle and how far it reaches from there. It is narrower where the level lags behind them.
-    probe_walk: [4]f32 = @splat(0),
-    probe_walk_reach: [4]f32 = @splat(0),
+    /// `.xyz` where the finest level has its ends, in the world: the lower along each axis, and the upper.
+    probe_ends_low: [4]f32 = @splat(0),
+    probe_ends_high: [4]f32 = @splat(0),
+    /// `.xyz` how much more of it each metre inward has, from 0 there to 1.
+    probe_rises_low: [4]f32 = @splat(0),
+    probe_rises_high: [4]f32 = @splat(0),
 };
 
 comptime {

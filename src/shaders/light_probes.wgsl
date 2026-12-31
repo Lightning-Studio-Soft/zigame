@@ -61,14 +61,6 @@ const PROBE_BESIDE: f32 = 0.2;
 // How far behind what hides it from a probe a surface is, in steps, where the light
 // that probe has begins to count as that of the wall's other side, and where it does.
 const PROBE_HIDDEN: vec2<f32> = vec2<f32>(0.1, 0.2);
-// For who walks the finest level gives way to the next over this part of its width, from its edge on. For who stands (`probe_rest`) it does
-// so over a single step, and every other does. Finer probes see a place better and count several times as much (`PROBE_LEVEL_HEARD`): over
-// one step, half of all that changes there had changed on a hand's breadth, and a dark patch came in a third of a second for who walks.
-// ⚠ Not so up and down: a level is half as high as it is wide, and at `low` a room's ceiling would have next to nothing of the finest. Nor
-// for the wider ones: past them it is rays that light a place, and few of those find much of many lamps.
-const PROBE_FADE: f32 = 0.125;
-// And over so many steps for who stands.
-const PROBE_FADE_AT_REST: f32 = 0.8;
 // A surface that none of the eight surely sees asks again from nearer to who looks at it, so
 // many steps on the way there, and the last of them only where the others find nothing sure.
 // That way is free, or it wouldn't be seen, so no wall lies between them. What the first
@@ -291,11 +283,12 @@ fn probe_within(level: f32, position: vec3<f32>) -> f32 {
     if (level > 0.0) {
         return saturate(probe_left(level, position));
     }
-    // Who stands has more of it than who walks. Where each of the two ends is told: `reachOut` in light_probes.zig.
-    let rests = env.probe_reach.xyz - abs(position - env.probe_rest.xyz) / env.probe_levels[0].w;
-    let walks = env.probe_walk_reach.xyz - abs(position - env.probe_walk.xyz) / env.probe_levels[0].w;
-    let shares = saturate(vec2<f32>(min(min(rests.x, rests.y), rests.z) / PROBE_FADE_AT_REST, min(min(walks.x, walks.z) / (PROBE_FADE * env.probe_size.x), walks.y)));
-    return mix(shares.x, shares.y, env.probe_reach.w);
+    // The finest has ends of its own, on each side one. Where: `moveEnds` in light_probes.zig.
+    let inside = min((position - env.probe_ends_low.xyz) * env.probe_rises_low.xyz, (env.probe_ends_high.xyz - position) * env.probe_rises_high.xyz);
+    let within = saturate(min(min(inside.x, inside.y), inside.z));
+    // ⚠ Its share grows with the square. One of its probes counts up to nine times as much as one of the next level's: of a share that grew evenly
+    // the first twentieth took over a quarter of the light, and the wall beside a sofa went dark at a stroke once it came in.
+    return within * within;
 }
 
 // How far a place is past the last level, 0 to 1. The place alone tells it, before anybody asks: where it is past at all the
@@ -311,7 +304,7 @@ fn probe_last_place(level: f32, position: vec3<f32>) -> vec3<f32> {
     let step = env.probe_levels[0].w * exp2(level);
     let far = (env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w) * step;
     if (level < 1.0) {
-        // Of the finest all that is there: who stands has it.
+        // Of the finest all that is there, wherever its ends are.
         let middle = env.probe_origin.xyz + (PROBE_SHIFT + env.probe_levels[0].xyz + (env.probe_size.xyz - 1.0) * 0.5) * step;
         return clamp(position, middle - (env.probe_size.xyz * 0.5 - PROBE_EDGE) * step, middle + (env.probe_size.xyz * 0.5 - PROBE_EDGE) * step);
     }
@@ -324,7 +317,9 @@ fn probe_way_in(level: f32, position: vec3<f32>, back: vec3<f32>) -> vec3<f32> {
     let far = env.probe_size.xyz * PROBE_ON_WAY * (env.probe_levels[0].w * exp2(level));
     let off = position - middle;
     let ways = (abs(off) - far) / max(-sign(off) * back, vec3<f32>(1.0e-6));
-    return clamp(position + back * saturate(max(max(ways.x, ways.y), ways.z)), middle - far, middle + far);
+    let way_in = clamp(position + back * saturate(max(max(ways.x, ways.y), ways.z)), middle - far, middle + far);
+    // The finest may lie farther ahead than that, and has less behind who looks.
+    return select(way_in, probe_last_place(0.0, way_in), level < 1.0);
 }
 
 fn probe_hash(value: u32) -> u32 {

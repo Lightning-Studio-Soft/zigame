@@ -1134,7 +1134,6 @@ fn learnFor(renderer: *WorldRenderer, field: *Field, arena: Allocator, world: *c
     if (!still) try field.notice(world, self.eye, uniforms);
     if (whole) try scene.commitWhole() else try scene.commit();
     if (!still) field.react();
-    field.probes.between = @min(passedSince(field.pictured, renderer.frame_time), 0.1);
     const shot = WorldRenderer.shotOf(world);
     if (shot != field.shot) field.probes.cut = true;
     field.shot = shot;

@@ -694,6 +694,43 @@ test "light_shelf: takes_over: where finer probes take over no wall gets lighter
     try testing.expect(good);
 }
 
+test "light_shelf: goes_back: who walks backwards from a wall and then stands sees its light stay as it was" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Whoever walked had less of the finest probes than whoever stood. So a wall that far away changed on their way there, and back within a
+    // second and a half while they stood.
+    const sill = comptime places: {
+        var all: [6][3]f32 = undefined;
+        for (&all, 0..) |*place, index| place.* = .{ 2.2, 0.82, -0.3 + 0.18 * @as(f32, @floatFromInt(index)) };
+        break :places all;
+    };
+    var good = true;
+    for ([_]struct { Quality, f32 }{ .{ .low, 6.1 }, .{ .medium, 5.8 }, .{ .high, 4.8 } }) |walk| {
+        const quality, const far = walk;
+        const live = try longRoom(quality);
+        defer live.deinit();
+        const has = try walks(live, .{ 2.2 - 3.2, 1.5, 0.2 }, .{ 2.2 - far, 1.5, 0.2 }, 0, sill, .{ 0, 0, 1 });
+        var first: [sill.len]f64 = undefined;
+        var stands: f64 = 0;
+        for (0..150) |picture| {
+            if (picture != 0) try live.frames(1);
+            const shown = try live.shown();
+            defer allocator.free(shown);
+            for (&first, sill) |*was, place| {
+                const light = placeLight(live, shown, place, .{ 0, 0, 1 });
+                if (picture == 0) was.* = light;
+                stands = @max(stands, @abs(light - was.*));
+            }
+        }
+        const said = "`{t}`, {d:.1} m backwards from a window's wall: {d:.0} to {d:.0} of 255 on the way, and {d:.1} more or less while they stand\n";
+        const told = .{ quality, far, has.darkest, has.lightest, stands };
+        lab.say(said, told);
+        if (stands < 5) continue;
+        std.debug.print(said, told);
+        good = false;
+    }
+    try testing.expect(good);
+}
+
 test "light_shelf: by day no compartment of a shelf stands out from those beside it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     try testing.expect(try compartmentsAreEven(true));

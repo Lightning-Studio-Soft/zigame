@@ -4979,24 +4979,26 @@ the camera's side of it. It takes the eight probes around the point, each by how
   them far off in the sun brings the day into a shed, but at least a fifth of what the surest has
   (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
   claim, or the day comes under a low stage. So it is in the picture; a ray takes all grids in one sum.
-- **The finest grid takes over at the pace somebody walks.** For them its share grows evenly across the last eighth of its width
-  (`PROBE_FADE`). Across less than half as much, half of all that changes had changed within a hand's breadth, and the wall beside a sofa
-  went dark in a third of a second. Up and down it is one step, for a grid is half as high as it is wide, and at `low` a ceiling would
-  have next to nothing of the finest. ⚠ Not wider than it has to be: the next grid is surely right less often, and each place that asks
-  it costs more.
-  - ⚠ A grid moves a whole step at once, so while somebody walks surfaces ask no more of the finest than it has wherever it lies
-    (`LightProbes.describe`). When it had more while it was ahead it had to give those rows up again before it moved, and its edge ran
-    over the walls ten times as fast as who walked by.
-  - Who stands has all of it, up to where it ends (`probe_rest`, `probe_reach`): it knows what a door seven metres away does sooner than
-    the next grid, and the gap over a cupboard five metres away was 42 of 255 too light with that one's light. Over their first two steps
-    somebody who sets off passes from this part to the one for who walks, and within a second and a half of standing back
-    (`LightProbes.passOver`). A camera that shakes by a hand's breadth or two doesn't walk (`nods`).
-  - ⚠ One rule holds for every end of the two parts: none that somebody sees runs faster over a wall than they walk, however they move and
-    however often a picture comes. So the ends for who stands stay where they are in the world while they pass over, and the grid moves
-    only once nobody asks for what it loses, unless that lies behind who looks. For who is too slow to pass over by walking, or stands
-    again, it goes by the time. When the grid moved sooner its end jumped by up to four metres for who went backwards slowly, aside or
-    down on their knees. The price: whoever sets off aside has 2 m less of it at `low` on the side they go to, 1.5 m at `medium` and
-    1.1 m at `high`, for some seconds, for its end catches up only a tenth faster than they go (`LightProbes.reachOut`).
+- **The finest grid takes over at the pace somebody walks.** On each side it has an end of its own (`probe_ends_low`, `probe_ends_high`), and
+  its share grows from there inward, across an eighth of its width. Across less than half as much, half of all that changes had
+  changed within a hand's breadth, and the wall beside a sofa went dark in a third of a second. Up and down it is one step, for a grid is
+  half as high as it is wide, and at `low` a ceiling would have next to nothing of the finest. ⚠ Not wider than it has to be: the next grid
+  is surely right less often, and each place that asks it costs more. How the ends move: `LightProbes.moveEnds`.
+  - ⚠ The share grows with the square, not evenly: one of its probes counts up to nine times as much as one of the next grid's, and of an even
+    share the first twentieth took over a quarter of the light. The wall beside that sofa changed by 25 of 255 within a tenth of a second.
+  - **They stay where they are in the world**, so a place that has the finer light keeps it. Who comes from nowhere, or to another shot, has
+    all that is there, down to the last step: it knows what a door seven metres away does sooner than the next grid, and the gap over a
+    cupboard five metres away was 42 of 255 too light with that one's light. When this went back to a narrower part for whoever sets off,
+    and out again once they stood, the wall behind a plant six metres away got lighter by 36 for who walked away from it, and dark again
+    while they stood there.
+  - ⚠ An end moves only while somebody walks, along with them, and half as fast again at most while it catches up; the slower the steeper it
+    is. So however they move and however often a picture comes, no place comes in or goes out much faster than who walks up to it would see.
+    It never goes by the time: for who stands nothing moves. A camera that shakes by a hand's breadth or two doesn't walk (`nods`).
+  - ⚠ The grid moves a whole step at once, and only once nobody asks for what it gives up there, unless that lies behind who looks. When it
+    moved sooner its end jumped by up to four metres for who went backwards slowly, aside or down on their knees.
+  - **It stays behind for who goes away from what they look at** (`stays`), up to three steps more than it has to, and half as much for who
+    goes aside: a camera before a figure that runs towards it does nothing else. What it lacks on the other side meanwhile lies behind them.
+    Whoever turns right round there has as much of it as always again after some eight steps of the grid.
   - ⚠ In the picture of the light each texel in between asks both grids. Asking one of the two, by its place among the sixteen that share their
     light, is cheaper, but what they find only adds up where all sixteen lie on one surface and none has its light from the picture before: a
     strip of floor before a post was off by 11 of 255, and the wall beside a sofa changed by 9 within a tenth of a second for who sets off
