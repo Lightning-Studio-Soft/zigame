@@ -150,8 +150,9 @@ field:
   rows ("Drawing"; the state digest skips them).
 
 `spawn_at_start` units are spawned in a disc of `spawn_radius` around the entity when the
-crowd is made — at load, so the stopped preview shows them before Play. Everything else is
-spawned and killed through the doors below.
+crowd is made — at load, so the stopped preview shows them before Play, each on the ground its
+first step puts it on (`Simulation.drawnUnits`; until that step the rows have the entity's height,
+as in the recordings made with 1.0). Everything else is spawned and killed through the doors below.
 
 ### Flow fields
 
@@ -364,6 +365,10 @@ no file changes and no checkpoint is made, so they have no CLI door (a CLI proce
 running crowd to reach) — `crowd_spawn` and `crowd_damage` are mutating tools a read-only turn
 refuses, `crowd_stats` and `crowd_query` are not. The component itself is edited like any
 other: the drawer's sliders, `set_component`, `zigame scene set`.
+
+**Before a crowd's first step** `crowd_query`, `crowd_damage` and the Lua rows answer with the
+entity's height (0 where that is lower), not with the ground a unit is drawn on, and a sphere
+counts height too: one around a unit seen on a hill finds nothing until the crowd has stepped.
 
 Seeing it: the **`flow_field` debug-draw layer** ([EDITOR] → "Debug draw") draws
 each crowd's region as a dashed rectangle and its field cell by cell on the cell's own top — a
