@@ -17,6 +17,13 @@ Linux and macOS. The bar for a game made with it: `docs/GAME_QUALITY.md`. How to
    **A change is checked with the tests near it** (`-Dtest-filter`, `tools/graph tests <file>`), also
    before its pull request. The whole suite (`test:all` without a filter, `tools/verify.sh`) runs
    before a release only, and every night on `main`.
+   **A change needs a new test when you can break it and every test stays green**: try it, break the
+   line you wrote and run the tests near it. When one fails, that test holds it already; when one
+   comes close, give it a row more (a case in its table, a line in its loop) rather than a test of its
+   own with the same set-up. A test asks one question that a person would ask, waits for no more frames
+   than the answer needs, and draws only where it reads a pixel: a picture for a person to look at is
+   made when it is asked for (`ZIGAME_UI_SHOTS=1`). Its comment is two lines at most: what goes wrong
+   without it, if its name does not say so already. How it was found belongs in the pull request.
 2. **Never commit or push without the go-ahead of the person you work for**; commit by explicit path.
    **Every change reaches `main` through a pull request**: branch from `main`, push the branch, open
    the pull request (CONTRIBUTING.md → "Send a pull request"); never push to `main` directly, and never
