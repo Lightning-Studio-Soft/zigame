@@ -5404,7 +5404,9 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
    Nearer than the wide grids (`PROBE_FAR_WIDE_STEP`) one of four groups of texels looks in a picture, up from the way
    only where something is over it, and what they saw lasts five times as long (`PROBE_FAR_NEAR_LASTS`). What wasn't in
    the picture before looks at once. ⚠ Whole groups rest, not texels here and there: a graphics card is through with a
-   group when its last ray is, and half as many rays in every group saved next to nothing.
+   group when its last ray is, and half as many rays in every group saved next to nothing. ⚠ What comes out from behind
+   something while its group rests counts as standing in the open until then. Left out it had the probes' light, and a dark
+   wall that came into view beside a lit garage had a bright fleck for a picture.
 2. **`light_far_pick`** puts on a list what is sheltered and seen from outdoors, and every wall that is: a lit room next
    to it lights the probes there. Past the last probe that is all that looks at anything but the sky: the ground a wall
    faces may lie in its shade, and the sky's light doesn't know. Open ground stays as it is, and past the last probe it
@@ -5568,6 +5570,9 @@ is the same as if every texel asked**, and four things see to that:
   each time, the light ran from row to row: at 60 degrees a second the floor behind a door went from 32 to 47 of 255, and
   took three seconds to come back. Between two rows the light goes the way it comes and leaves there, and never past either:
   a sharper curve made that floor too dark. Where one of the four shows something else, two have to do.
+- ⚠ **One that doesn't ask has what the nearest one beside it found** (`probe_far_beside_on`), of those that show its surface.
+  The first that did was the next one of the row, and along a wall seen from the side that is metres farther on, too far to
+  count: the wall beside a lit garage had the garage's light in a line a texel wide, also where every texel asks.
 - **What glows is asked directly, as a lamp is** (`probe_far_ask`). Few rays meet a small panel by chance. The wall it lights
   had blotches that drifted, and was as bright as day where a ray had met it, just after it came into view. So each place
   sends a ray to a point of one thing that glows, chosen by how much it could bring there, on a side that is seen from
