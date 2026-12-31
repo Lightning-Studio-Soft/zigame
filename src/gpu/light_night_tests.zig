@@ -12,6 +12,7 @@ const Transform = @import("../math/transform.zig").Transform;
 const Live = @import("light_follow_tests.zig").Live;
 const probes_tests = @import("light_probes_tests.zig");
 const lab = support.lab;
+const shelf = @import("light_shelf_tests.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -861,6 +862,30 @@ test "light_night: flames that flicker throw no patches of their light on the wa
         if (try dungeon.patches(quality, "flames in a dungeon", &dungeon.heads, 24, 10)) bad = true;
     }
     try testing.expect(!bad);
+}
+
+test "light_night: beside_torch: a wall two or three steps from a torch changes evenly for who walks up to it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // The last torch hangs two metres before the end wall. What the coarse probes have too much of there goes as soon as a place is close to the
+    // flame by the steps of both levels, mixed: where that began, a third of the light went at once.
+    const wall = comptime places: {
+        var all: [6][3]f32 = undefined;
+        for (&all, 0..) |*place, index| place.* = .{ -2 + 0.28 * @as(f32, @floatFromInt(index)), 1.7, -12 };
+        break :places all;
+    };
+    var good = true;
+    for ([_]Quality{ .low, .medium }) |quality| {
+        const hall: Night = try .hall(quality);
+        defer hall.live.deinit();
+        const has = try shelf.walks(hall.live, .{ 0.4, 1.65, -1.5 }, .{ 0.4, 1.65, -8 }, 0, wall, .{ 1, 0, 0 });
+        const said = "`{t}`, up to a wall beside a torch: changes by {d:.1} of 255 at most in a picture and {d:.1} within a tenth of a second, {d:.2} m on the way; {d:.0} to {d:.0}\n";
+        const told = .{ quality, has.picture, has.tenth, has.where, has.darkest, has.lightest };
+        lab.say(said, told);
+        if (has.tenth < 12 and has.darkest > 20) continue;
+        std.debug.print(said, told);
+        good = false;
+    }
+    try testing.expect(good);
 }
 
 test "light_night: who walks through a hall by torches sees the light that who stands there sees" {

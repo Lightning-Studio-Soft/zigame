@@ -1608,9 +1608,6 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     let reach = PROBE_FAR_REACH * probe_far_wide(own.line);
     // Close to something that glows what the probes have is what is wrong: a few rays are enough to say so.
     let is_close = probe_far_is_close(first.x);
-    if (is_close && !thin) {
-        own.light = vec4<f32>(own.light.rgb * (f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0), own.light.w);
-    }
     let lit = select(probe_far_lit_by_few(own.light.rgb, place), 0.0, is_close);
     // Seen from indoors all are counted that are remembered: fewer said too little of an end wall four times too light.
     let within = probe_far_within(first.x);
@@ -1648,6 +1645,10 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // probe, and the sky would light a pixel of a dark tunnel.
     let borrows = within && light.w <= 0.0 && mine.w > 0.0;
     let found = select(light.rgb / max(light.w, 1.0e-20), mine.rgb, borrows);
+    // Beside a flame less of what the probes say stays. ⚠ Only once a ray has found something: a texel would be black for a picture.
+    if (is_close && !thin && light.w > 0.0) {
+        own.light = vec4<f32>(own.light.rgb * (f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0), own.light.w);
+    }
     own.light = probe_far_kept(own.light, told.keeps);
     // What nobody has found anything for yet has what the probes know, as if they knew all of it: below, the share that they don't know goes
     // by what rays found, and here that is nothing: it would be too dark for a picture. One that has its light from the picture before keeps that.

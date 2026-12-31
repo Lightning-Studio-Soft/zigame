@@ -231,6 +231,8 @@ fn probe_far_unlike(place: vec3<f32>, normal: vec3<f32>) -> f32 {
 // How many steps of the probes from something that glows a place asks it itself: all of its light as far as the first, none from
 // the second on.
 const PROBE_FAR_BESIDE: vec2<f32> = vec2<f32>(1.0, 2.0);
+// Where a fifth of it is asked for, two grids that share the place lose all that each of them should (`probe_far_beside_keeps`).
+const PROBE_FAR_BESIDE_BEGINS: f32 = 5.0;
 // A square of eight by eight texels notes which things those are, a bit each. Where there are more of them than bits one stands for
 // several.
 const PROBE_FAR_BESIDES: u32 = 1024u;
@@ -288,7 +290,8 @@ fn probe_far_beside_keeps(place: vec3<f32>, normal: vec3<f32>, nearest: vec2<f32
     var should = 0.0;
     for (var level = 0.0; level <= last && left > 0.01; level += 1.0) {
         let share = left * select(probe_within(level, place), 1.0, level == last);
-        if (share <= 0.0) {
+        // ⚠ Not `<= 0.0`: Direct3D 12's old compiler may take it that a number held to 0 and 1 is never quite either.
+        if (share < 1.0e-6) {
             continue;
         }
         left -= share;
@@ -300,12 +303,12 @@ fn probe_far_beside_keeps(place: vec3<f32>, normal: vec3<f32>, nearest: vec2<f32
             let own_at = vec2<f32>(probe.slot.x + env.probe_size.x * probe.slot.y, probe.slot.z + env.probe_size.z * level) * PROBE_LIGHT_TEXELS * texel;
             sum += vec2<f32>(probe_far_bright(probe_lit(at_normal + own_at).rgb), 1.0) * (probe.says * max(probe.sees * probe.sees * probe.sees * probe.surely, 1.0e-6));
         }
-        let light = share * sum.x / max(sum.y, 1.0e-20);
+        let light = sum.x / max(sum.y, 1.0e-20);
         let near = probe_far_beside_near(nearest, level).x;
-        all += light;
-        stays += light * (1.0 - near);
+        all += share * light;
+        stays += share * light * (1.0 - near);
         should += share * near;
-        finest = select(finest, light / share, finest < 0.0);
+        finest = select(finest, light, finest < 0.0);
     }
     return clamp((stays + (should - close) * finest) / max(all * (1.0 - close), 1.0e-20), 0.0, 1.0);
 }
@@ -342,7 +345,8 @@ fn probe_far_beside(place: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         }
         let near = 1.0 - smoothstep(vec2<f32>(PROBE_FAR_BESIDE.x), vec2<f32>(PROBE_FAR_BESIDE.y), nearest / step);
         if (between && near.x > 0.0) {
-            keeps = probe_far_beside_keeps(place, normal, nearest, last, near.x);
+            // Bit by bit: by its own steps the wider level is close to it a little farther out than by the mixed ones, and the wall had an edge.
+            keeps = mix(1.0, probe_far_beside_keeps(place, normal, nearest, last, near.x), saturate(near.x * PROBE_FAR_BESIDE_BEGINS));
         }
         // One that is close to both has the lit one's, and says no number that means a dark one.
         close = select(min(near.y, PROBE_FAR_BESIDE_DARK), max(near.x, PROBE_FAR_BESIDE_DARK + 1.0 / 255.0), near.x > 0.0);
