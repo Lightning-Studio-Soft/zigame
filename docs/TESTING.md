@@ -3561,7 +3561,7 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   they take over an hour, more than that run has, and the nightly run has them. Each of their steps says
   its name and its time, and one that isn't done after 30 minutes ends the test with its name.
   The nightly run runs all of the tier there in ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
-  `-f windows_full=true`. Five of them run at once, after the core tier's jobs on Windows, and the night ends with the last. A file is never split, so a job takes at least as long as its heaviest one
+  `-f windows_full=true`. Five of them run at once, and the night ends with the last. A file is never split, so a job takes at least as long as its heaviest one
   (`tools/test_runner/slow-tests-warp.tsv` has them in order).
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
   machine's cores); the nightly Windows jobs pass `-j3`, since four shards at once on WARP ran a
