@@ -65,12 +65,15 @@ test "Steam loader: absent runtime leaves the game playable and explains why to 
     defer client.stop(session);
     try checkLua(session, "zigame.net.steam().ready", "false");
     try checkLua(session, "zigame.net.steam().reason", "\"The Steam runtime is missing or cannot be loaded\"");
+    var line: [1024]u8 = undefined;
+    try strings("The Steam runtime is missing or cannot be loaded. Continuing offline.", @import("../util/log.zig").last.take(&line));
     try session.ops().setPlayState(.playing);
     for (0..4) |_| {
         client.pump();
         _ = session.advance(1.0 / 60.0);
     }
     try equal(4, session.frame);
+    try strings("", @import("../util/log.zig").last.take(&line));
 }
 
 test "Steam loader: trust covers the library bytes and a replacement asks again" {

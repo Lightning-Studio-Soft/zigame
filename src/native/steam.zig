@@ -84,7 +84,7 @@ pub const Client = struct {
             var clean: [1024]u8 = undefined;
             const detail = std.mem.trim(u8, clean[0..copyText(&clean, &message)], " .");
             if (detail.len == 0) {
-                log.info("{s}. Continuing offline.", .{reason});
+                log.warn("{s}. Continuing offline.", .{reason});
             } else {
                 log.warn("{s}. {s}. Continuing offline.", .{ reason, detail });
             }
