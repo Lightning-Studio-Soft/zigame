@@ -746,6 +746,117 @@ test "impostors: a card casts its unit's shadow, about the mesh's size, under a 
     }
 }
 
+/// How much of a picture the sun's shadows take: of the pixels that show a figure,
+/// and of the ground between them; and how light the figures are without.
+const InShadow = struct {
+    figures: f64,
+    ground: f64,
+    light: f64,
+
+    /// Of `cast` against `lit`, the same without shadows; `empty` has nobody in it.
+    fn of(empty: []const u8, lit: []const u8, cast: []const u8) InShadow {
+        var seen = [2]f64{ 0, 0 };
+        var dark = [2]f64{ 0, 0 };
+        var light: f64 = 0;
+        var index: usize = 0;
+        while (index < lit.len) : (index += 4) {
+            var apart: u32 = 0;
+            for (0..3) |channel| apart += @abs(@as(i32, lit[index + channel]) - empty[index + channel]);
+            const what: usize = if (apart > 24) 0 else 1;
+            seen[what] += 1;
+            if (what == 0) light += lumaAt(lit, index);
+            if (lumaAt(cast, index) < 0.7 * lumaAt(lit, index)) dark[what] += 1;
+        }
+        return .{ .figures = dark[0] / @max(seen[0], 1), .ground = dark[1] / @max(seen[1], 1), .light = light / @max(seen[0], 1) };
+    }
+
+    fn lumaAt(pixels: []const u8, index: usize) f32 {
+        return lumaOf(.{ @floatFromInt(pixels[index]), @floatFromInt(pixels[index + 1]), @floatFromInt(pixels[index + 2]) });
+    }
+};
+
+test "impostors: a crowd of figures seen from above throws the figures' shadows from its cards and its mid level, and its cards are no darker than its models" {
+    // Each threw its whole box: past the distance the cards begin at, the ground
+    // under a crowd turned dark, and a quarter of the cards stood in the boxes of
+    // their neighbours. A shape that fills its box, as in the test above, shows
+    // nothing of it.
+    const device = try headless.sharedDevice();
+    var dir = try AssetDir.init("fox.glb", @embedFile("../assets/fixtures/Fox.glb"));
+    defer dir.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(dir.root());
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(-3, 12, 12), math.vec3(-3, 0, 0));
+    const wide: u32 = 480;
+    const tall: u32 = 360;
+
+    const Drawn = enum { models, cards, mid_level };
+    var shares: [3]InShadow = undefined;
+    for (std.enums.values(Drawn), &shares) |drawn, *share| {
+        var pictures: [3][]u8 = undefined;
+        var made: usize = 0;
+        defer for (pictures[0..made]) |picture| allocator.free(picture);
+        // Nobody; the crowd with a sun that casts nothing; the crowd and its shadows.
+        for ([_]u32{ 0, 90, 90 }, [_]bool{ false, false, true }) |count, casting| {
+            var scene = try Scene.initSpread(count, 6, "orange");
+            defer scene.deinit();
+            const ground = scene.world.entitiesWith(components.MeshRenderer)[0];
+            scene.world.getComponentMut(ground, components.MeshRenderer).?.setMaterial("white");
+            scene.world.getComponentMut(ground, Transform).?.scale = math.vec3(3, 1, 3);
+            const sun = scene.world.entitiesWith(components.LightComponent)[0];
+            scene.world.getComponentMut(sun, components.LightComponent).?.cast_shadows = casting;
+            // From the side and 45 degrees up.
+            scene.world.getComponentMut(sun, Transform).?.rotation = math.qmul(math.quatFromNormAxisAngle(math.vec3(1, 0, 0), -0.8), math.quatFromNormAxisAngle(math.vec3(0, 1, 0), 1.1));
+            const settings = scene.world.getComponentMut(scene.swarm, components.Crowd).?;
+            settings.setModel("assets/fox.glb");
+            settings.setWalkClip("Walk");
+            settings.setIdleClip("Walk");
+            switch (drawn) {
+                .models => {},
+                .cards => settings.impostor_distance = 1,
+                // The model itself as its mid level: all that changes are its shadows, past twice this.
+                .mid_level => {
+                    settings.setLodModel("assets/fox.glb");
+                    settings.lod_distance = 1;
+                },
+            }
+            pictures[made] = try headless.renderToPixels(allocator, &renderer, device.instance, &scene.world, camera.camera(), wide, tall, 0, null);
+            made += 1;
+            if (casting) {
+                var name: [32]u8 = undefined;
+                try dumpPng(try std.fmt.bufPrint(&name, "from-above-{t}", .{drawn}), pictures[made - 1], wide, tall);
+                const counts = try renderer.crowd_draw.readCountsNow(device.instance, scene.swarm);
+                try std.testing.expectEqual(drawn != .models, counts.card_shadow[0] > 0);
+            }
+        }
+        share.* = .of(pictures[0], pictures[1], pictures[2]);
+        std.debug.print("crowd from above, {t}: {d:.1} % of the figures and {d:.1} % of the ground in shadow, {d:.1} levels light without\n", .{ drawn, share.figures * 100, share.ground * 100, share.light });
+    }
+    const models = shares[0];
+    try std.testing.expect(models.ground > 0.02);
+    for (shares[1..]) |far| {
+        try std.testing.expect(far.ground < models.ground * 1.3);
+        try std.testing.expect(far.ground > models.ground * 0.7);
+        try std.testing.expect(far.figures < models.figures + 0.02);
+        try std.testing.expect(@abs(far.light - models.light) < models.light * 0.04);
+    }
+}
+
+test "impostors: a crowd that grows past the limit throws whole boxes only a good bit past it, and is back in shape under it" {
+    const cap = crowd_draw.cut_shadow_cap;
+    var cuts = true;
+    // Up and down around the limit: always the same shadows.
+    for ([_]u32{ 1, cap, cap + 1, cap - 1, cap + cap / 8, cap - cap / 8, cap + cap / 4 }) |drawn| {
+        cuts = crowd_draw.cutsShadows(cuts, drawn);
+        try std.testing.expect(cuts);
+    }
+    for ([_]u32{ cap + cap / 4 + 1, cap + cap / 8, cap + 1, cap * 20 }) |drawn| {
+        cuts = crowd_draw.cutsShadows(cuts, drawn);
+        try std.testing.expect(!cuts);
+    }
+    try std.testing.expect(crowd_draw.cutsShadows(cuts, cap));
+}
+
 /// What a crowd of twelve units does to the frame under a casting point or
 /// spot light (the sun casts nothing), for one impostor distance: the pixels
 /// it changes against the bare frame with the light casting and not, and its

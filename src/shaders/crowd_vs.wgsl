@@ -167,6 +167,8 @@ struct ImpostorOut {
     // The unit's local axes in the world, to turn the baked normal.
     @location(4) axis_x: vec3<f32>,
     @location(5) axis_z: vec3<f32>,
+    // The middle of the unit's box.
+    @location(6) @interpolate(flat) middle: vec3<f32>,
 };
 
 // The unit's local X and Z axes in the world (unit vectors).
@@ -226,6 +228,7 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32, @builtin(instance_index) inst
     let world = center + (right * corner.x + up * corner.y) * half;
     out.clip_position = scene.view_proj * vec4<f32>(world, 1.0);
     out.world_position = world;
+    out.middle = center;
     out.inside = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
     out.axis_x = axes[0];
     out.axis_z = axes[1];
@@ -239,8 +242,8 @@ fn atlas_sample(yaw: f32, pitch: f32, inside: vec2<f32>) -> vec4<f32> {
 }
 
 // The four cells around the view: each one's normal and coverage, and their
-// blend (the card's normal and coverage). Order: (yaw, pitch), (next yaw,
-// pitch), (yaw, next pitch), (next yaw, next pitch).
+// blend (the card's coverage). Order: (yaw, pitch), (next yaw, pitch), (yaw,
+// next pitch), (next yaw, next pitch).
 struct ImpostorCells {
     samples: array<vec4<f32>, 4>,
     blended: vec4<f32>,
@@ -256,6 +259,17 @@ fn impostor_cells(in: ImpostorOut) -> ImpostorCells {
     let high = mix(cells.samples[2], cells.samples[3], in.weights.x);
     cells.blended = mix(low, high, in.weights.y);
     return cells;
+}
+
+// The unit's own normal at this point of the card: the mean of the cells that
+// cover it, and as short as they disagree. The nearest one's alone would change
+// the light of a whole rank at once, where the view passes the middle of two.
+fn impostor_normal(in: ImpostorOut, cells: ImpostorCells) -> vec3<f32> {
+    let low = vec2<f32>(1.0 - in.weights.x, in.weights.x) * (1.0 - in.weights.y);
+    let high = vec2<f32>(1.0 - in.weights.x, in.weights.x) * in.weights.y;
+    let part = vec4<f32>(low, high) * vec4<f32>(cells.samples[0].a, cells.samples[1].a, cells.samples[2].a, cells.samples[3].a);
+    let sum = cells.samples[0].xyz * part.x + cells.samples[1].xyz * part.y + cells.samples[2].xyz * part.z + cells.samples[3].xyz * part.w;
+    return sum / max(part.x + part.y + part.z + part.w, 1e-3) * 2.0 - 1.0;
 }
 
 // One cell's look at `inside`: albedo + metal, glow + roughness (still
@@ -274,7 +288,7 @@ fn look_sample(yaw: f32, pitch: f32, inside: vec2<f32>) -> array<vec4<f32>, 2> {
 // + roughness. The cell nearest the view alone — two samples, its own
 // coverage from `cells` to divide by — where that cell covers this point;
 // near a silhouette it may not, and then the four cells blended like the
-// normals and divided by the blended coverage. (Blending all four always was
+// coverage and divided by the blended coverage. (Blending all four always was
 // eight samples a fragment, 5.5 ms for a million cards.)
 fn impostor_look(in: ImpostorOut, cells: ImpostorCells) -> array<vec4<f32>, 2> {
     let next_yaw = in.weights.x >= 0.5;
@@ -295,10 +309,33 @@ fn impostor_look(in: ImpostorOut, cells: ImpostorCells) -> array<vec4<f32>, 2> {
     return array<vec4<f32>, 2>(albedo / blended, glow / blended);
 }
 
-fn impostor_surface(in: ImpostorOut, texel: vec4<f32>, look: array<vec4<f32>, 2>) -> VertexOut {
-    let local_normal = texel.xyz * 2.0 - 1.0;
-    let world_normal = normalize(in.axis_x * local_normal.x + vec3<f32>(0.0, local_normal.y, 0.0) + in.axis_z * local_normal.z);
-    var surface = crowd_vertex_out(vec4<f32>(in.world_position, 1.0), world_normal, vec2<f32>(0.5, 0.5));
+// How much of the light on a card is taken to be the sky's: as much as makes
+// people, foxes and cubes under a plain sun as light as their models.
+const IMPOSTOR_SKY: f32 = 0.25;
+
+// Where the light meets what this point of the card shows: on the near side of
+// the ellipsoid that fills the unit's box. The card itself stands in the
+// unit's middle, where a neighbour's shadow falls that never reaches the
+// unit's front: in a crowd seen from above a quarter of the cards were dark.
+// Never outside the box, where a wall may be between it and the unit.
+fn card_place(in: ImpostorOut) -> vec3<f32> {
+    let away = -scene_to_eye(in.world_position);
+    let off = in.world_position - in.middle;
+    let o = vec3<f32>(dot(off, in.axis_x), off.y, dot(off, in.axis_z)) / crowd.box.xyz;
+    let d = vec3<f32>(dot(away, in.axis_x), away.y, dot(away, in.axis_z)) / crowd.box.xyz;
+    let a = dot(d, d);
+    let b = dot(o, d);
+    // Past its edge the nearest point to it on the way there.
+    let within = max(b * b - a * (dot(o, o) - 1.0), 0.0);
+    let near = clamp(o - d * ((b + sqrt(within)) / a), vec3<f32>(-1.0), vec3<f32>(1.0)) * crowd.box.xyz;
+    return in.middle + in.axis_x * near.x + vec3<f32>(0.0, near.y, 0.0) + in.axis_z * near.z;
+}
+
+fn impostor_surface(in: ImpostorOut, cells: ImpostorCells, look: array<vec4<f32>, 2>) -> VertexOut {
+    let local_normal = impostor_normal(in, cells);
+    // Cells that say the opposite of each other leave none: up, then.
+    let world_normal = normalize(in.axis_x * local_normal.x + vec3<f32>(0.0, local_normal.y + 1e-4, 0.0) + in.axis_z * local_normal.z);
+    var surface = crowd_vertex_out(vec4<f32>(card_place(in), 1.0), world_normal, vec2<f32>(0.5, 0.5));
     surface.clip_position = in.clip_position;
     if (crowd.look.x == 1u) {
         surface.material = vec4<f32>(look[0].rgb, crowd.albedo.w);
@@ -307,6 +344,14 @@ fn impostor_surface(in: ImpostorOut, texel: vec4<f32>, look: array<vec4<f32>, 2>
         // blend.
         let compressed = min(look[1].rgb, vec3<f32>(0.999));
         surface.emissive = vec4<f32>(compressed / (vec3<f32>(1.0) - compressed), crowd.emissive.w);
+    }
+    // Four places of the unit lit by one normal, their mean at its full length,
+    // were a figure without its dark undersides: its cards were a tenth lighter
+    // than its models. The light on them together is that normal's times its length;
+    // but for the sky's part, which comes from all sides.
+    if (surface.unlit <= 0.5) {
+        let together = mix(1.0, min(length(local_normal), 1.0), 1.0 - IMPOSTOR_SKY);
+        surface.material = vec4<f32>(surface.material.rgb * together, surface.material.a);
     }
     return surface;
 }
@@ -325,7 +370,7 @@ fn fs_impostor(in: ImpostorOut) -> @location(0) vec4<f32> {
     if (crowd.look.x == 1u) {
         look = impostor_look(in, cells);
     }
-    let surface = impostor_surface(in, texel, look);
+    let surface = impostor_surface(in, cells, look);
     sun_see(surface.world_normal, surface.world_position, in.clip_position.xy, sun_tent_of(surface.style), surface.receive_shadows > 0.5 && surface.unlit <= 0.5);
     toon_see(surface);
     let shaded = shade(surface);
@@ -356,7 +401,7 @@ fn fs_impostor_hdr(in: ImpostorOut) -> @location(0) vec4<f32> {
     if (crowd.look.x == 1u) {
         look = impostor_look(in, cells);
     }
-    let surface = impostor_surface(in, texel, look);
+    let surface = impostor_surface(in, cells, look);
     sun_see(surface.world_normal, surface.world_position, in.clip_position.xy, sun_tent_of(surface.style), surface.receive_shadows > 0.5 && surface.unlit <= 0.5);
     toon_see(surface);
     let shaded = shade(surface);

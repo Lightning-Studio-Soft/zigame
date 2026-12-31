@@ -3,8 +3,8 @@
 // `shadow_bind_group`, a dynamic offset per pass), group 1 the crowd's group
 // with the list the cull pass filled for THIS pass — a sun cascade's, or the
 // point/spot lights'. A mesh unit's matrix is the main pass's, so the shadow
-// is the unit's; a card past the impostor distance casts its quad (below)
-// into every one of those maps.
+// is the unit's; a card past the impostor distance casts its outline or its
+// quad (below) into every one of those maps.
 
 struct ShadowUniforms {
     light_view_proj: mat4x4<f32>,
@@ -86,10 +86,14 @@ fn vs_crowd_shadow_vat_lod(in: ShadowIn) -> @builtin(position) vec4<f32> {
 // light just past every point of the unit's own card — so a card never
 // shadows itself, and no further, so the shadow still starts at the unit's
 // feet (pushed a whole half size, a quad under a high sun stood below the
-// ground next to its unit and shaded only a sliver beyond it). Depth only, no
-// fragment stage: four corners where a mesh caster was its whole vertex
-// count, and early depth testing kept (an alpha-tested card in a dense
-// swarm's shadow map was all overdraw: 4.3 ms a million casters).
+// ground next to its unit and shaded only a sliver beyond it). Four corners
+// where a mesh caster was its whole vertex count.
+//
+// The quad is cut to the unit's outline, read from the atlas the cards are
+// drawn from (`fs_card_shadow_cut`): whole, a person's was several times the
+// person's own shadow, a dark field that began where the cards do. Past
+// `cut_shadow_cap` units it stays whole and has no fragment stage, so early
+// depth testing is kept (cut, a dense swarm's was all overdraw).
 //
 // The pass's matrix says which light it is. An orthographic one (a sun
 // cascade) has clip w = 1 everywhere: the light comes from where its depth
@@ -98,8 +102,26 @@ fn vs_crowd_shadow_vat_lod(in: ShadowIn) -> @builtin(position) vec4<f32> {
 // by how much further from it than the unit it stands, so seen from the light
 // it covers what the unit covers.
 
-@vertex
-fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
+// A unit's quad: its middle and its half axes, to the right and up as the
+// light sees it.
+struct CardQuad {
+    center: vec3<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+    // The light: the way to it from the unit, or for a lamp its place (w = 1).
+    to_light: vec3<f32>,
+    lamp: vec4<f32>,
+    // How far in front of the quad the unit begins, towards the light.
+    reach: f32,
+    // Under this height nothing of a cut quad stays.
+    low: f32,
+    // The half axes in cells of the atlas, and which cell: the one nearest the
+    // way the light comes.
+    inside: vec2<f32>,
+    cell: vec2<f32>,
+};
+
+fn card_quad(instance: u32) -> CardQuad {
     let placed = crowd_fetch(list[instance]);
     let hx = placed.facing.x;
     let hz = placed.facing.y;
@@ -115,6 +137,7 @@ fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i
     let row_w = vec4<f32>(matrix[0].w, matrix[1].w, matrix[2].w, matrix[3].w);
     var to_light: vec3<f32>;
     var light_distance = 0.0;
+    var quad: CardQuad;
     if (dot(row_w.xyz, row_w.xyz) < 1e-12) {
         let depth_grows = vec3<f32>(matrix[0].z, matrix[1].z, matrix[2].z);
         to_light = -normalize(depth_grows);
@@ -126,6 +149,7 @@ fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i
         let offset = eye - unit_center;
         light_distance = max(length(offset), 1e-4);
         to_light = offset / light_distance;
+        quad.lamp = vec4<f32>(eye, 1.0);
     }
 
     // The unit's own card, as `vs_impostor` stands it: facing the camera
@@ -161,12 +185,90 @@ fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i
     let along_box = dot(abs(local_up), box);
     let right = axis_x * local_right.x + vec3<f32>(0.0, local_right.y, 0.0) + axis_z * local_right.z;
     let up = axis_x * local_up.x + vec3<f32>(0.0, local_up.y, 0.0) + axis_z * local_up.z;
+    quad.center = unit_center - to_light * push;
+    quad.right = right * (across_box * grow);
+    quad.up = up * (along_box * grow);
+    quad.to_light = to_light;
+    quad.reach = push + dot(abs(local_light), box);
+    quad.low = placed.position.y + box.y * CARD_SHADOW_LIFT;
+    // The quad's axes are a cell's seen from the light, as a card's are seen from
+    // the camera (`vs_impostor`); a cell frames the unit's whole sphere.
+    quad.inside = vec2<f32>(across_box, along_box) / half * 0.5;
+    let turn = 6.283185307179586; // `TAU` is the main module's
+    let light_yaw = round(atan2(local_light.x, local_light.z) / (turn / crowd.atlas.x));
+    let light_pitch = round(asin(clamp(local_light.y, 0.0, 1.0)) / ((turn * 0.25) / max(crowd.atlas.y - 1.0, 1.0)));
+    quad.cell = vec2<f32>((light_yaw + crowd.atlas.x) % crowd.atlas.x, light_pitch);
+    return quad;
+}
+
+fn quad_corner(vertex: u32) -> vec2<f32> {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
     );
-    let corner = corners[vertex % 6u];
-    let center = unit_center - to_light * push;
-    let world = center + right * (corner.x * across_box * grow) + up * (corner.y * along_box * grow);
-    return shadow.light_view_proj * vec4<f32>(world, 1.0);
+    return corners[vertex % 6u];
+}
+
+@vertex
+fn vs_card_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
+    let quad = card_quad(instance);
+    let corner = quad_corner(vertex);
+    return shadow.light_view_proj * vec4<f32>(quad.center + quad.right * corner.x + quad.up * corner.y, 1.0);
+}
+
+// The cut quad lies on the ground where it would stand under it. Pushed back
+// from the light the lower part of a long creature's is under the ground, which
+// it throws no shadow on; the whole box is so large that enough of it stays. So
+// what is too low comes towards the light until it isn't: seen from the light
+// nothing moves. The quad is two, one above the other, folded where that
+// begins. A little above the feet (of half the unit's height), or the ground
+// that rises there, or a coarse map, takes the shadow away.
+const CARD_SHADOW_LIFT: f32 = 0.35;
+
+fn above_ground(quad: CardQuad, at: vec3<f32>) -> vec3<f32> {
+    let missing = quad.low - at.y;
+    var to_light = quad.to_light;
+    if (quad.lamp.w > 0.0) {
+        to_light = normalize(quad.lamp.xyz - at);
+    }
+    if (missing <= 0.0 || to_light.y < 1e-3) {
+        return at;
+    }
+    return at + to_light * min(missing / to_light.y, quad.reach);
+}
+
+struct CardShadow {
+    @builtin(position) clip_position: vec4<f32>,
+    // Where in a cell of the atlas, [0, 1] across and down, and which cell.
+    @location(0) inside: vec2<f32>,
+    @location(1) @interpolate(flat) cell: vec2<f32>,
+};
+
+@group(1) @binding(4) var card_atlas: texture_2d<f32>;
+@group(1) @binding(5) var card_sampler: sampler;
+
+@vertex
+fn vs_card_shadow_cut(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> CardShadow {
+    let quad = card_quad(instance);
+    var fold = select(-1.0, 1.0, quad.center.y < quad.low);
+    if (quad.up.y > 1e-4) {
+        fold = clamp((quad.low - quad.center.y) / quad.up.y, -1.0, 1.0);
+    }
+    var corner = quad_corner(vertex);
+    let along = corner.y * 0.5 + 0.5;
+    corner.y = select(mix(-1.0, fold, along), mix(fold, 1.0, along), vertex >= 6u);
+    let at = above_ground(quad, quad.center + quad.right * corner.x + quad.up * corner.y);
+    var out: CardShadow;
+    out.clip_position = shadow.light_view_proj * vec4<f32>(at, 1.0);
+    out.inside = vec2<f32>(0.5 + corner.x * quad.inside.x, 0.5 - corner.y * quad.inside.y);
+    out.cell = quad.cell;
+    return out;
+}
+
+@fragment
+fn fs_card_shadow_cut(in: CardShadow) {
+    let at = (in.cell + in.inside) / crowd.atlas.xy;
+    if (textureSampleLevel(card_atlas, card_sampler, at, 0.0).a < 0.5) {
+        discard;
+    }
 }
