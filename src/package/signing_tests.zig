@@ -396,6 +396,45 @@ test "a Developer ID signs the .app, then it is notarised and stapled" {
     try expect(std.mem.indexOf(u8, entry.note, "notarised and stapled") != null);
 }
 
+test "a game that carries a library is signed with the permission to load it, and no other game is" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var fakes = try support.FakeTools.init(allocator, io, sandbox.path());
+    defer fakes.deinit(allocator);
+    const config = try sandbox.writeMacConfig(&fakes, "");
+    defer allocator.free(config);
+    const app = try sandbox.fakeApp();
+    defer allocator.free(app);
+    const permission = try std.fmt.allocPrint(allocator, "{s}-entitlements.plist", .{app});
+    defer allocator.free(permission);
+    var signer = try signing.Signer.init(allocator, io, .{ .source = .{ .file = config } }, null);
+    defer signer.deinit();
+
+    // A name that only looks like one is no library.
+    const notes = try std.fs.path.join(allocator, &.{ app, "Contents", "Resources", "game", "about.dylib.md" });
+    defer allocator.free(notes);
+    try writePath(notes, "words");
+    try signer.signMacApp(app);
+    // Its own native code, and one that somebody else made and signed.
+    inline for (.{ ".native/zigame-native.dylib", "runtime/libother.DYLIB" }) |rel| {
+        const library = try std.fs.path.join(allocator, &.{ app, "Contents", "Resources", "game", rel });
+        defer allocator.free(library);
+        try writePath(library, "a library stands here");
+        try signer.signMacApp(app);
+        try std.Io.Dir.cwd().deleteFile(io, library);
+    }
+
+    const calls = try fakes.calls(allocator, io);
+    defer support.freeCalls(allocator, calls);
+    try expectEqual(@as(usize, 3), calls.len);
+    try expectArgv(calls[0], &.{ "codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, app });
+    for (calls[1..]) |call| {
+        try expectArgv(call, &.{ "codesign", "--force", "--options", "runtime", "--timestamp", "--entitlements", permission, "--sign", identity, app });
+    }
+    // The file was only for the tool.
+    try expect(!exists(permission));
+}
+
 test "signed without a notary profile, the report says Gatekeeper still blocks a download" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

@@ -457,7 +457,8 @@ packages its Zig with it:
   rule (docs/WEB.md → "Native code"): the archive beside the module (`zig build web`), else
   the one the engine's release ships and pins (`"web_archive"`).
 - Signing signs the launcher; the library is inside the payload the single file's
-  signature covers, but it is not signed on its own yet.
+  signature covers, but it is not signed on its own yet. A Mac app signed with your Developer
+  ID gets the permission to load it ("macOS: the `.app`").
 
 Measured 2026-09-26 on a test machine: the Wobble example's `game/.native/zigame-native.dll`
 is 212 KB (ReleaseSafe), and the packaged `Wobbly.exe --headless` had
@@ -874,6 +875,13 @@ The launcher is a copy of zigame, and a downloaded zigame is signed as itself, w
 not start inside another app. So with no Developer ID set up, a build on a Mac gives the `.app`
 an ad-hoc signature (`codesign --sign -`): it runs on that Mac, and Gatekeeper refuses it as a
 *download*.
+
+**A game that carries a `.dylib`** (its own native code, or a library in its folder) is signed
+with the entitlement `com.apple.security.cs.disable-library-validation`. Signing with a
+Developer ID turns the hardened runtime on, and that loads only libraries signed by Apple or by
+the same team; without the entitlement the game runs and its native code is missing. A game
+without a `.dylib` is signed without it. Whoever signs by hand passes the same with
+`codesign --entitlements`.
 
 `make_dmg.sh` is written beside the `.app`: the launcher's executable bit (lost on the way
 through Windows), an optional `icon.png` → `.icns` conversion with `sips`/`iconutil`, the same

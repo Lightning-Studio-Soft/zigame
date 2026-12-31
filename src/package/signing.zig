@@ -49,6 +49,7 @@ const log = @import("../util/log.zig").scoped(.build);
 const runtimes = @import("runtimes.zig");
 const whole_file = @import("../util/whole_file.zig");
 const child_run = @import("../util/child_run.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const is_windows = builtin.os.tag == .windows;
 const is_macos = builtin.os.tag.isDarwin();
@@ -66,6 +67,19 @@ pub const format_version: u32 = 1;
 /// RFC 3161 server any certificate may use. A timestamped signature stays
 /// valid after the certificate expires.
 pub const default_timestamp_url = "http://timestamp.digicert.com";
+
+/// What lets a Mac game with the hardened runtime load a library of another team, or of none.
+const library_permission =
+    \\<?xml version="1.0" encoding="UTF-8"?>
+    \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    \\<plist version="1.0">
+    \\<dict>
+    \\    <key>com.apple.security.cs.disable-library-validation</key>
+    \\    <true/>
+    \\</dict>
+    \\</plist>
+    \\
+;
 
 /// Hex digits of a certificate's SHA-1 thumbprint.
 pub const thumbprint_len = 40;
@@ -810,7 +824,17 @@ pub const Signer = struct {
             return self.fail("codesign was not found: install Xcode's command line tools (xcode-select --install), or set macos.codesign", .{});
         };
         defer self.allocator.free(codesign);
-        try self.runTool("codesign", &.{ codesign, "--force", "--options", "runtime", "--timestamp", "--sign", macos.identity, app_path }, app_path, "");
+        const permission = try self.libraryPermission(app_path);
+        defer if (permission) |path| {
+            Dir.cwd().deleteFile(self.io, path) catch {};
+            self.allocator.free(path);
+        };
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(self.allocator);
+        try argv.appendSlice(self.allocator, &.{ codesign, "--force", "--options", "runtime", "--timestamp" });
+        if (permission) |path| try argv.appendSlice(self.allocator, &.{ "--entitlements", path });
+        try argv.appendSlice(self.allocator, &.{ "--sign", macos.identity, app_path });
+        try self.runTool("codesign", argv.items, app_path, "");
 
         if (macos.notary_profile.len == 0) {
             return self.note(app_path, .signed, "signed as {s}, not notarised: Gatekeeper still blocks it when downloaded (set macos.notary_profile)", .{macos.identity});
@@ -840,6 +864,36 @@ pub const Signer = struct {
         }
         try self.runTool("stapler", &.{ xcrun, "stapler", "staple", app_path }, app_path, "");
         return self.note(app_path, .notarized, "signed as {s}, notarised and stapled: it opens on any Mac without a warning", .{macos.identity});
+    }
+
+    /// The hardened runtime, which notarising asks for, loads only libraries that Apple or
+    /// the same team signed. A game with native code of its own carries one that Zig signed
+    /// ad hoc, and one with a store's runtime carries somebody else's. So an app with a
+    /// library in it gets the permission the zigame it is a copy of has
+    /// (`tools/mac/zigame.entitlements`), in a file beside it for as long as `codesign`
+    /// reads it; any other app gets none.
+    fn libraryPermission(self: *Signer, app_path: []const u8) !?[]u8 {
+        if (!try self.carriesLibrary(app_path)) return null;
+        const path = try std.fmt.allocPrint(self.allocator, "{s}-entitlements.plist", .{std.mem.trimEnd(u8, app_path, "/\\")});
+        errdefer self.allocator.free(path);
+        try Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = library_permission });
+        return path;
+    }
+
+    fn carriesLibrary(self: *Signer, app_path: []const u8) !bool {
+        const resources = try std.fs.path.join(self.allocator, &.{ app_path, "Contents", "Resources" });
+        defer self.allocator.free(resources);
+        var dir = Dir.cwd().openDir(self.io, resources, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => |other| return other,
+        };
+        defer dir.close(self.io);
+        var walker = try dir.walk(self.allocator);
+        defer folder_walk.end(&walker, self.io);
+        while (try walker.next(self.io)) |entry| {
+            if (entry.kind == .file and std.ascii.endsWithIgnoreCase(entry.basename, ".dylib")) return true;
+        }
+        return false;
     }
 
     fn note(self: *Signer, path: []const u8, outcome: Outcome, comptime format: []const u8, args: anytype) !void {
