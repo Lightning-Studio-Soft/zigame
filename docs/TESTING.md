@@ -3385,8 +3385,9 @@ build) gets everything before its merge by hand: `gh workflow run ci.yml --ref <
 at night** is fixed, or the change that brought it taken back, before anything else merges, and no
 release is built from a commit whose whole GPU tier did not pass (`tools/ci/release_gate.sh`:
 docs/PACKAGING.md → "The engine's release"). The nightly run is scheduled for 01:17 UTC and starts
-hours later, whenever GitHub gets to it. Its GPU jobs run three at a time on each system, so a whole
-run never holds all twenty of the runners that pull requests wait for.
+hours later, whenever GitHub gets to it. Its GPU jobs run three at a time on Linux and five on Windows,
+where three of the core tier's jobs run at once, so a whole run never holds all twenty of the runners
+that pull requests wait for.
 
 **What a change needs.** The `changes` job reads the paths a change touches against its
 base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:
