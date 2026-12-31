@@ -5004,13 +5004,15 @@ the camera's side of it. It takes the eight probes around the point, each by how
 - **The finest grid takes over at the pace somebody walks.** On each side it has an end of its own (`probe_ends_low`, `probe_ends_high`), and
   its share grows from there inward, across a tenth of its width. Across one step, half of all that changes had changed within a hand's
   breadth, and the wall beside a sofa went dark in a third of a second. Across an eighth, whoever ran up to a lit door and
-  stopped had its light on the floor only seconds later: at `low` 15 of 255 were missing after a fifth of a second. Up and down it is one step, for a grid is half as high as it is wide, and at `low` a ceiling
-  would have next to nothing of the finest. How the ends move: `LightProbes.moveEnds`.
-  - ⚠ The share grows evenly, and **what the finest leaves there the next grid says as loudly as it does** (`ends` in `probe_light`). One of
-    the finest's probes counts up to nine times as much as one of the next grid's. By that the first twentieth of an even share took over a
-    quarter of the light, and the wall beside that sofa changed by 33 of 255 within a tenth of a second. With a share that grew with the
-    square it was 17 over the same width, and with this it is 14.
-  - ⚠ **It never lies behind who goes where they look** (`mayLag`), nor behind who glides to a stop there: in front of them they see its light come.
+  stopped had its light on the floor only seconds later: at `low` 15 of 255 were missing after a fifth of a second. Up and
+  down it is one step, for a grid is half as high as it is wide, and at `low` a ceiling would have next to nothing of the
+  finest. How the ends move: `LightProbes.moveEnds`.
+  - ⚠ The share grows evenly, and **what the finest leaves there the next grid says as loudly as it does** (`ends` in `probe_light`).
+    One of the finest's probes counts up to nine times as much as one of the next grid's, and by that the first twentieth of an even
+    share took over a quarter of the light. Measured across a twelfth of the width, the wall beside that sofa changed by 33 of 255
+    within a tenth of a second, by 17 with a share that grew with the square and by 14 with this. Across a tenth it is 11.
+  - ⚠ **It never lies behind who goes where they look** (`mayLag`), nor behind who glides to a stop there: in front of them
+    they see its light come.
   - **They stay where they are in the world**, so a place that has the finer light keeps it. Who comes from nowhere, or to another shot, has
     all that is there, down to the last step: it knows what a door seven metres away does sooner than the next grid, and the gap over a
     cupboard five metres away was 42 of 255 too light with that one's light. When this went back to a narrower part for whoever sets off,
