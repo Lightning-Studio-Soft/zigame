@@ -25,9 +25,11 @@
 // So far off a roof or another wall still shelters a place, and so far up what stands over the way to who looks makes that indoors.
 const PROBE_FAR_ROOF: f32 = 25.0;
 const PROBE_FAR_UP: f32 = 60.0;
-// Metres of a surface that a texel shows, from which on it is asked in every picture whether its rays begin inside of something,
-// and how far that is looked for at least.
+// So many metres towards the eye it is looked for at least whether the rays of a place begin inside of something.
 const PROBE_FAR_LONG: f32 = 0.25;
+// So wide is a twig or a bar at most, in metres, and what part of the way off a surface is left beside it (`probe_far_begins`).
+const PROBE_FAR_SLIM: f32 = 0.15;
+const PROBE_FAR_CLOSER: f32 = 0.25;
 // Indoors, so far off its surface for each metre from the eye the rays of a place begin. A lamp hangs flat under a ceiling, and in the gap
 // over it is so much light that a hand's breadth of the ceiling had half a metre of it: texels that far away share what they find.
 const PROBE_FAR_OFF: f32 = 0.01;
@@ -374,13 +376,53 @@ fn cs_probe_far_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
 // Whether the rays of a place begin inside of something that is closed: a ball around somebody's limb isn't, their skin
 // is all that is there (`TRACE_OUT`). Far away they begin some centimetres off their surface
 // (`probe_far_leaves`), and a house may stand less than that over its lawn: the last pixel before it looks under its edge.
-// What has just come into view (`is_new`) is always asked: it has all its rays from this one place, and the foot of a mast was
-// black for a picture.
-fn probe_far_inside(place: vec3<f32>, normal: vec3<f32>, leaves: vec3<f32>, is_new: bool) -> bool {
+// ⚠ It is asked in every picture, and not only of what is new or shows a lot of its surface: the others went on sending rays out of the next
+// slat of a fence, and it had brown stripes for whoever stood before it.
+fn probe_far_inside(place: vec3<f32>, normal: vec3<f32>, leaves: vec3<f32>) -> bool {
     let far = length(place);
     let texel = length(contact.ray_across.xyz) * 2.0 / contact.screen.x * contact.depths.z * far;
     let along = texel / max(abs(dot(place, normal)) / far, 0.02);
-    return contact.eye.w <= 0.5 && (is_new || along > PROBE_FAR_LONG) && trace_closest_out(leaves, -place / far, max(along, PROBE_FAR_LONG)).behind;
+    return contact.eye.w <= 0.5 && trace_closest_out(leaves, -place / far, max(along, PROBE_FAR_LONG)).behind;
+}
+
+// Whether a thing gives light of its own, by its material and without the picture on it.
+fn probe_far_glows(instance: u32) -> bool {
+    let record = instance * TRACE_INSTANCE_WORDS;
+    return (trace_world[record + 3u].w & TRACE_UNLIT) != 0u || any(bitcast<vec3<f32>>(trace_world[record + 5u].xyz) > vec3<f32>(0.0));
+}
+
+// Whether `inner` is in a twig or a bar: something slim along `normal` and to one side as well. A board, a deck or a lamp panel isn't,
+// and nothing that glows is: a tube under a ceiling has the same gap over it as a panel.
+fn probe_far_slim(inner: vec3<f32>, normal: vec3<f32>) -> bool {
+    let over = trace_closest_out(inner, normal, PROBE_FAR_SLIM);
+    if (!over.behind || probe_far_glows(over.instance)) {
+        return false;
+    }
+    var side = normalize(cross(normal, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal.y) > 0.75)));
+    for (var turn = 0u; turn < 2u; turn++) {
+        let one = trace_closest_out(inner, side, PROBE_FAR_SLIM);
+        if (one.behind && trace_closest_out(inner, -side, PROBE_FAR_SLIM - one.at).behind) {
+            return true;
+        }
+        side = cross(normal, side);
+    }
+    return false;
+}
+
+// Where the rays of a place begin, and in .w whether they do. The next bar of a fence far away, or the next twig of a tree, is closer than the
+// centimetres they begin off a surface, and its side had none of its light. So there they begin closer. ⚠ Not in a house or a deck over its
+// lawn: there that is the gap under it. Nor in a lamp right under a ceiling: that gap has so much light that the ceiling around the lamp was
+// white after a turn.
+fn probe_far_begins(place: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    let leaves = probe_far_leaves(place, normal);
+    if (!probe_far_inside(place, normal, leaves)) {
+        return vec4<f32>(leaves, 1.0);
+    }
+    if (!probe_far_slim(leaves, normal)) {
+        return vec4<f32>(leaves, 0.0);
+    }
+    let closer = mix(contact.eye.xyz + place, leaves, PROBE_FAR_CLOSER);
+    return vec4<f32>(closer, select(1.0, 0.0, probe_far_inside(place, normal, closer)));
 }
 
 // ─── What glows ────────────────────────────────────────────────────────────
@@ -515,15 +557,16 @@ fn cs_probe_far(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     let line = unpack2x16float(told.w).x;
     let normal = probe_far_normal(told.z);
     let place = probe_far_shown(vec2<i32>(texel), probe_far_place(vec2<i32>(texel), line), normal);
-    let leaves = probe_far_leaves(place, normal);
     let cell = vec2<u32>(select(texel.x, texel.x >> 1u, contact.screen.z > 0.5), texel.y);
     let due = probe_far_due(cell, first, head.z, head.w);
     if (due.x == 0u) {
         return;
     }
-    if (probe_far_inside(place, normal, leaves, (first.x & PROBE_FAR_FIRST) != 0u)) {
+    let starts = probe_far_begins(place, normal);
+    if (starts.w == 0.0) {
         return;
     }
+    let leaves = starts.xyz;
     let within = probe_far_within(first.x);
     var begins = leaves;
     if (within) {

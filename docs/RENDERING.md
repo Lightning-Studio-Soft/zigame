@@ -5669,9 +5669,12 @@ is the same as if every texel asked**, and four things see to that:
   field and two on that walk. A street costs a millisecond less there, for `high` has no more rays than `medium`.
 - ⚠ **Where rays begin can be inside of something.** A hundred metres away they begin twelve centimetres off their surface,
   and a house may stand two over its lawn: a pixel that looks under its edge had all its rays in there, and a black line lay
-  along the foot of the house. Such a texel finds nothing (`probe_far_inside`), and has the light of those beside it. It is
-  asked where a texel shows more than 25 cm of its surface, and always where it has just come into view: there all of its rays
-  leave from this one place, and the foot of a mast was black for a picture.
+  along the foot of the house. Such a texel finds nothing (`probe_far_inside`), and has the light of those beside it. ⚠ That
+  is asked in every picture. Asked only of what is new or shows more than 25 cm of its surface, a fence of slats three
+  centimetres apart had brown stripes for whoever stood 20 metres before it: the side of a slat sent its rays out of the next
+  one. Beside something that narrow, a slat or a twig, up to 15 cm, they begin at a quarter of that way (`probe_far_begins`):
+  all of the fence would have the light of others. Not beside what is only thin: under a deck that would be the gap over the
+  lawn. Nor beside what glows, however slim: over a lamp that is the gap to its ceiling, which was white around it after a turn.
 
 ### The shade where things touch
 

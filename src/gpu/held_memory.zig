@@ -347,7 +347,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     if (renderer.contact_pass) |*made| try list.use("the picture before its contact shadows", .{made.picture});
     if (renderer.light_picture) |*made| {
         try list.use("the picture of the light that has bounced", .{ made.drawer.camera, made.camera, made.far_part, made.far_nothing, made.keep_view });
-        for (&made.held) |*held| try list.use("the picture of the light that has bounced", .{ held.depth, held.faces, held.coarse, held.parts, held.parts_before, held.had, held.gathered, held.air, held.few, held.few_groups, held.asks, held.asks_groups });
+        for (&made.held) |*held| try list.use("the picture of the light that has bounced", .{ held.depth, held.faces, held.coarse, held.parts, held.parts_before, held.had, held.gathered, held.air, held.toon, held.few, held.few_groups, held.asks, held.asks_groups });
         for (&made.held) |*held| try list.use("the light of what is far away", .{ held.far, held.far_groups, held.far_sums });
         for (&made.known) |*known| {
             for (&known.kept) |*kept| if (kept.*) |*held| try list.use("the light of what is far away", .{ held.known, held.lit, held.tests, held.made });
