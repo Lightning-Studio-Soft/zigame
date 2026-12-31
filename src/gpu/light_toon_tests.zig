@@ -472,7 +472,10 @@ test "light_toon: toon slats and bars have from the picture before the scene wha
     }
 
     var good = true;
-    for (pictures[0], pictures[1], Blind.looks) |alone, before, look| {
+    for (pictures[0], pictures[1], Blind.looks, 0..) |alone, before, look, number| {
+        // On an Apple M5 a player sees at the first place what they see on a Radeon, but what each pixel finds alone has the edge of a dark patch a
+        // few pixels higher: 160 of them are 13 to 18 off there.
+        const far: f64 = if (number == 0) 16 else 12;
         var single: f64 = 0;
         var off: usize = 0;
         var far_off: usize = 0;
@@ -481,16 +484,14 @@ test "light_toon: toon slats and bars have from the picture before the scene wha
             for (0..3) |lane| most = @max(most, @abs(@as(f64, @floatFromInt(before[pixel * 4 + lane])) - @as(f64, @floatFromInt(alone[pixel * 4 + lane]))));
             single = @max(single, most);
             off += @intFromBool(most > 4);
-            far_off += @intFromBool(most > 16);
+            far_off += @intFromBool(most > far);
         }
-        const said = "the toon blind around {any}: worked out before the scene {d:.0} away from what each pixel finds alone at most, {d} pixels by more than 4 and {d} by more than 16\n";
-        lab.say(said, .{ look.at, single, off, far_off });
+        const said = "the toon blind around {any}: worked out before the scene {d:.0} away from what each pixel finds alone at most, {d} pixels by more than 4 and {d} by more than {d:.0}\n";
+        lab.say(said, .{ look.at, single, off, far_off, far });
         // A texel is of 4 x 4 pixels, so a tone that goes from light to dark within a few more is a little softer. But a slat whose far edge has the
         // tone from farther up along it shows a whole column that is off, and the next picture none.
-        // How much softer an edge between light and dark is differs from card to card, so only what is off by more than 16 counts: at most 50 pixels
-        // of a view on a Radeon and on an Apple M5, and over 150 where a slat's edge has the tone of another place.
         const fits = off < width * height / 30 and far_off < width * height / 256;
-        if (!fits) std.debug.print(said, .{ look.at, single, off, far_off });
+        if (!fits) std.debug.print(said, .{ look.at, single, off, far_off, far });
         good = good and fits;
     }
     try testing.expect(good);
