@@ -415,6 +415,7 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
     steps:
       # Defender scans every file the compiler and the tests write. The runner is thrown away
@@ -507,8 +508,9 @@ jobs:
   # The whole GPU tier, `zig build test:all`, on a software GPU: Mesa's lavapipe here, WARP on
   # Windows (the settings are `tests near the change`'s). Six jobs split the binary's 24 shards, four
   # processes each (`-Dtest-part`); the first compiles the browser game too, so the six are all of
-  # `test:all`. Three at a time, here and on Windows, so that a run never takes all twenty of the
-  # runners pull requests wait for.
+  # `test:all`. Three at a time here, five on Windows, and three of `core-windows`, so that a run never
+  # takes all twenty of the runners pull requests wait for: 17 at most, in a night's first quarter of an
+  # hour, and two more with the Macs.
   gpu-linux:
     name: gpu ubuntu ${{ matrix.part }}
     needs: changes
@@ -605,7 +607,8 @@ jobs:
   # with SDL's offscreen driver, as on Linux. Three shards, not four: four ran a runner out of
   # memory. A file is never split, so a job takes at least as long as its heaviest one, up to an hour
   # there: hence a file for each of the renderer's kinds of shaders (gpu.d3d12_fxc_*_tests). The
-  # longest job takes about two hours with its compiling, and the time limit is twice that.
+  # longest job takes about two hours with its compiling, and the time limit is twice that. The night
+  # ends when the ten are done, so they get the most runners.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
@@ -614,7 +617,7 @@ jobs:
     timeout-minutes: ${{ matrix.part == 'own' && 45 || 290 }}
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 5
       matrix:
         include: ${{ fromJSON((github.event_name == 'schedule' || inputs.windows_full) && '[{"part":"1/10","step":"test:all"},{"part":"2/10","step":"test:engine"},{"part":"3/10","step":"test:engine"},{"part":"4/10","step":"test:engine"},{"part":"5/10","step":"test:engine"},{"part":"6/10","step":"test:engine"},{"part":"7/10","step":"test:engine"},{"part":"8/10","step":"test:engine"},{"part":"9/10","step":"test:engine"},{"part":"10/10","step":"test:engine"}]' || '[{"part":"own","step":"test:engine"}]') }}
     env:
