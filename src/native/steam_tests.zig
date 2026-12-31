@@ -88,6 +88,28 @@ test "Steam loader: trust covers the library bytes and a replacement asks again"
     try strings("The project is not trusted to load Steam", client.info.reason.?);
 }
 
+test "Steam loader: an old interface is refused before initialization" {
+    if (comptime !service.enabled) return error.SkipZigTest;
+    var project = try game.create();
+    defer project.deinit();
+    const session = try Session.openWith(allocator, std.testing.io, project.root, .{ .watch = false });
+    defer session.deinit();
+    try session.project.setManifestKey(allocator, "steam", valid);
+    try session.project.writeFile(relative, @embedFile("old_fixture"));
+    const path = try session.project.resolve(allocator, relative);
+    defer allocator.free(path);
+    var observer = try Library.open(path);
+    defer observer.close();
+    const counts = observer.lookup(*const fn () callconv(.c) u32, "testCounts").?;
+    session.interactive_play = true;
+    var client = service.Client{};
+    client.start(session);
+    defer client.stop(session);
+    try strings("This Steam runtime version is incompatible", client.info.reason.?);
+    try expect(client.lib == null);
+    try equal(0, counts());
+}
+
 test "Steam loader: callbacks, exact identity, version refusal, App ID mismatch and shutdown" {
     if (comptime !service.enabled) return error.SkipZigTest;
     var project = try game.create();

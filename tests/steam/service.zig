@@ -34,7 +34,11 @@ export fn SteamAPI_SteamUser_v023() *anyopaque {
     return &token;
 }
 
-export fn SteamAPI_SteamFriends_v018() *anyopaque {
+comptime {
+    @export(&friends, .{ .name = if (@import("fixture").old) "SteamAPI_SteamFriends_v017" else "SteamAPI_SteamFriends_v018" });
+}
+
+fn friends() callconv(.c) *anyopaque {
     return &token;
 }
 
