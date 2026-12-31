@@ -706,6 +706,7 @@ pub const NetSession = struct {
     /// time peers out, then flush every link. Call it once per frame with
     /// the clock the session lives by.
     pub fn update(self: *NetSession, now_ms: u64) Error!void {
+        self.transport.poll();
         var buffer: [transport_mod.max_datagram]u8 = undefined;
         while (self.transport.receive(&buffer)) |datagram| {
             self.stats.packets_received += 1;
