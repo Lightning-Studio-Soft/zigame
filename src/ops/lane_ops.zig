@@ -308,7 +308,7 @@ fn changeKept(arena: Allocator, io: std.Io, path: ?[]const u8, request: api.Lane
     if (request.max_kept) |max| {
         if (max > keep.max_max_kept) return try std.fmt.allocPrint(arena, "the limit of kept lane copies is 0 to {d}", .{keep.max_max_kept});
     }
-    var turn: whole_file.Turn = .take(io, file);
+    var turn = whole_file.Turn.take(io, file) catch return try std.fmt.allocPrint(arena, "another zigame is writing {s} and does not finish: nothing was changed", .{file});
     defer turn.end(io);
     var next = (keep.loadToChange(arena, io, file) catch |err| {
         log.warn("{s} not read ({s})", .{ file, @errorName(err) });

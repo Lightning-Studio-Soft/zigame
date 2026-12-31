@@ -19,6 +19,7 @@ const accounts = @import("../agent/accounts.zig");
 const child_run = @import("../util/child_run.zig");
 const stand_ins = @import("../agent/setup_stand_ins.zig");
 const welcome_settings = @import("welcome_settings.zig");
+const whole_file_testing = @import("../util/whole_file_testing.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
@@ -181,6 +182,18 @@ test "welcome_settings: a change is written to the person's file at once" {
     var read = settings.Store.loadPath(allocator, file);
     defer read.deinit();
     try expect(read.current.theme == .high_contrast);
+
+    // One that another zigame's writing kept out goes in on a later frame, with the sheet closed.
+    {
+        var hung: whole_file_testing.Hung = try .begin(io, file);
+        defer hung.end(io);
+        try screen.click(settings_sheet.high_contrast_tag);
+        screen.scene.sheet.settings.toggle(allocator);
+        try screen.frames(20);
+    }
+    try expect(store.current.theme != .high_contrast and store.saved.theme == .high_contrast);
+    try screen.frames(1);
+    try expect(store.saved.theme != .high_contrast);
 }
 
 test "welcome_settings: the first screen is blurred behind it, at 1.0 and 1.75, again after its page changed" {

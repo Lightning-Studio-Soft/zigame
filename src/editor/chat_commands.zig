@@ -628,11 +628,12 @@ pub fn runSlash(self: *ChatPane, line: []const u8, confirmed: bool) bool {
 /// run's `--dangerously-skip-permissions` ends too, and the agent asks again
 /// from its next prompt (a CLI started in its no-ask mode restarts when idle).
 pub fn turnOffBypass(self: *ChatPane) void {
-    switch (self.mode) {
-        .live => |agent| agent.turnOffBypass(),
-        .demo => {},
-    }
-    self.convo.appendSystem("Every permission prompt asks again in this project.") catch |err| log.err("could not say so: {s}", .{@errorName(err)});
+    const words = switch (if (self.mode == .live) self.mode.live.turnOffBypass() else .saved) {
+        .saved => "Every permission prompt asks again in this project.",
+        .later => "Every permission prompt asks again from now on. That is not saved yet: another zigame is writing the permissions, and this one tries again by itself.",
+        .this_run => "Every permission prompt asks again until zigame closes. That could not be saved, so the next start skips them again: pick Ask first there too.",
+    };
+    self.convo.appendSystem(words) catch |err| log.err("could not say so: {s}", .{@errorName(err)});
 }
 
 /// The longest line a `/` command's card carries in its title.

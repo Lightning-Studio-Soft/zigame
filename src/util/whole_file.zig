@@ -5,7 +5,7 @@
 //! as a list they all add to, takes its `Turn` first and reads the file then:
 //!
 //! ```zig
-//! var turn: whole_file.Turn = .take(io, path);
+//! var turn: whole_file.Turn = try .take(io, path);
 //! defer turn.end(io);
 //! var list = try load(io, path);
 //! list.add(one);
@@ -14,12 +14,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const held_file = @import("held_file.zig");
+const patient_lock = @import("patient_lock.zig");
 const shared_file = @import("shared_file.zig");
 const staged_file = @import("staged_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
-const log = @import("log.zig").scoped(.files);
 
 /// Whose the file is, and what happens where it cannot be replaced.
 pub const Options = struct {
@@ -122,32 +122,46 @@ pub fn read(allocator: Allocator, io: std.Io, path: []const u8, limit: usize) !?
 /// the lock does not: the system lets go of it when a program ends.
 pub const lock_name = "writing.lock";
 
-/// How long a turn is waited for, and how often it is asked for meanwhile.
-const longest_wait_ms = 2_000;
-const pause_ms = 5;
+/// So long may nothing move in the folder while another one has the turn: it hangs
+/// then. The lock of one that ended is gone, and a slow one's files come and go.
+/// The editor waits on the thread that draws, so it is no longer than a window may
+/// stand still. A test makes it short.
+pub var quiet_ms: u32 = 2_000;
+/// So long is waited in all, whatever moves in the folder: Windows calls a window that stands still for five seconds
+/// "Not responding".
+pub var most_ms: u32 = 4_000;
 
 /// **One at a time**, from the read to the write of a file that others change
-/// too. It is over in a moment, so whoever still has it after two seconds
-/// hangs, and then it is not waited for any longer. Never one inside another
-/// in the same folder.
+/// too. Never one inside another in the same folder.
 pub const Turn = struct {
     lock: ?std.Io.File = null,
 
     /// Wait for the turn to change `path`, and make its folder. Where a file
-    /// cannot be locked there are no turns, and it is still replaced whole.
-    pub fn take(io: std.Io, path: []const u8) Turn {
+    /// cannot be locked there are no turns, and it is still replaced whole. An error
+    /// when another one hangs with the turn: whoever wrote without it would write
+    /// over what the other one adds.
+    pub fn take(io: std.Io, path: []const u8) error{AnotherZigameIsWriting}!Turn {
+        return ask(io, path, true);
+    }
+
+    /// `take` for who comes again on a later frame: the error at once when another one has the turn.
+    pub fn takeNow(io: std.Io, path: []const u8) error{AnotherZigameIsWriting}!Turn {
+        return ask(io, path, false);
+    }
+
+    fn ask(io: std.Io, path: []const u8, patient: bool) error{AnotherZigameIsWriting}!Turn {
         const folder_path = std.fs.path.dirname(path) orelse ".";
         Dir.cwd().createDirPath(io, folder_path) catch return .{};
         var folder = Dir.cwd().openDir(io, folder_path, .{}) catch return .{};
         defer folder.close(io);
         const lock = shared_file.create(folder, io, lock_name, .{}) catch return .{};
-        var waited_ms: u32 = 0;
-        while (waited_ms < longest_wait_ms) : (waited_ms += pause_ms) {
-            if (lock.tryLock(io, .exclusive) catch break) return .{ .lock = lock };
-            std.Io.sleep(io, .fromMilliseconds(pause_ms), .awake) catch break;
-        } else log.warn("{s}: another zigame has not finished with it; writing it all the same", .{path});
+        const had = (if (patient) patient_lock.takeWithin(io, lock, .exclusive, &.{.{ .path = folder_path }}, quiet_ms, most_ms) else lock.tryLock(io, .exclusive)) catch {
+            lock.close(io);
+            return .{};
+        };
+        if (had) return .{ .lock = lock };
         lock.close(io);
-        return .{};
+        return error.AnotherZigameIsWriting;
     }
 
     pub fn end(self: *Turn, io: std.Io) void {
