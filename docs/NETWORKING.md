@@ -142,7 +142,8 @@ above it retries, orders or acknowledges.
 
 ### Writing a provider
 
-A native host can bring its own datagram service. The service opens and authenticates
+A native host imports `const net = @import("zigame").net;` and can bring its
+own datagram service. The service opens and authenticates
 connections. The engine handles the same handshake, channels and sync models as on UDP.
 This adds no discovery or relay service to the engine.
 
@@ -160,7 +161,7 @@ This adds no discovery or relay service to the engine.
    whole datagram before returning. Use unreliable delivery. In `close(ctx)` let
    accepted sends, including the final goodbye, leave before releasing the
    connections. Arrange this without blocking the session thread.
-4. Pass `endpoint.transport()` to `Live.host` or `Live.join` with null for the UDP socket.
+4. Pass `endpoint.transport()` to `net.Live.host` or `net.Live.join` with null for the UDP socket.
    For a join, the destination is `.{ .provider = host_handle }` from the **joiner's**
    connection table. A host may instead put the transport into a `net.transport.Mux`
    beside its sockets. Keep the mux in place too. See `src/net/provider_tests.zig`.
