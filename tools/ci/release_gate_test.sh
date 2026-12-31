@@ -47,15 +47,16 @@ base="$(commit src/a.zig one)"
 mid="$(commit src/a.zig two)"
 tip="$(commit CHANGELOG.md three)"
 
-gpu() { # <conclusion of part 3> [conclusion of the Windows set]: a run's jobs
+gpu() { # <conclusion of part 3> [conclusion of the Windows set] [conclusion of the shaders' job]: a run's jobs
     local part
     printf 'changes\tsuccess\nubuntu-latest\tsuccess\n'
     for part in 1 2 4 5 6; do printf 'gpu ubuntu %s/6\tsuccess\n' "$part"; done
     [ "$1" = missing ] || printf 'gpu ubuntu 3/6\t%s\n' "$1"
+    [ "${3:-success}" = missing ] || printf 'gpu ubuntu shaders\t%s\n' "${3:-success}"
     printf 'gpu windows own\t%s\n' "${2:-success}"
 }
 near() { # the jobs of main's run after a merge: the tests nearest the change, and the skipped tier
-    printf 'changes\tsuccess\ntests near the change\tsuccess\ngpu ubuntu ${{ matrix.part }}\tskipped\ngpu windows ${{ matrix.part }}\tskipped\n'
+    printf 'changes\tsuccess\ntests near the change\tsuccess\ngpu ubuntu ${{ matrix.part }}\tskipped\ngpu windows ${{ matrix.part }}\tskipped\ngpu ubuntu shaders\tskipped\n'
 }
 clear_all() { rm -f "$scratch"/runs-* "$scratch"/jobs-* "$scratch/next" "$scratch/down"; }
 gate() { # <commit>
@@ -100,6 +101,21 @@ check "a part that failed" 1 "the GPU tier failed on $mid: $url/2"
 gpu success failure > "$scratch/jobs-2"
 gate "$mid"
 check "the Windows set that failed" 1 "the GPU tier failed on $mid"
+gpu success success failure > "$scratch/jobs-2"
+gate "$mid"
+check "a shader that Chrome refuses" 1 "the GPU tier failed on $mid"
+gpu success success missing > "$scratch/jobs-2"
+gate "$mid"
+check "shaders that no Chrome was given" 1 "the GPU tier failed on $mid"
+gpu success success skipped > "$scratch/jobs-2"
+gate "$mid"
+check "a tier that skipped them" 1 "the GPU tier failed on $mid"
+gpu skipped > "$scratch/jobs-2"
+gate "$mid"
+check "a part that was skipped" 1 "the GPU tier failed on $mid"
+gpu success skipped > "$scratch/jobs-2"
+gate "$mid"
+check "the Windows set that was skipped" 1 "the GPU tier failed on $mid"
 gpu cancelled > "$scratch/jobs-2"
 gate "$mid"
 check "a part GitHub had no machine for did not pass" 1 "no release from $mid"
@@ -123,6 +139,10 @@ check "it waits for a run that has only begun" 0 "the GPU tier is still running 
 gpu going > "$scratch/jobs-2"
 MINUTES=0 gate "$mid"
 check "but not for ever" 1 "still going after 0 minutes"
+printf '2 workflow_dispatch in_progress %s/2\n' $url > "$scratch/runs-$mid"
+gpu success success missing > "$scratch/jobs-2"
+MINUTES=0 gate "$mid"
+check "the parts are over, and the shaders' job is not listed yet" 1 "still going after 0 minutes"
 
 touch "$scratch/down"
 gate "$mid"

@@ -28,6 +28,7 @@ const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const meanwhile = @import("meanwhile.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const whole_file = @import("../util/whole_file.zig");
 const shader_files = @import("shader_files.zig");
 
 /// The kinds of object the share keeps.
@@ -339,8 +340,35 @@ fn find(device: *anyopaque) ?*Device {
     return null;
 }
 
+/// **A test writes each shader's text into the folder `ZIGAME_SHADER_TEXTS` names**, for a browser to
+/// read (docs/WEB.md → "Shaders"): one file for each text, named after what it holds. One that wgpu
+/// refuses is left out, as a test broke it on purpose, and one that says `not for a browser` itself.
+fn writeText(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDescriptor) !void {
+    const folder = std.c.getenv("ZIGAME_SHADER_TEXTS") orelse return;
+    const wgsl: *const wgpu.WGPUShaderSourceWGSL = @ptrCast(@alignCast(descriptor.nextInChain orelse return));
+    if (wgsl.chain.sType != wgpu.WGPUSType_ShaderSourceWGSL) return;
+    const text = wgsl.code.data[0..wgsl.code.length];
+    if (std.mem.indexOf(u8, text, "not for a browser") != null) return;
+    var name: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&name, "{s}/{x:0>16}.wgsl", .{ folder, std.hash.Wyhash.hash(0, text) });
+    const io = blocking_io.io();
+    if (std.Io.Dir.cwd().access(io, path, .{})) return else |_| {}
+    {
+        lock();
+        defer unlock();
+        wgpu.wgpuDevicePushErrorScope(device, wgpu.WGPUErrorFilter_Validation);
+        const module = wgpu.wgpuDeviceCreateShaderModule(device, descriptor);
+        // wgpu-native answers at once, so nobody has to ask the instance.
+        const taken = popClean(device, null);
+        if (module != null) wgpu.wgpuShaderModuleRelease(module);
+        if (!taken) return;
+    }
+    try whole_file.replace(io, path, text, .{});
+}
+
 /// `wgpuDeviceCreateShaderModule`, kept per device by its source.
 pub fn shaderModule(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDescriptor) wgpu.WGPUShaderModule {
+    if (builtin.is_test) writeText(device, descriptor) catch |err| std.debug.panic("ZIGAME_SHADER_TEXTS: {t}", .{err});
     if (comptime shader_files.on) {
         const chain = descriptor.nextInChain;
         if (chain != null and chain.*.sType == wgpu.WGPUSType_ShaderSourceWGSL) {
