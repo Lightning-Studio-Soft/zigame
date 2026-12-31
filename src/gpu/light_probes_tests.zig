@@ -2410,11 +2410,13 @@ test "light_probes: who comes in from a level's rim learns again, and nobody els
                         fresh += @intFromBool(pair.rounds == 0);
                         again += @intFromBool(pair.rounds != 0 and pair.rounds < light_probes.all_rounds);
                     }
-                    // One slab of probes is new, and another has come in behind it.
-                    const slab = each / shape.size[axis] * @as(usize, @intFromFloat(light_probes.strides[axis]));
-                    const moved = before[level].low[axis] != probes.levels[level].low[axis];
-                    try testing.expectEqual(if (moved) slab else 0, fresh);
-                    try testing.expectEqual(if (moved) slab else 0, again);
+                    // As many slabs of probes are new as the level went on by, and as many have come in behind them. ⚠ The finest one may
+                    // catch up by two steps in a picture: it waits for its end on the side somebody sees.
+                    const steps = @abs(probes.levels[level].low[axis] - before[level].low[axis]);
+                    const slabs = each / shape.size[axis] * steps;
+                    try testing.expectEqual(slabs, fresh);
+                    try testing.expectEqual(slabs, again);
+                    try testing.expect(steps <= @as(u32, @intFromFloat(light_probes.strides[axis])) * @as(u32, if (level == 0) 2 else 1));
                 }
             }
         };
