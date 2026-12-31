@@ -232,7 +232,7 @@ pub const Change = struct {
 /// Make `changes` in the list at `file` as it is now, not as the screen read
 /// it: what another window opened since then stays in it.
 pub fn change(allocator: Allocator, io: std.Io, file: []const u8, changes: []const Change) !void {
-    var turn: whole_file.Turn = .take(io, file);
+    var turn: whole_file.Turn = try .take(io, file);
     defer turn.end(io);
     var list = try loadToChange(allocator, io, file);
     defer list.deinit();
@@ -296,7 +296,7 @@ pub fn note(allocator: Allocator, io: std.Io, path: []const u8, name: []const u8
 
 /// `note` in the list at `file`.
 pub fn noteIn(allocator: Allocator, io: std.Io, file: []const u8, path: []const u8, name: []const u8) !void {
-    var turn: whole_file.Turn = .take(io, file);
+    var turn: whole_file.Turn = try .take(io, file);
     defer turn.end(io);
     var list = try loadToChange(allocator, io, file);
     defer list.deinit();

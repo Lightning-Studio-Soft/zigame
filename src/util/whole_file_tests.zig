@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const whole_file = @import("whole_file.zig");
+const whole_file_testing = @import("whole_file_testing.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -94,7 +95,8 @@ const Writer = struct {
         defer threaded.deinit();
         const own = threaded.io();
         for (0..times) |_| {
-            var turn: whole_file.Turn = .take(own, self.path);
+            // However slow the machine is: what is asked here is that nobody writes without a turn.
+            var turn = while (true) break whole_file.Turn.take(own, self.path) catch continue;
             defer turn.end(own);
             const before: []const u8 = try whole_file.read(std.heap.page_allocator, own, self.path, 1 << 20) orelse "";
             defer std.heap.page_allocator.free(before);
@@ -159,27 +161,21 @@ test "what each of four adds to one list in its turn is in it at the end" {
     for ("abcd") |letter| try testing.expectEqual(@as(usize, Writer.times), std.mem.countScalar(u8, bytes, letter));
 }
 
-test "a turn that somebody never gives back is waited for no longer than two seconds" {
+test "a turn that somebody never gives back is an error, and not a turn without its lock" {
     var scratch = try Scratch.init();
     defer scratch.deinit();
-    var hung: whole_file.Turn = .take(io, scratch.path);
+    var hung: whole_file_testing.Hung = try .begin(io, scratch.path);
     defer hung.end(io);
-    try expect(hung.lock != null);
-    const began = std.Io.Timestamp.now(io, .awake);
-    var turn: whole_file.Turn = .take(io, scratch.path);
-    defer turn.end(io);
-    try expect(turn.lock == null);
-    try expect(began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds() < 30);
-    // Whole all the same.
-    try whole_file.replace(io, scratch.path, "all of it", .{});
-    try scratch.expectText("all of it");
+    try expect(hung.turn.lock != null);
+    try testing.expectError(error.AnotherZigameIsWriting, whole_file.Turn.take(io, scratch.path));
+    try testing.expectError(error.AnotherZigameIsWriting, whole_file.Turn.takeNow(io, scratch.path));
 }
 
 test "a turn that was given back is there for the next one" {
     var scratch = try Scratch.init();
     defer scratch.deinit();
     for (0..3) |_| {
-        var turn: whole_file.Turn = .take(io, scratch.path);
+        var turn: whole_file.Turn = try .take(io, scratch.path);
         defer turn.end(io);
         try expect(turn.lock != null);
     }

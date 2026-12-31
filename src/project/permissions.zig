@@ -695,7 +695,7 @@ const Change = struct {
     store: Store,
 
     fn begin(allocator: Allocator, io: std.Io, path: []const u8) !Change {
-        var turn: whole_file.Turn = .take(io, path);
+        var turn: whole_file.Turn = try .take(io, path);
         errdefer turn.end(io);
         return .{ .turn = turn, .store = try loadToChange(allocator, io, path) };
     }

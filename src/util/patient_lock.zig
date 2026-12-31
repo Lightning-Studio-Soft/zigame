@@ -28,6 +28,11 @@ pub const Place = struct {
 /// for `quiet_ms` nothing changed in `places`, and somebody still has it. An error
 /// where files have no locks.
 pub fn take(io: std.Io, file: std.Io.File, lock: std.Io.File.Lock, places: []const Place) !bool {
+    return takeWithin(io, file, lock, places, quiet_ms);
+}
+
+/// `take` with `quiet` milliseconds in the place of `quiet_ms`.
+pub fn takeWithin(io: std.Io, file: std.Io.File, lock: std.Io.File.Lock, places: []const Place, quiet: u32) !bool {
     var seen: u64 = 0;
     var since: std.Io.Timestamp = .now(io, .awake);
     while (true) {
@@ -37,7 +42,7 @@ pub fn take(io: std.Io, file: std.Io.File, lock: std.Io.File.Lock, places: []con
         if (names != seen) {
             seen = names;
             since = now;
-        } else if (since.durationTo(now).toMilliseconds() >= quiet_ms) return false;
+        } else if (since.durationTo(now).toMilliseconds() >= quiet) return false;
         std.Io.sleep(io, .fromMilliseconds(pause_ms), .awake) catch {};
     }
 }

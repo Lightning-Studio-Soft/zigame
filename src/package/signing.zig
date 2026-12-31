@@ -440,7 +440,7 @@ pub fn saveAt(allocator: Allocator, io: std.Io, path: []const u8, patch: []const
 /// `saveAt`, also refusing a `.pfx` inside `project_root` (when a project is open).
 pub fn saveAtForProject(allocator: Allocator, io: std.Io, path: []const u8, patch: []const u8, project_root: ?[]const u8, problem: ?*Problem) !void {
     // Two changes at once each keep what the other one set.
-    var turn: whole_file.Turn = .take(io, path);
+    var turn: whole_file.Turn = try .take(io, path);
     defer turn.end(io);
     const current = try whole_file.read(allocator, io, path, max_file_bytes);
     defer if (current) |text| allocator.free(text);

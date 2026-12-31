@@ -226,7 +226,10 @@ pub fn remember(allocator: Allocator, io: std.Io, file: ?[]const u8, root: []con
         log.info("no per-user config directory; trusting {s} for this session only", .{root});
         return false;
     };
-    var turn: whole_file.Turn = .take(io, path);
+    var turn = whole_file.Turn.take(io, path) catch |err| {
+        log.warn("{s} not written ({s}); {s} will ask again", .{ path, @errorName(err), root });
+        return false;
+    };
     defer turn.end(io);
     var list = loadToChange(allocator, io, path) catch |err| {
         log.warn("{s} not read ({s}); {s} will ask again", .{ path, @errorName(err), root });
@@ -246,7 +249,10 @@ pub fn remember(allocator: Allocator, io: std.Io, file: ?[]const u8, root: []con
 
 /// Forget `root` in the list at `file`; whether it was there.
 pub fn forget(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8) bool {
-    var turn: whole_file.Turn = .take(io, file);
+    var turn = whole_file.Turn.take(io, file) catch |err| {
+        log.warn("{s} not written ({s}); {s} is still trusted", .{ file, @errorName(err), root });
+        return false;
+    };
     defer turn.end(io);
     var list = loadToChange(allocator, io, file) catch |err| {
         log.warn("{s} not read ({s}); {s} is still trusted", .{ file, @errorName(err), root });
