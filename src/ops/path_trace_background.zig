@@ -17,6 +17,7 @@
 const std = @import("std");
 const ops_mod = @import("ops.zig");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const mailbox_mod = @import("mailbox.zig");
 const path_trace_ops = @import("path_trace_ops.zig");
 const replay_background = @import("replay_background.zig");
@@ -115,8 +116,8 @@ pub const Jobs = struct {
 fn follow(session: *Session, nanoseconds: u64) api.Error!bool {
     const renderer = session.renderer orelse return error.NotSupported;
     return renderer.followPaths(nanoseconds) catch |err| {
-        log.err("screenshot: light's paths: {s}", .{@errorName(err)});
-        return error.RenderFailed;
+        log.err("screenshot: light's paths: {s}", .{picture_errors.words(err)});
+        return picture_errors.of(err);
     };
 }
 

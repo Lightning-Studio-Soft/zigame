@@ -7,7 +7,6 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const buffers = @import("effects_buffers.zig");
 const effects_draw = @import("effects_draw.zig");
-const submit = @import("submit.zig");
 const asset_cache = @import("../assets/cache.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const mip_chain = @import("../assets/mip_chain.zig");
@@ -141,7 +140,7 @@ const Array = struct {
                 const side = @max(self.side >> @intCast(level), 1);
                 wgpu.wgpuCommandEncoderCopyTextureToTexture(encoder, &place(old, @intCast(level), 0), &place(made, @intCast(level), 0), &.{ .width = side, .height = side, .depthOrArrayLayers = self.used });
             }
-            submit.submitEncoder(queue, encoder, self.label);
+            buffers.submitKept(queue, encoder, self.label);
         }
         self.deinit();
         self.texture = made;

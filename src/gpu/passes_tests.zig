@@ -603,3 +603,51 @@ test "gpu passes: rows that are all written at once need no pass, and a changed 
         try std.testing.expectEqual(@intFromBool(changed), brought);
     }
 }
+
+test "gpu passes: the stamps of a frame are not asked for when a part of it was refused or broke off" {
+    // The card would wait for stamps that nobody writes until its driver resets it, and the
+    // whole screen with it: what is counted here is that nothing is sent.
+    const device = try headless.sharedDevice();
+    if (!canTime(device)) return error.SkipZigTest;
+    const gpu_errors = @import("gpu_errors.zig");
+    defer gpu_errors.resetForTest();
+    var world = @import("../ecs/world.zig").World.init(allocator);
+    defer world.deinit();
+    const clock = try passes.PassTimers.init(allocator, device.device, device.queue) orelse return error.NoTimers;
+    defer clock.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
+    var target = try world_renderer.ColorTarget.create(device.device, 64, 64);
+    defer target.deinit();
+
+    // A frame's own work, refused.
+    clock.beginFrame();
+    gpu_errors.refuseForTest(0, 1);
+    try renderer.render(&world, camera.camera(), &target, 0);
+    const drawn = gpu_errors.submitsForTest();
+    clock.endFrame();
+    try std.testing.expect(drawn > 0);
+    try std.testing.expectEqual(drawn, gpu_errors.submitsForTest());
+
+    // Work that was never handed over, and then some that was: its encoder may lie at the same address.
+    clock.beginFrame();
+    const words: wgpu.WGPUStringView = .{ .data = "broken", .length = 6 };
+    const broken = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = words });
+    const pass = passes.beginCompute(broken, &.{ .nextInChain = null, .label = words, .timestampWrites = null });
+    wgpu.wgpuComputePassEncoderEnd(pass);
+    wgpu.wgpuComputePassEncoderRelease(pass);
+    wgpu.wgpuCommandEncoderRelease(broken);
+    const sound = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = words });
+    try std.testing.expect(sound != broken);
+    @import("submit.zig").submitEncoder(device.queue, sound, "sound");
+    clock.endFrame();
+    try std.testing.expectEqual(drawn + 1, gpu_errors.submitsForTest());
+
+    // The next frame is timed as ever.
+    clock.beginFrame();
+    try renderer.render(&world, camera.camera(), &target, 0);
+    clock.endFrame();
+    clock.finish();
+    try std.testing.expect(clock.latest() != null);
+}

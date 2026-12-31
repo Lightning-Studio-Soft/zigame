@@ -31,6 +31,7 @@ const ColorTarget = world_renderer.ColorTarget;
 const adapter_class = @import("adapter_class.zig");
 const driver_waits = @import("driver_waits.zig");
 const log = @import("../util/log.zig").scoped(.headless);
+const frame_past = @import("frame_past.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const effects_bake = @import("effects_bake.zig");
 const submit = @import("submit.zig");
@@ -551,7 +552,9 @@ pub fn readbackTexture(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance
     return pixels;
 }
 
-pub const RenderError = error{ TextureCreate, RenderFailed } || ReadbackError;
+/// `CardRefused`: a GPU error took work out of the picture, and again when it was drawn
+/// once more (docs/RENDERING.md → "GPU errors").
+pub const RenderError = error{ TextureCreate, RenderFailed, CardRefused } || ReadbackError;
 
 /// Render `world` from `camera` at `width × height`, draw its HUD over the
 /// result when an overlay is given, and read the pixels back (RGBA8, tightly
@@ -631,8 +634,6 @@ fn renderWithScreens(
     session: ?*ops_mod.Session,
     settings: @import("../project/rendering_settings.zig").Settings,
 ) RenderError![]u8 {
-    var target = try ColorTarget.create(renderer.device, width, height);
-    defer target.deinit();
     // A readback is a screenshot: every asset is resolved before this frame,
     // even on a renderer that loads in the background (the editor's preview
     // answering the agent's `screenshot`) — a picture never depends on how
@@ -676,53 +677,112 @@ fn renderWithScreens(
             return error.RenderFailed;
         } };
     }
-    const history = @import("frame_past.zig");
-    const photo = session != null and session.?.picture == .player;
-    if (photo) {
-        _ = history.choose(renderer, true);
-        history.startAfresh(renderer);
-        renderer.sampling_photo = true;
-        bounced_light.beginPhoto(renderer, world, camera.position());
-    }
-    defer if (photo) {
-        bounced_light.endPhoto(renderer);
-        renderer.sampling_photo = false;
-        _ = history.choose(renderer, false);
+    const still: Still = .{
+        .allocator = allocator,
+        .renderer = renderer,
+        .instance = instance,
+        .world = shown.world,
+        .camera = shown.camera,
+        .time = shown.time,
+        .width = width,
+        .height = height,
+        .overlay = overlay,
+        .session = session,
+        .settings = settings,
+        .view = if (view) |*shot| shot else null,
+        .part = part,
+        .photo = session != null and session.?.picture == .player,
     };
-    // Keep the scene clock and camera still. Jitter and fur advance with
-    // view_frame. Only the last sample needs an overlay and a GPU readback.
-    const samples: usize = if (photo) 32 else 1;
-    const budget = if (photo) @import("../ops/photo_ops.zig").sampleBudgetMs(session.?) else null;
-    const start = if (budget != null) std.Io.Timestamp.now(session.?.io, .awake).toMilliseconds() else 0;
-    for (1..samples + 1) |count| {
-        renderer.renderWithSettings(shown.world, shown.camera, &target, shown.time, settings) catch |err| {
-            log.err("render failed: {s}", .{@errorName(err)});
-            return error.RenderFailed;
-        };
-        // Every pass has already resolved the whole image, with its own
-        // history weight. Measure completed GPU work, not submission time.
-        // After eight, start another pair only if it is likely to fit.
-        if (budget) |ms| {
-            if (count < 8 or count == samples or count % 2 != 0) continue;
-            _ = wgpu.wgpuDevicePoll(renderer.device, 1, null);
-            const elapsed = std.Io.Timestamp.now(session.?.io, .awake).toMilliseconds() - start;
-            const done: i64 = @intCast(count);
-            if (elapsed * (done + 2) >= @as(i64, ms) * done) break;
-        }
+    // No later frame makes good what a GPU error takes out of a still, as it does in
+    // a window: it is drawn once more, or there is none. Not even black is one.
+    for (0..2) |_| {
+        // In a window the effects the card had no room for wait before they ask again.
+        renderer.effect_draw.rest = 0;
+        const missing = gpu_errors.unmadeSubmits();
+        const answer = still.draw();
+        if (gpu_errors.unmadeSubmits() == missing) return answer;
+        allocator.free(answer catch &.{});
+        if (gpu_errors.deviceLost()) return error.DeviceLost;
+        // What the next one would go on from was drawn with a part missing. A photo starts
+        // afresh itself, and gave the renderer back to the window, which goes on from its own.
+        if (!still.photo) frame_past.startAfresh(renderer);
     }
-    // Nothing to see yet.
-    if (part == .start) return allocator.alloc(u8, 0);
-    if (view) |*shot| {
-        const seen = try shot.read(allocator, instance, shown.world, shown.camera, &target, shown.time, settings);
-        if (session.?.render_view_seen) |out| out.* = seen;
-    } else if (overlay) |live| {
-        // Before the readback, so the PNG carries the HUD.
-        if (session) |active| {
-            @import("screen_overlay.zig").drawKept(active, live, renderer, target.view, width, height);
-        } else live.drawWorld(world, target.view, width, height);
-    }
-    return readback(allocator, instance, renderer.device, renderer.queue, &target);
+    return error.CardRefused;
 }
+
+/// A still and all it is drawn with: `renderWithScreens` sets the rest.
+const Still = struct {
+    allocator: std.mem.Allocator,
+    renderer: *WorldRenderer,
+    instance: wgpu.WGPUInstance,
+    world: *const World,
+    camera: camera_mod.Camera,
+    time: f32,
+    width: u32,
+    height: u32,
+    overlay: ?*hud_dvui.HudOverlay,
+    session: ?*ops_mod.Session,
+    settings: @import("../project/rendering_settings.zig").Settings,
+    view: ?*@import("frame_view_reading.zig").Shot,
+    part: path_tracer.Part,
+    /// One that a game takes of itself: of up to 32 samples, each drawn onto those before it.
+    photo: bool,
+
+    /// Draw it and read it back. Moves nothing on: the same moment as often as it is called.
+    fn draw(self: *const Still) RenderError![]u8 {
+        const allocator = self.allocator;
+        const renderer = self.renderer;
+        var target = try ColorTarget.create(renderer.device, self.width, self.height);
+        defer target.deinit();
+        const missing = gpu_errors.unmadeSubmits();
+        if (self.photo) {
+            _ = frame_past.choose(renderer, true);
+            frame_past.startAfresh(renderer);
+            renderer.sampling_photo = true;
+            bounced_light.beginPhoto(renderer, self.world, self.camera.position());
+        }
+        defer if (self.photo) {
+            bounced_light.endPhoto(renderer);
+            renderer.sampling_photo = false;
+            _ = frame_past.choose(renderer, false);
+        };
+        // Keep the scene clock and camera still. Jitter and fur advance with
+        // view_frame. Only the last sample needs an overlay and a GPU readback.
+        const samples: usize = if (self.photo) 32 else 1;
+        const budget = if (self.photo) @import("../ops/photo_ops.zig").sampleBudgetMs(self.session.?) else null;
+        const start = if (budget != null) std.Io.Timestamp.now(self.session.?.io, .awake).toMilliseconds() else 0;
+        for (1..samples + 1) |count| {
+            renderer.renderWithSettings(self.world, self.camera, &target, self.time, self.settings) catch |err| {
+                log.err("render failed: {s}", .{@errorName(err)});
+                return error.RenderFailed;
+            };
+            // All that follow would be drawn onto what this one lacks.
+            if (count < samples and gpu_errors.unmadeSubmits() != missing) return error.CardRefused;
+            // Every pass has already resolved the whole image, with its own
+            // history weight. Measure completed GPU work, not submission time.
+            // After eight, start another pair only if it is likely to fit.
+            if (budget) |ms| {
+                if (count < 8 or count == samples or count % 2 != 0) continue;
+                _ = wgpu.wgpuDevicePoll(renderer.device, 1, null);
+                const elapsed = std.Io.Timestamp.now(self.session.?.io, .awake).toMilliseconds() - start;
+                const done: i64 = @intCast(count);
+                if (elapsed * (done + 2) >= @as(i64, ms) * done) break;
+            }
+        }
+        // Nothing to see yet.
+        if (self.part == .start) return allocator.alloc(u8, 0);
+        if (self.view) |shot| {
+            const seen = try shot.read(allocator, self.instance, self.world, self.camera, &target, self.time, self.settings);
+            if (self.session.?.render_view_seen) |out| out.* = seen;
+        } else if (self.overlay) |live| {
+            // Before the readback, so the PNG carries the HUD.
+            if (self.session) |active| {
+                @import("screen_overlay.zig").drawKept(active, live, renderer, target.view, self.width, self.height);
+            } else live.drawWorld(self.world, target.view, self.width, self.height);
+        }
+        return readback(allocator, self.instance, renderer.device, renderer.queue, &target);
+    }
+};
 
 /// Go on for about `nanoseconds` with the path-traced picture `renderer` has started.
 /// True once its last render can show it. Everything a renderer behind
@@ -965,6 +1025,7 @@ test {
     _ = @import("headless_tests.zig");
     _ = @import("player_photo_tests.zig");
     _ = @import("player_photo_light_tests.zig");
+    _ = @import("still_refused_tests.zig");
     // What `camera = editor` shows without an editor (a 2D project included).
     _ = @import("headless_editor_camera_tests.zig");
     // `bench --render`'s offscreen frame (docs/TESTING.md -> "Targets").

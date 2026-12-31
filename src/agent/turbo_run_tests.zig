@@ -151,3 +151,21 @@ test "tokens the lanes' Codex sessions spent count toward the run's limit, and o
     try expectEqual(turbo.End.tokens, mode.overLimit().?);
     try expectEqual(@as(u64, 1000), mode.lastRun().tokens);
 }
+
+test "a Turbo run on a CLI that reports no money: a money limit never ends it, the turns do" {
+    fake_now = 1_796_912_102_000;
+    // Money alone, as a person may write it: the time and the turns are zigame's own.
+    var loaded = try turbo.parse(allocator, "money", "{ \"version\": 1, \"projects\": [\"*\"], \"max_cost_usd\": 1 }", false);
+    errdefer loaded.deinit(allocator);
+    const mode = try turbo_run.Mode.create(allocator, io, loaded.policy, "/home/me/games/bounce", "codex", false, null);
+    defer mode.destroy();
+    mode.clock = fakeClock;
+    mode.begin("");
+    // Fifty million tokens a turn: far past one dollar at any price, and it goes on.
+    var turns: u32 = 1;
+    while (mode.afterTurn(.{ .ok = false, .turn_limit = true, .cost_usd = 0, .tokens = 50_000_000 }).? == .go_on) turns += 1;
+    try expectEqual(turbo.default_turns, turns);
+    try expectEqual(turbo.End.turns, mode.status().last_end.?);
+    try expectEqual(@as(u64, 1_000_000_000), mode.lastRun().tokens);
+    try expectEqual(@as(f64, 0), mode.lastRun().cost_usd);
+}

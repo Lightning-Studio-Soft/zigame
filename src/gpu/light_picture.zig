@@ -51,7 +51,7 @@ const had_format = wgpu.WGPUTextureFormat_R32Uint;
 const tests_format = wgpu.WGPUTextureFormat_RG32Uint;
 
 const source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++
-    @embedFile("../shaders/contact_view.wgsl") ++ @embedFile("../shaders/light_far_view.wgsl") ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/light_contact.wgsl") ++ @embedFile("../shaders/light_picture.wgsl") ++ @embedFile("../shaders/light_keep.wgsl");
+    @embedFile("../shaders/contact_view.wgsl") ++ @embedFile("../shaders/light_far_view.wgsl") ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/light_contact.wgsl") ++ @embedFile("../shaders/light_movers.wgsl") ++ @embedFile("../shaders/light_picture.wgsl") ++ @embedFile("../shaders/light_keep.wgsl");
 
 /// What finds the light of what is far away (light_far.wgsl): the probes' rays, and the scene they meet.
 const far_source = light_probes.shader ++ @embedFile("../shaders/contact_view.wgsl") ++ @embedFile("../shaders/light_far_view.wgsl") ++ @embedFile("../shaders/light_far.wgsl");
@@ -562,6 +562,8 @@ pub const LightPicture = struct {
     /// What is known of what is far away: by the window's pictures, by a still's, by a reflection probe's faces, by a film's, and
     /// by a photo's. One that is drawn in between leaves those of the others as they are.
     known: [5]Known = @splat(.{}),
+    /// Which of them the last picture was of.
+    whose: usize = 0,
     now: ?Now = null,
     /// How this frame's picture is seen.
     frame: shadow_contact.Frame = undefined,
@@ -883,13 +885,19 @@ pub const LightPicture = struct {
         return parts;
     }
 
+    /// Work of the last picture never reached the card: the next one knows of none before it.
+    pub fn lost(self: *LightPicture) void {
+        self.known[self.whose].before = null;
+    }
+
     /// With room for this picture. Those that nobody asks for any more go.
     fn knownOf(self: *LightPicture, now: *const Now) !*Known {
         if (!now.captured) for (&self.known) |*other| {
             other.idle += 1;
             if (other.idle > Known.idle_pictures) other.letGo();
         };
-        const known = &self.known[Known.whose(now)];
+        self.whose = Known.whose(now);
+        const known = &self.known[self.whose];
         known.idle = 0;
         errdefer known.letGo();
         const sides = asking(now.room, now.asks.every_other);

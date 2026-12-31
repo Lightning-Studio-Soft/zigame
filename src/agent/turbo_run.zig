@@ -33,6 +33,8 @@ pub const Status = struct {
     allowed: u32,
     refused: u32,
     decided: u32,
+    /// `turbo.Run.counted_both_ways`.
+    counted_both_ways: bool = false,
     /// How the last run ended, while no other has started.
     last_end: ?turbo.End,
 };
@@ -93,6 +95,16 @@ pub const Mode = struct {
         self.clearAllowedNoted();
         self.allowed_noted.deinit(self.allocator);
         self.allocator.destroy(self);
+    }
+
+    /// The person changed the CLI with Turbo mode on: what it spends is said the new one's
+    /// way (both ways in a run already going), and the next run's log names it.
+    pub fn setCli(self: *Mode, cli: []const u8, reports_cost: bool) void {
+        self.lock();
+        defer self.unlock();
+        self.cli = cli;
+        if (self.running and self.reports_cost != reports_cost) self.run.counted_both_ways = true;
+        self.reports_cost = reports_cost;
     }
 
     fn freeNotes(self: *Mode) void {
@@ -307,6 +319,7 @@ pub const Mode = struct {
             .allowed = self.run.allowed,
             .refused = self.run.refused,
             .decided = self.run.decided,
+            .counted_both_ways = self.run.counted_both_ways,
             .last_end = self.last_end,
         };
     }

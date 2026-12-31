@@ -470,6 +470,23 @@ pub const Simulation = struct {
         }
     };
 
+    /// **The rows as they are drawn**: read, never written, the heights in `heights`. The first
+    /// units are spawned before the ground is laid under them, and the step puts each on it. So
+    /// before the first one (a still picture, the editor before Play) they are drawn where that
+    /// step puts them, not at the crowd's own height, to the waist in a hill. The rows keep
+    /// theirs: the digest of a recording made with 1.0 has them.
+    pub fn drawnUnits(self: *const Simulation, allocator: std.mem.Allocator, heights: *std.ArrayList(f32)) error{OutOfMemory}!Units {
+        var units = self.units;
+        if (self.tick_index != 0) return units;
+        try heights.resize(allocator, units.count);
+        // A cell's top is its ground where nothing blocks it: one look a unit, and nothing to ask.
+        for (heights.items, units.x[0..units.count], units.z[0..units.count], units.climb[0..units.count]) |*height, px, pz, climb| {
+            height.* = self.field.top[self.field.clampedCellOf(px, pz)] + climb;
+        }
+        units.y = heights.items;
+        return units;
+    }
+
     /// The rows' digest: order-dependent over the rows, which is the point —
     /// index order is the crowd's history (`units.zig`).
     pub fn digest(self: *const Simulation) u64 {

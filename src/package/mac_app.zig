@@ -430,8 +430,9 @@ pub fn renderDmgScript(allocator: Allocator, fields: DmgFields) ![]u8 {
         \\#            --sign "Developer ID Application: <You> (<TEAMID>)" "$APP"
         \\#   xcrun notarytool submit "$DMG" --keychain-profile zigame --wait
         \\#   xcrun stapler staple "$DMG"
-        \\# Hardened runtime (--options runtime) is required for notarisation, and the
-        \\# Lua runtime may need com.apple.security.cs.allow-jit in an entitlements plist.
+        \\# Hardened runtime (--options runtime) is required for notarisation. A game that
+        \\# carries a .dylib (native code) also needs --entitlements with a plist that has
+        \\# com.apple.security.cs.disable-library-validation, or it will not load it.
         \\# The identifier those commands sign: {[bundle_id]s}
         \\
         \\# --- the disk image -----------------------------------------------------------

@@ -3,6 +3,7 @@
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const gpu_errors = @import("gpu_errors.zig");
+const passes = @import("passes.zig");
 
 /// Finish `encoder` into a command buffer, submit it to `queue`, and release
 /// BOTH handles. The submit consumes the recorded work, not the handles: the
@@ -32,10 +33,21 @@ pub fn submitEncoderChecked(queue: wgpu.WGPUQueue, encoder: wgpu.WGPUCommandEnco
         .label = .{ .data = label.ptr, .length = label.len },
     });
     const submitted = !gpu_errors.takeSuspect();
-    if (submitted) wgpu.wgpuQueueSubmit(queue, 1, &command);
+    if (submitted) {
+        wgpu.wgpuQueueSubmit(queue, 1, &command);
+        passes.arrived(encoder);
+    }
     wgpu.wgpuCommandBufferRelease(command);
     wgpu.wgpuCommandEncoderRelease(encoder);
     return submitted;
+}
+
+/// Let `encoder` go with what was recorded in it, which goes on from work that was refused.
+/// The errors its recording met go with it: left behind, they would have whatever is submitted
+/// next dropped, and that is another's sound work.
+pub fn drop(encoder: wgpu.WGPUCommandEncoder) void {
+    _ = gpu_errors.takeSuspect();
+    wgpu.wgpuCommandEncoderRelease(encoder);
 }
 
 /// `submitEncoder`, and the queue's index of the submission, which
@@ -52,6 +64,7 @@ pub fn submitEncoderForIndex(queue: wgpu.WGPUQueue, encoder: wgpu.WGPUCommandEnc
         .label = .{ .data = label.ptr, .length = label.len },
     });
     const index: ?wgpu.WGPUSubmissionIndex = if (gpu_errors.takeSuspect()) null else wgpu.wgpuQueueSubmitForIndex(queue, 1, &command);
+    if (index != null) passes.arrived(encoder);
     wgpu.wgpuCommandBufferRelease(command);
     wgpu.wgpuCommandEncoderRelease(encoder);
     return index;

@@ -386,7 +386,8 @@ zigame effect <project> bake my_fire --sheet 8x8 --side 128 --seconds 2
 (`bake_effect` for the agent.) It writes `assets/effects/my_fire-<fluid>.six.jpg` and answers with the
 emitter that plays it. For a loop the last frames flow into the first, so there is no seam. The camera
 looks from the front and fits the smoke; keep it inside its box, or its edge shows. `--out` with a name
-that ends in `.six.png` writes the same exactly, in a larger file. The emitter of a loop plays one
+that ends in `.six.png` writes the same exactly, in a larger file. When the graphics card refuses a part
+of the work, the answer says so and no file is written. The emitter of a loop plays one
 puff that flows into the next, so a baked fire is as wide and as bright as the live one. Raise its `rate`
 for a thicker one.
 
@@ -470,7 +471,8 @@ far shore of a lake is not in the lake. What that leaves:
 - `screens` lie over the whole picture, panes and all.
 
 When the graphics card has no room for what a picture's effects need, they are left out of it and asked for
-again twice a second; their light, their marks and their sounds go on, and so does the game.
+again twice a second; their light, their marks and their sounds go on, and so does the game. A screenshot has
+them or is an error (docs/RENDERING.md -> "GPU errors").
 
 ### Fewer pixels
 

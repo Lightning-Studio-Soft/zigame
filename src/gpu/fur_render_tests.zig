@@ -538,6 +538,61 @@ test "Fur cut short in a long coat hides the skin and shows no bands, dry and so
     }
 }
 
+test "Fur cut to nothing beside long hair flings no layer away, dry or soaked" {
+    // Where a layer begins under the skin its place was divided by the length of the hair, and where that is exactly nothing the layer lay far
+    // along the comb: dark needles from there to the next hair.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const shape = "assets/patches.png";
+    const state = "assets/wet.png";
+    try tmp.dir.createDirPath(std.testing.io, "assets");
+    var root: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &root);
+    var pixels: [64 * 64][4]u8 = undefined;
+    var beyond: [2]usize = .{ 0, 0 };
+    var within: [2]usize = .{ 0, 0 };
+    for (0..2) |wet| {
+        // Bare at the lower and the upper edge, as the maps repeat; long hair in the lower half, shorter in the upper one, and all combed down.
+        // So the lower corners are bare beside hair of another length than the upper ones.
+        for (&pixels, 0..) |*pixel, i| pixel.* = .{ 128, 128, 235, if (i / 64 < 4 or i / 64 >= 60) 0 else if (i / 64 < 32) 255 else 102 };
+        for ([_][]const u8{ shape, state }) |name| {
+            const file = try png.encodeRgba(allocator, 64, 64, std.mem.sliceAsBytes(&pixels));
+            defer allocator.free(file);
+            try tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = file });
+            for (&pixels) |*pixel| pixel.* = .{ if (wet == 1) 255 else 0, 0, 0, 255 };
+        }
+        var film = try CoatFilm.init();
+        defer film.deinit();
+        film.painter.setAssetRoot(root[0..length]);
+        // A square metre that faces the camera, with a corner of the mesh at each of its own.
+        film.world.getComponentMut(film.ball, components.MeshRenderer).?.setMesh("plane");
+        const square = film.world.getComponentMut(film.ball, components.Transform).?;
+        square.rotation = math.quatFromAxisAngle(math.vec3(1, 0, 0), std.math.pi / 2.0);
+        square.scale = math.splat(0.1);
+        const coat = film.world.getComponentMut(film.ball, components.Fur).?;
+        // At `full` no layer begins under the skin.
+        coat.quality = .high;
+        @memcpy(coat.shape_map[0..shape.len], shape);
+        coat.shape_map_len = shape.len;
+        @memcpy(coat.state_map[0..state.len], state);
+        coat.state_map_len = state.len;
+        for (0..8) |_| {
+            const picture = try film.draw(0);
+            defer allocator.free(picture);
+            // The square ends 80 pixels below the middle.
+            for (0..side * side) |i| {
+                if (picture[4 * i] > 235) continue;
+                if (i / side > side / 2 + 90) beyond[wet] += 1 else within[wet] += 1;
+            }
+        }
+    }
+    if (@import("render_test_support.zig").printMode()) std.debug.print("Fur beside bare skin: {d} dark pixels below the skin dry and {d} soaked, {d} and {d} within\n", .{ beyond[0], beyond[1], within[0], within[1] });
+    for (beyond, within) |out, in| {
+        try std.testing.expect(in > 8 * 25_000);
+        try std.testing.expectEqual(0, out);
+    }
+}
+
 test "Fur loses its fluff on the side that is wet" {
     var film = try CoatFilm.init();
     defer film.deinit();

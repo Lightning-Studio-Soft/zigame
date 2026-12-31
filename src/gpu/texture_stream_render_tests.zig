@@ -862,7 +862,7 @@ test "streamed textures: a still picture fails when the graphics card takes none
         var refusal = Refusal{ .lost = lost };
         yard.renderer.assets.reader = refusal.begin();
         defer gpu_errors.resetForTest();
-        try std.testing.expectError(if (lost) error.DeviceLost else error.RenderFailed, yard.shot());
+        try std.testing.expectError(if (lost) error.DeviceLost else error.CardRefused, yard.shot());
         gpu_errors.resetForTest();
         yard.renderer.assets.reader = .disk;
         yard.renderer.assets.clear();

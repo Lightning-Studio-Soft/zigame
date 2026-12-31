@@ -10,6 +10,9 @@
 // front. What is written is already multiplied by how solid it is, like a
 // particle.
 
+// The most steps along a line of sight (`most_strides`, `gpu/effects_air.zig`).
+const MOST_STEPS: u32 = 64u;
+
 @group(1) @binding(0) var<uniform> look: Look;
 @group(1) @binding(1) var<uniform> box: AirBox;
 @group(1) @binding(2) var smoothly: sampler;
@@ -106,7 +109,7 @@ fn fs_air(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         far = first * 1e-4;
         by = 1e-4;
         var now = first + stride * grain(at.xy);
-        for (var number = 0u; number < u32(steps); number = number + 1u) {
+        for (var number = 0u; number < min(u32(steps), MOST_STEPS); number = number + 1u) {
             let there = start + along * now;
             let one = textureSampleLevel(stuff, smoothly, there, 0.0);
             if (one.x > 0.001 || one.y > 0.001) {

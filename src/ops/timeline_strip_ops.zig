@@ -13,6 +13,7 @@
 //! long as it takes to read, and a question gets the first answer there is.
 const std = @import("std");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const ops_mod = @import("ops.zig");
 const story_ops = @import("story_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
@@ -317,7 +318,7 @@ const Show = struct {
         const session = self.answer.session;
         const pixels = session.renderer.?.renderSession(self.answer.arena, runner, .game, request.width, request.height) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
-            return self.answer.refuse("the picture at {d:.2} s could not be drawn ({s})", .{ self.time, @errorName(err) });
+            return self.answer.refuse("the picture at {d:.2} s could not be drawn ({s})", .{ self.time, picture_errors.words(err) });
         };
         const shot = self.shotOn();
         const name = if (shot) |on| story.shot_words.shortOf(on.row.name, name_chars) else "";

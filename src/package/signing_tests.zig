@@ -396,6 +396,51 @@ test "a Developer ID signs the .app, then it is notarised and stapled" {
     try expect(std.mem.indexOf(u8, entry.note, "notarised and stapled") != null);
 }
 
+test "a game's libraries are signed before it, but one of a team's, and it may load them" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var fakes = try support.FakeTools.init(allocator, io, sandbox.path());
+    defer fakes.deinit(allocator);
+    const config = try sandbox.writeMacConfig(&fakes, "");
+    defer allocator.free(config);
+    const app = try sandbox.fakeApp();
+    defer allocator.free(app);
+    const permission = try std.fmt.allocPrint(allocator, "{s}-entitlements.plist", .{app});
+    defer allocator.free(permission);
+    var signer = try signing.Signer.init(allocator, io, .{ .source = .{ .file = config } }, null);
+    defer signer.deinit();
+
+    // The fake `codesign -dv` answers with what is in the file. A name that only looks
+    // like a library's is none.
+    const Carried = struct { rel: []const u8, text: []const u8, signed: usize };
+    for ([_]Carried{
+        .{ .rel = "about.dylib.md", .text = "words", .signed = 0 },
+        .{ .rel = ".native/zigame-native.dylib", .text = "Signature=adhoc\nTeamIdentifier=not set\n", .signed = 1 },
+        .{ .rel = "runtime/libother.DYLIB", .text = "TeamIdentifier=ABCDE12345\n", .signed = 0 },
+    }) |carried| {
+        const path = try std.fs.path.join(allocator, &.{ app, "Contents", "Resources", "game", carried.rel });
+        defer allocator.free(path);
+        try writePath(path, carried.text);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fakes.log, .data = "" });
+        try signer.signMacApp(app);
+        const calls = try fakes.calls(allocator, io);
+        defer support.freeCalls(allocator, calls);
+        const app_call = calls[calls.len - 1];
+        if (std.mem.endsWith(u8, carried.rel, ".md")) {
+            try expectEqual(@as(usize, 1), calls.len);
+            try expectArgv(app_call, &.{ "codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, app });
+        } else {
+            try expectEqual(2 + carried.signed, calls.len);
+            try expectArgv(calls[0], &.{ "codesign", "-dv", "--verbose=2", path });
+            if (carried.signed == 1) try expectArgv(calls[1], &.{ "codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, path });
+            try expectArgv(app_call, &.{ "codesign", "--force", "--options", "runtime", "--timestamp", "--entitlements", permission, "--sign", identity, app });
+        }
+        try std.Io.Dir.cwd().deleteFile(io, path);
+    }
+    // The file was only for the tool.
+    try expect(!exists(permission));
+}
+
 test "signed without a notary profile, the report says Gatekeeper still blocks a download" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

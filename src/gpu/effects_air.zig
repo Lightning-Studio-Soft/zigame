@@ -16,7 +16,6 @@ const buffers = @import("effects_buffers.zig");
 const effects_draw = @import("effects_draw.zig");
 const effects_fluid = @import("effects_fluid.zig");
 const pipeline_share = @import("pipeline_share.zig");
-const submit = @import("submit.zig");
 const budget = @import("../effects/budget.zig");
 const curve_mod = @import("../effects/curve.zig");
 const definition_mod = @import("../effects/definition.zig");
@@ -545,7 +544,7 @@ pub const Airs = struct {
             if (kept.pass != null) {
                 const own = buffers.newEncoder(self.device, "effects air");
                 kept.air.empty(&self.solver, own, flow);
-                submit.submitEncoder(self.queue, own, "effects air");
+                buffers.submitKept(self.queue, own, "effects air");
             }
             const cold: [4]u32 = @splat(0);
             kept.heat.write(self.queue, 0, std.mem.asBytes(&cold));
@@ -600,7 +599,7 @@ pub const Airs = struct {
             const own = buffers.newEncoder(self.device, "effects air");
             one.steps = effects_fluid.most_steps;
             self.advance(own, one, kept.air.time + most_steps_seconds, true);
-            submit.submitEncoder(self.queue, own, "effects air");
+            buffers.submitKept(self.queue, own, "effects air");
             kept.air.submitted();
         }
         one.take(usual_rate, effects_fluid.most_steps);

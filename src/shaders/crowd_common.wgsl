@@ -284,3 +284,9 @@ fn sphere_in_planes(first: u32, center: vec3<f32>, radius: f32, cascade: bool) -
     }
     return true;
 }
+
+// How far above a unit's feet nothing of its card's shadow stands lower, of half
+// the unit's height (`above_ground` in crowd_shadow.wgsl).
+const CARD_SHADOW_LIFT: f32 = 0.35;
+// From where up a unit that throws one is lit, a little above that.
+const CARD_LIT_FROM: f32 = CARD_SHADOW_LIFT + 0.05;

@@ -18,6 +18,7 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const animation = @import("../animation/animation.zig");
 const asset_cache = @import("../assets/cache.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const layout = @import("../ui/layout.zig");
 const model_layout = @import("../ui/model_layout.zig");
 const model_stage = @import("model_stage.zig");
@@ -87,8 +88,8 @@ pub const Picture = struct {
     shown: Shown = .{},
     was: Shown = .{},
     is_tried: bool = false,
-    /// Whether it was drawn without something that is still to come: a finer level of a
-    /// texture, or a pipeline.
+    /// Whether it was drawn without something: what is still to come, as a finer level of a
+    /// texture or a pipeline, or what the graphics card refused a part of.
     is_short: bool = false,
     /// Of the frame that is being drawn: its nodes' own.
     look: ?*const Look = null,
@@ -277,12 +278,14 @@ pub const ModelViews = struct {
         picture.stage.turn(shown.turn, shown.seconds, game.clips);
         var seen_from = picture.stage.camera(look, wide / high);
         const before = lackedBy(small);
+        const dropped = gpu_errors.droppedSubmits();
         small.renderWithSettings(&picture.stage.world, seen_from.camera(), target, @floatCast(shown.seconds), .{}) catch |err| {
             log.err("the 3D model \"{s}\" was not drawn: {s}", .{ look.name(), @errorName(err) });
             return false;
         };
-        picture.is_short = !std.meta.eql(before, lackedBy(small));
         self.solid.?.run(target.view, small.pipeline.depth_view);
+        // One that something is missing from is drawn again, and one the graphics card refused a part of.
+        picture.is_short = !std.meta.eql(before, lackedBy(small)) or gpu_errors.droppedSubmits() != dropped;
         picture.is_drawn = true;
         picture.drawn_at = self.clock;
         self.drawn += 1;

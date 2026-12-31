@@ -242,9 +242,11 @@ test "height_terrain: tiles whose vertices a GPU error drops are written for the
         var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
         defer renderer.deinit();
         if (lost) {
-            // They are the first thing a frame submits.
+            // They are the first thing a window's frame submits, which nobody draws once more.
+            var target = try world_renderer.ColorTarget.create(device.device, width, height);
+            defer target.deinit();
             gpu_errors.report("validation", "one a test makes");
-            allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null));
+            try renderer.renderWithSettings(&world, camera.camera(), &target, 0, .{});
             try expectEqual(@as(u32, 1), gpu_errors.droppedSubmits());
             try expectEqual(@as(u64, 0), renderer.height_terrains.stats.written);
         }

@@ -559,6 +559,78 @@ test "Turbo: a policy that does not load leaves Turbo mode off and says why, and
     try expect(fixture.agent.turboMode() == null);
 }
 
+test "Turbo: under a CLI that reports no money the chat says so before a run, and a policy limited by money alone does not turn on" {
+    const fixture = try Fixture.create();
+    defer fixture.destroy();
+    const Policy = struct { name: []const u8, text: []const u8 };
+    for ([_]Policy{
+        .{ .name = "money", .text = "{ \"version\": 1, \"projects\": [\"*\"], \"max_cost_usd\": 5 }" },
+        .{ .name = "timed", .text = "{ \"version\": 1, \"projects\": [\"*\"], \"max_cost_usd\": 5, \"max_minutes\": 45 }" },
+        .{ .name = "plain", .text = "{ \"version\": 1, \"projects\": [\"*\"] }" },
+    }) |policy| {
+        var path: [64]u8 = undefined;
+        try fixture.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path, "config/turbo/{s}.json", .{policy.name}), .data = policy.text });
+    }
+
+    // Claude Code counts the money itself: every one of them turns on, and nothing is said.
+    for ([_][]const u8{ "money", "timed", "plain", "night" }) |name| try expect(chat_turbo.turnOn(&fixture.pane, name));
+    try expect(!fixture.hasNote("reports no money"));
+
+    // The CLI changes with Turbo mode on: `night` has other limits and goes along, said so,
+    // and what it spends is counted in tokens from here, not in dollars.
+    try fixture.pane.changeAgent(fixture.agent, .codex);
+    try expect(fixture.agent.turboMode() != null);
+    try fixture.expectNote("Turbo mode stays on. Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 30 min, 1,000,000 tokens or 4 turns.");
+    var line: [320]u8 = undefined;
+    try expect(std.mem.indexOf(u8, chat_turbo.statusText(&fixture.pane, &line).?, "$") == null);
+
+    // A run that is going while the CLI changes has spent both: the line, Settings and the
+    // summary say both, whichever CLI came first, and the next run is one CLI's again.
+    try fixture.pane.changeAgent(fixture.agent, .claude);
+    const mode = fixture.agent.turboMode().?;
+    for ([_]agent_mod.Provider{ .codex, .claude }) |next| {
+        mode.begin("");
+        _ = mode.afterTurn(.{ .ok = false, .turn_limit = true, .cost_usd = 4.2, .tokens = 600_000 });
+        try fixture.pane.changeAgent(fixture.agent, next);
+        _ = mode.afterTurn(.{ .ok = false, .turn_limit = true, .cost_usd = 0, .tokens = 300_000 });
+        try expect(std.mem.indexOf(u8, chat_turbo.statusText(&fixture.pane, &line).?, "$4.20 and 900,000 tokens") != null);
+        try expect(chat_turbo.snapshot(&fixture.pane).status.?.counted_both_ways);
+        const run = mode.finish(.turned_off).?;
+        var summary: [320]u8 = undefined;
+        try expect(std.mem.indexOf(u8, agent_mod.turbo.summaryText(&summary, &run, .turned_off, mode.now(), mode.reports_cost), "$4.20 and 900,000 tokens") != null);
+    }
+    mode.begin("");
+    _ = mode.afterTurn(.{ .ok = false, .turn_limit = true, .cost_usd = 0.5, .tokens = 1000 });
+    try expect(std.mem.indexOf(u8, chat_turbo.statusText(&fixture.pane, &line).?, "$0.50 ·") != null);
+    _ = mode.finish(.turned_off);
+
+    for ([_]agent_mod.Provider{ .codex, .antigravity }) |provider| {
+        if (fixture.agent.provider != provider) try fixture.pane.changeAgent(fixture.agent, provider);
+        const cli = fixture.agent.capabilities().display_name;
+        errdefer std.debug.print("under {s}\n", .{cli});
+        fixture.pane.convo.clear();
+        // Nothing to say where there is no money limit.
+        try expect(chat_turbo.turnOn(&fixture.pane, "plain"));
+        try expect(!fixture.hasNote("reports no money"));
+        // Time was chosen too: on, and the line says what ends the run.
+        try expect(chat_turbo.turnOn(&fixture.pane, "timed"));
+        var words: [256]u8 = undefined;
+        try fixture.expectNote(try std.fmt.bufPrint(&words, "{s} reports no money, so the $5.00 limit cannot apply here: a run ends after 45 min or 20 turns, whatever it costs.", .{cli}));
+        // Money alone: off, with what to add.
+        try expect(!chat_turbo.turnOn(&fixture.pane, "money"));
+        try expect(fixture.agent.turboMode() == null);
+        try fixture.expectNote(try std.fmt.bufPrint(&words, "Turbo mode is off: {s} reports no money, and $5.00 is the only limit 'money' names. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.", .{cli}));
+    }
+
+    // Money alone, and the CLI changes: it does not go along.
+    try fixture.pane.changeAgent(fixture.agent, .claude);
+    try expect(chat_turbo.turnOn(&fixture.pane, "money"));
+    fixture.pane.convo.clear();
+    try fixture.pane.changeAgent(fixture.agent, .codex);
+    try expect(fixture.agent.turboMode() == null);
+    try fixture.expectNote("Turbo mode off: Codex CLI reports no money, and the policy names no other limit. The next prompt raises a card.");
+}
+
 /// The Turbo line alone, in a chat as wide as the window.
 const StripBody = struct {
     strip: chat_turbo.Strip,

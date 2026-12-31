@@ -107,7 +107,7 @@ pub const Growing = struct {
             if (keep) |queue| {
                 const encoder = newEncoder(device, self.label);
                 wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, old, 0, made, 0, self.size);
-                submit.submitEncoder(queue, encoder, self.label);
+                submitKept(queue, encoder, self.label);
             }
             // The copy holds on to it until it has run.
             wgpu.wgpuBufferRelease(old);
@@ -238,6 +238,21 @@ pub fn endCompute(pass: wgpu.WGPUComputePassEncoder) void {
 
 pub fn newEncoder(device: wgpu.WGPUDevice, label: []const u8) wgpu.WGPUCommandEncoder {
     return wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = view(label) });
+}
+
+/// How often something the effects keep did not reach the graphics card, on this thread.
+pub threadlocal var refused: u64 = 0;
+/// `refused` when the picture that is being drawn began.
+pub threadlocal var refused_before: u64 = 0;
+
+/// Submit what the effects keep from picture to picture. When the card refuses it, no more
+/// of this picture goes there either, which would go on from what never was, and
+/// `WorldEffects` begins all of them again.
+pub fn submitKept(queue: wgpu.WGPUQueue, encoder: wgpu.WGPUCommandEncoder, label: []const u8) void {
+    if (refused != refused_before) {
+        submit.drop(encoder);
+        refused += 1;
+    } else if (!submit.submitEncoderChecked(queue, encoder, label)) refused += 1;
 }
 
 test {

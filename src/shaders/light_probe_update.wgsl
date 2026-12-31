@@ -493,6 +493,36 @@ fn probe_usual(number: vec3<f32>, level: u32) -> f32 {
     return select(-1.0, sum.x / max(sum.y, 1.0e-6), sum.y > 0.1);
 }
 
+// So many rounds the light of the next grid counts for that a probe begins with.
+const PROBE_BORROWS: f32 = 40.0;
+
+// Whether one begins from nothing in this round, as `judge_probes` has it. One that has long been there and gets out of somebody's
+// way goes on from its own light.
+fn probe_begins(at: u32, pair: ProbePair) -> bool {
+    return (pair.flags & PROBE_NEW) != 0u || probe_places[at].sights <= 0.0 || probe_places[at].says == PROBE_SILENT
+        || (probe_places[at].leaves > 0.0 && probe_places[at].began < PROBE_COVERED);
+}
+
+// One of the next grid's eight probes around number `number` of `level`: where it is kept, and in w how much it counts there.
+// One behind a wall has another room's light.
+fn probe_lends(number: vec3<f32>, offset: vec3<f32>, level: u32, corner: u32) -> vec4<f32> {
+    let next = level + 1u;
+    let low = env.probe_levels[next].xyz;
+    let asks = (number + offset + PROBE_SHIFT) * 0.5 - PROBE_SHIFT;
+    let there = floor(asks) + vec3<f32>((vec3<u32>(corner) >> vec3<u32>(0u, 1u, 2u)) & vec3<u32>(1u));
+    if (any(there < low) || any(there >= low + env.probe_size.xyz)) {
+        return vec4<f32>(0.0);
+    }
+    let slot = probe_slot(there);
+    let known = textureLoad(probe_known, probe_known_mean(slot, next), 0).a;
+    let one = probe_near(probe_slot(floor(asks)) + fract(asks), corner, f32(next));
+    if (one.state.w <= 0.0 || (known <= PROBE_KNOWS && known > -32.0)) {
+        return vec4<f32>(slot, 0.0);
+    }
+    let between = 1.0 - abs(one.aside);
+    return vec4<f32>(slot, between.x * between.y * between.z * probe_near_sees(one, -(one.aside + one.state.xyz), env.probe_levels[next].w).y);
+}
+
 // How sure one is that is new to the grid: how far off all its rounds may be together, over what they say. Between lit
 // walls its rays soon agree. One that met a lit room once is not sure of it. While new light comes in none is: it would
 // show that before the others do.
@@ -514,6 +544,44 @@ fn remember_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
         let usual = select(-1.0, probe_usual(number, pair.level), grows);
         probe_places[at].part = select(probe_part(number, pair.level), -usual - 1.0e-6, usual >= 0.0);
     }
+    // One that knows nothing begins with the light of the next grid: what a few rays find is chance for the most part, and somebody in
+    // the middle of a room, where nothing was to light before they came, had its colour from one picture to the next.
+    var lends: array<vec4<f32>, 16>;
+    var lent = vec2<f32>(0.0);
+    for (var second = 0u; second < 2u; second++) {
+        let number = probe_number(pair, second);
+        let at = probe_index(probe_slot(number), pair.level);
+        if (pair.level + 1u >= u32(env.probe_size.w) || !probe_begins(at, pair)) {
+            continue;
+        }
+        var counts = 0.0;
+        for (var corner = 0u; corner < 8u; corner++) {
+            let one = probe_lends(number, probe_places[at].offset, pair.level, corner);
+            lends[second * 8u + corner] = one;
+            counts += one.w;
+        }
+        counts = select(counts, 0.0, counts < 0.1);
+        lent += select(vec2<f32>(counts, 0.0), vec2<f32>(0.0, counts), second != 0u);
+        if (all(texel.xy == vec2<u32>(second, 0u))) {
+            var color = vec3<f32>(0.0);
+            var rounds = 0.0;
+            // While light that is new all of a sudden comes in, the next grid may still have that before it.
+            let most = select(PROBE_BORROWS, 1.0, probe_frame.rises != 0u);
+            for (var corner = 0u; corner < 8u; corner++) {
+                let one = lends[second * 8u + corner];
+                if (one.w > 0.0) {
+                    color += textureLoad(probe_known, probe_known_mean(one.xyz, pair.level + 1u), 0).rgb * one.w;
+                    rounds += min(abs(probe_places[probe_index(one.xyz, pair.level + 1u)].age), most) * one.w;
+                }
+            }
+            // `judge_probes` takes it from there, and that it is lent.
+            probe_places[at].old_age = 0.0;
+            if (counts > 0.0) {
+                probe_places[at].color = color / counts;
+                probe_places[at].old_age = -max(rounds, 1.0);
+            }
+        }
+    }
     for (var picture = 0u; picture < 4u; picture++) {
         let slot = probe_slot(probe_number(pair, picture % 2u));
         let corner = probe_known_corner(slot, pair.level) + vec2<i32>(0, i32(picture / 2u) * i32(probe_shine_below()));
@@ -523,7 +591,20 @@ fn remember_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
             let shown = textureLoad(env_brdf_lut, corner + vec2<i32>(texel.xy) + vec2<i32>(0, i32(probe_light_top())), 0);
             known = mix(shown, known, probe_is_new(probe_places[probe_index(slot, pair.level)], (pair.flags & PROBE_LEAPT) != 0u));
         }
-        probe_memory[group.x * PROBE_MEMORY + picture * 49u + texel.y * 7u + texel.x] = probe_kept(pair, known);
+        var kept = probe_kept(pair, known);
+        if (lent[picture % 2u] > 0.0) {
+            var light = vec4<f32>(0.0);
+            for (var corner = 0u; corner < 8u; corner++) {
+                let one = lends[picture % 2u * 8u + corner];
+                if (one.w > 0.0) {
+                    let from_it = probe_known_corner(one.xyz, pair.level + 1u) + vec2<i32>(texel.xy) + vec2<i32>(0, i32(picture / 2u) * i32(probe_shine_below()));
+                    light += textureLoad(probe_known, from_it, 0) * one.w;
+                }
+            }
+            light /= lent[picture % 2u];
+            kept = vec2<u32>(pack2x16float(light.xy), pack2x16float(light.zw));
+        }
+        probe_memory[group.x * PROBE_MEMORY + picture * 49u + texel.y * 7u + texel.x] = kept;
     }
 }
 
@@ -1336,6 +1417,8 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     let stood = probe_stands(probe, probe_asks(pair, probe, probe_number(pair, second)));
     var place = probe_places[probe];
     let gives_way = probe_gives_way(place) && place.began < PROBE_COVERED + PROBE_CLEARS;
+    let lent = max(-place.old_age, 0.0);
+    place.old_age = max(place.old_age, 0.0);
     // The rays began at its own point of the grid, and it stands elsewhere.
     let asks = any(stood != place.offset);
     // Who stays over it is in its way as a wall is, though they sway. Not while a door opens beside it, nor where it has
@@ -1627,7 +1710,7 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
         before = vec2<f32>(0.0, 1.0);
     }
     if (!knows) {
-        before = vec2<f32>(0.0, 1.0);
+        before = vec2<f32>(lent, 1.0);
         sights = 0.0;
     }
     place.drift_color = drift_color * (1.0 - before.y);
@@ -1642,9 +1725,9 @@ fn judge_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     place.began = select(min(began + 1.0, select(100.0, PROBE_COVERED + PROBE_FREE, eases)), 1.0, was_inside || silent || (pair.flags & PROBE_NEW) != 0u);
     let gently = probe_is_gentle(place, pair);
     let share = probe_takes(place.age, place.began, pair);
-    place.varies = mix(place.varies, now * groups, share);
+    place.varies = mix(place.varies, now * groups, select(share, 1.0, !knows));
     place.color = mix(place.color, mean, share);
-    place.way = mix(place.way, mean_way, share);
+    place.way = mix(place.way, mean_way, select(share, 1.0, !knows));
     place.sights = select(1.0, -1.0, inside) * (sights + 1.0);
     // From another place everything is at another distance.
     place.leaves = select(hidden, 1.0, moved);

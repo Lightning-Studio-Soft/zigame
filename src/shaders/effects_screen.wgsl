@@ -17,10 +17,13 @@ struct Veil {
     share: f32,
 };
 
+// `most_veils`, `gpu/effects_screen.zig`.
+const MOST_VEILS: u32 = 4u;
+
 struct Veils {
     // How many there are, how bright their colours are written.
     count: vec4<f32>,
-    list: array<Veil, 4>,
+    list: array<Veil, MOST_VEILS>,
 };
 
 @group(0) @binding(0) var<uniform> look: Look;
@@ -100,7 +103,7 @@ fn part_way(plain: vec3<f32>, lit: vec3<f32>, share: f32) -> vec3<f32> {
 @fragment
 fn fs_veil(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = at.xy / look.size.xy;
-    let count = u32(veils.count.x);
+    let count = min(u32(veils.count.x), MOST_VEILS);
     var blur = 0.0;
     var split = 0.0;
     var middle = vec2<f32>(0.5);

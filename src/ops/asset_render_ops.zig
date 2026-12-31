@@ -27,6 +27,7 @@
 //! carries the numbers and says why nothing was drawn.
 const std = @import("std");
 const api = @import("api.zig");
+const picture_errors = @import("picture_errors.zig");
 const ops_mod = @import("ops.zig");
 const gltf = @import("../assets/gltf.zig");
 const asset_path = @import("../assets/asset_path.zig");
@@ -855,8 +856,8 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
         const pixels = renderer.render(session.allocator, &studio.world, .game, request.width, request.height, 0) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                log.err("render_asset: render {s} ({s})", .{ shot.name, @errorName(err) });
-                return error.RenderFailed;
+                log.err("render_asset: render {s} ({s})", .{ shot.name, picture_errors.words(err) });
+                return picture_errors.of(err);
             },
         };
         defer session.allocator.free(pixels);

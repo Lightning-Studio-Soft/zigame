@@ -30,6 +30,13 @@ tools/zig build test:all        # all tests, needs GPU deps (headless render, st
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
 tools/watch.sh start test:core a_tests b_tests   # keep those tests built and run them again 1 to 5 seconds after every save (`test:engine` for the
                                 # GPU ones); `tools/watch.sh wait` prints what is wrong, `stop` ends it (docs/TESTING.md -> "Seconds after a save")
+tools/watch.sh start program    # the same for zigame and the game template: .zig-cache/watch-program/out/bin holds them as last saved, Debug
+tools/watch.sh start check -Dtarget=x86_64-windows-gnu   # and for `check` below. `wait program`, `stop check` name which watch is meant
+tools/warm.sh                   # keep this machine's compiled C libraries (Jolt, SDL, Lua, ...) in ~/.cache/zigame/warm: the first build of
+                                # every new worktree starts from them by itself, at less than half the processor time. Once, and after a dependency moved;
+                                # `tools/warm.sh -Dtarget=x86_64-windows-gnu` adds the Windows ones. Release builds and GitHub never use it
+tools/zig build libraries       # those libraries alone, and the translated C headers: what tools/warm.sh runs
+tools/zig build game-template   # the game template alone, as `zigame` above is the editor alone
 tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word;
                                 # a word that no test has in its name fails the run (docs/TESTING.md -> "A filter that names no test")
 tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI's nightly
@@ -46,10 +53,12 @@ tools/zig build test:engine -Dtest-filter=wire -Dtest-filter=server -Dtest-secon
                                 # none starts after 120 s: how CI runs the tests nearest a change (docs/TESTING.md -> "Shards")
 tools/zig build check -Dtarget=x86_64-windows-gnu   # zigame up to the compiler's errors, with no binary: the Windows check a
                                 # machine without Windows can make, and the one CI makes on Linux
-tools/zig build test:all -Dzig-backend=self   # a Windows Debug build's Zig code (zigame, the game template, the test binaries)
-                                # through Zig's own x86_64 backend instead of LLVM, which compiles it faster. Stock Zig cannot link
-                                # that; zigame-zig, our patched build of the pinned Zig, can (the zig-toolchain skill). `llvm` is
-                                # the default; other systems and release builds ignore the option
+tools/zig build -Dtarget=x86_64-windows-gnu   # a Debug build for Windows, on Windows or from Linux: Zig's own x86_64 backend compiles
+                                # its Zig code (zigame, the game template, the test binaries) when zigame-zig is installed, our patched
+                                # build of the pinned Zig (`tools/zig_bump.sh own`; the zig-toolchain skill). Without it LLVM does, which
+                                # takes longer, and a line says so. `-Dzig-backend=llvm` asks for LLVM; `ZIGAME_OWN_ZIG=0` turns zigame-zig
+                                # off. What players get is stock Zig's and LLVM's work: `build.zig` refuses zigame-zig for `web` and for every
+                                # build that is not Debug. `tools/zig.cmd` (cmd, PowerShell) always runs stock Zig
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)
 ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, from elsewhere; ZIGAME_FUZZ_ONLY=<target>,
                                 # ZIGAME_FUZZ_REPRO=<iteration> + ZIGAME_FUZZ_CURRENT=<file> turn a report into a corpus file
@@ -131,7 +140,8 @@ zig-out/bin/zigame editor [dir] --dangerously-skip-permissions   # skip every pe
 zig-out/bin/zigame editor [dir] --turbo <policy>   # Turbo mode from the start: no one at the keyboard, no card; the policy
                                                # (turbo/<policy>.json in your own config folder; safe is built in) answers every
                                                # prompt, questions are left to the agent, the first message starts a run held to
-                                               # its limits; a policy that does not load leaves it off and sends no --say.
+                                               # its limits; a policy that does not load leaves it off and sends no --say, and so
+                                               # does one that names no limit but money under a CLI that reports none (Codex, Antigravity CLI).
                                                # 
 zig-out/bin/zigame editor [dir] --say "text" [--max-turns N]   # dev: submit one turn at startup (costs money; each turn capped at 40 agent steps, or N)
 zig-out/bin/zigame editor [dir] --driver <file>   # ALSO listen for an outside agent: 127.0.0.1, a random port, a bearer token;
