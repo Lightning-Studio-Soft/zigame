@@ -190,11 +190,12 @@ and the local player's identity. Invites and relayed matches are separate featur
    and either Utils 011 (SDK 1.65) or Utils 010 (SDKs 1.63 and 1.64).
    It looks for those exports, newest first, before starting and checks the
    App ID afterwards. No SDK file is in zigame or downloaded by the build.
-3. Add `"steam": {"app_id": 12345}` to `project.json`, replacing 12345 with
-   your App ID. Put the runtime beside the game executable or add
-   `"directory": "runtime"` inside `steam` to use that project folder instead.
-   Include the file yourself when packaging. Use forward slashes. No system
-   library search is made for the runtime.
+3. Add `"steam": {"app_id": 12345, "directory": "runtime"}` to `project.json`.
+   Use your own App ID and put the library in that folder inside the project.
+   Use forward slashes. `zigame build` copies that folder with the project.
+   If you omit `directory`, put the library beside the executable after
+   each build, before signing the game. Changing a signed Mac app breaks
+   its signature. The player never searches system directories for Steam.
 4. Run a trusted game in its own window. Prefer launching through Steam.
    The player starts Steam before creating the graphics device so the
    [overlay](https://partner.steamgames.com/doc/features/overlay) can attach. For
