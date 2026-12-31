@@ -150,28 +150,39 @@ test "a Debug build on macOS reports a frame time and never asserts it" {
     try std.testing.expect(std.mem.indexOf(u8, bench.TimingTrust.untrusted_build.reason(), "macOS") != null);
 }
 
-/// The addresses its callers go on at, the nearest first, as std's own unwinder finds them in the
-/// binary's DWARF: what a trace on a Mac is without the test runner's `debug`.
-noinline fn unwound(addresses: []usize) !void {
-    const Binary = std.debug.TargetInfo(builtin.os.tag, builtin.cpu.arch);
-    var binary: Binary = .init;
-    defer binary.deinit(std.testing.io);
-    var context: Binary.UnwindContext = .init(&.current());
-    defer context.deinit();
-    for (addresses) |*address| address.* = try binary.unwindFrame(std.testing.io, &context);
-}
+/// Three calls, each of which notes where it returns to, and the trace taken in the innermost.
+const Calls = struct {
+    returns: [3]usize = undefined,
+    walked: [4]usize = undefined,
+    length: usize = 0,
 
-test "a stack trace of a test on a Mac is read off the frame pointers, and is the one its DWARF gives" {
-    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    noinline fn outer(self: *Calls) void {
+        self.returns[2] = @returnAddress();
+        self.middle();
+        std.mem.doNotOptimizeAway(self);
+    }
+
+    noinline fn middle(self: *Calls) void {
+        self.returns[1] = @returnAddress();
+        self.inner();
+        std.mem.doNotOptimizeAway(self);
+    }
+
+    noinline fn inner(self: *Calls) void {
+        self.returns[0] = @returnAddress();
+        self.length = std.debug.captureCurrentStackTrace(.{}, &self.walked).return_addresses.len;
+        std.mem.doNotOptimizeAway(self);
+    }
+};
+
+test "a stack trace of a test holds the calls that led to it, on a Mac read off the frame pointers" {
     // Without the runner's `debug` a compile for a Mac ends here, on Linux too (`zig build mac-check`).
-    comptime std.debug.assert(!std.debug.SelfInfo.can_unwind);
-    var walked: [4]usize = undefined;
-    const trace = std.debug.captureCurrentStackTrace(.{}, &walked);
-    try std.testing.expectEqual(walked.len, trace.return_addresses.len);
-    var expected: [4]usize = undefined;
-    try unwound(&expected);
-    // The first is where in this test each was asked for.
-    try std.testing.expectEqualSlices(usize, expected[1..], walked[1..]);
+    if (builtin.os.tag.isDarwin()) comptime std.debug.assert(!std.debug.SelfInfo.can_unwind);
+    var calls: Calls = .{};
+    calls.outer();
+    try std.testing.expectEqual(calls.walked.len, calls.length);
+    // The first is where in `inner` it was asked for.
+    try std.testing.expectEqualSlices(usize, &calls.returns, calls.walked[1..]);
 }
 
 test "counts gate everywhere, including where the clock does not" {
