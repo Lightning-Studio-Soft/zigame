@@ -5138,6 +5138,12 @@ the camera's side of it. It takes the eight probes around the point, each by how
   where something stands before the place on the whole, not just at the edge of the texel, and there who isn't
   sure still counts a fiftieth (`strict`). ⚠ Hold the side of a window to more and it is black: it is often lit
   by one that isn't sure.
+  A wall is no such strip because something hides it. In the corner of a room, beside somebody who stands before the
+  rest of the wall, no metre of it is in sight. There it goes on all the same unless something farther back shows past an
+  edge of it (`PROBE_WIDE_HIDES`, straight off the wall: the sides of a round tunnel hide nothing). ⚠ Taken for a strip the
+  end of a shut passage was white for a moment beside who walked there, with the day from outside a wall 20 cm thick.
+  The edge is looked for close by as well, 6 to 50 cm off: of the side of a window far down a hall only a strip is in sight,
+  and half a metre on is what stands before it. Without that it was a third as light as it should be.
 - **Who doesn't surely see a place has no say in it as long as anybody else does**, near or on another grid. How
   well a grid finds a place (`plain`) goes by the sure ones and those indoors alone, however narrow the surface is, and
   for a ray's end as for the picture. An edge in the texel counts against them there too (`widest`): at the foot of a
