@@ -83,7 +83,7 @@ pub const Limb = extern struct {
 /// One of the things rays meet that don't stand still, as `TraceScene.bodyOf` tells of it.
 pub const Body = struct {
     at: [3]f32,
-    /// Where it was before it moved the last time.
+    /// Where it was in the picture before it moved the last time.
     from: [3]f32,
     box: Box,
     limb: Limb,

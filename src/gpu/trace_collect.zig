@@ -107,6 +107,8 @@ const Part = struct {
     mesh: *trace_scene.Mesh,
     /// From the mesh to the group's own space.
     local: Mat,
+    /// Which limb of which model it is; 0 for all that is no limb.
+    limb: u64 = 0,
 };
 
 /// What one entity, or one piece of ground, put in the scene.
@@ -117,6 +119,8 @@ const Group = struct {
     digest: u64 = 0,
     /// When it was last there. Not kept for a `MeshRenderer`: the world tells.
     seen: u64 = 0,
+    /// Some of its limbs were only put there, and lie at rest instead of in its pose.
+    rests: bool = false,
 };
 
 /// What is known of a `MeshRenderer` beside its group.
@@ -157,7 +161,7 @@ const View = struct {
     eye: [3]f32,
 };
 
-const Wanted = struct { mesh: *trace_scene.Mesh, local: Mat, surface: Surface };
+const Wanted = struct { mesh: *trace_scene.Mesh, local: Mat, surface: Surface, limb: u64 = 0 };
 
 /// A rounded box around what one joint moves, in the space the skin rests in.
 const Limb = struct { joint: u32, centre: [3]f32, half: [3]f32 };
@@ -305,7 +309,8 @@ pub const Collector = struct {
             if (index >= group.parts.items.len) {
                 try group.parts.ensureUnusedCapacity(self.allocator, 1);
                 const id = try self.scene.place(wanted.mesh, at, wanted.surface);
-                group.parts.appendAssumeCapacity(.{ .id = id, .mesh = wanted.mesh, .local = wanted.local });
+                group.parts.appendAssumeCapacity(.{ .id = id, .mesh = wanted.mesh, .local = wanted.local, .limb = wanted.limb });
+                group.rests = group.rests or wanted.limb != 0;
                 continue;
             }
             const part = &group.parts.items[index];
@@ -318,11 +323,17 @@ pub const Collector = struct {
                 }
                 const id = try self.scene.place(wanted.mesh, at, wanted.surface);
                 self.scene.remove(part.id);
-                part.* = .{ .id = id, .mesh = wanted.mesh, .local = wanted.local };
+                part.* = .{ .id = id, .mesh = wanted.mesh, .local = wanted.local, .limb = wanted.limb };
+                group.rests = group.rests or wanted.limb != 0;
                 continue;
             }
-            part.local = wanted.local;
-            self.scene.move(part.id, at);
+            // The same limb painted anew stays in its pose.
+            if (wanted.limb == 0 or part.limb != wanted.limb) {
+                part.local = wanted.local;
+                part.limb = wanted.limb;
+                group.rests = group.rests or wanted.limb != 0;
+            }
+            self.scene.move(part.id, math.mul(part.local, matrix));
             self.scene.repaint(part.id, wanted.surface);
         }
         self.trim(group, self.wanted.items.len);
@@ -599,11 +610,11 @@ pub const Collector = struct {
                 const ball = try self.primitiveMesh(.sphere);
                 var all: f32 = 0;
                 for (limbs) |limb| all += roundness(limb);
-                for (limbs) |limb| {
+                for (limbs, 0..) |limb, index| {
                     var part = surface;
                     part.whole = all / roundness(limb);
                     part.ball = true;
-                    try self.want(ball, limbAtRest(limb), part);
+                    try self.wanted.append(self.allocator, .{ .mesh = ball, .local = limbAtRest(limb), .surface = part, .limb = limbKey(source, asset.load, number, index) });
                 }
                 continue;
             }
@@ -779,6 +790,9 @@ pub const Collector = struct {
             try self.followPose(renderer, arena, world, entity);
         }
         self.pose_cursor = (self.pose_cursor + due) % count;
+        // Who was only put there doesn't wait for their turn, or they would go from how they rest into their pose, a way nobody went. Of a
+        // wave that comes at once that is everybody, in this one picture.
+        for (self.posed.items) |entity| if (self.renderers.items[entity].rests) try self.followPose(renderer, arena, world, entity);
     }
 
     fn followPose(self: *Collector, renderer: *WorldRenderer, arena: Allocator, world: *const World, entity: Entity) !void {
@@ -798,6 +812,8 @@ pub const Collector = struct {
             if (primitive.skin_vertices == null) continue;
             const limbs = try self.bodyOf(source, @intCast(number), asset, primitive);
             while (next < group.parts.items.len and group.parts.items[next].mesh != ball) next += 1;
+            // Light goes by a glass visor, and none of its limbs is there.
+            if (next >= group.parts.items.len or group.parts.items[next].limb != limbKey(source, asset.load, number, 0)) continue;
             if (next + limbs.len > group.parts.items.len) return;
             const joints = try jointsOf(renderer, arena, world, entity, &asset.model, skin, if (plan) |*whole| whole else null);
             for (limbs, group.parts.items[next..][0..limbs.len]) |limb, *part| {
@@ -806,6 +822,7 @@ pub const Collector = struct {
             }
             next += limbs.len;
         }
+        group.rests = false;
     }
 
     // ─── Ground, water and cloth ──────────────────────────────────────────────
@@ -1357,6 +1374,12 @@ fn lane(row: math.Vec, axis: usize) f32 {
 
 /// The unit ball stretched around a limb. A ball touches its box in six points
 /// only, so it is a little larger than the box.
+/// `Part.limb` for the limb `index` of a model's primitive `number`, as of one `load` of its file.
+fn limbKey(source: u64, load: u32, number: usize, index: usize) u64 {
+    const which = [3]u32{ load, @intCast(number), @intCast(index) };
+    return std.hash.Wyhash.hash(source, std.mem.asBytes(&which));
+}
+
 fn limbAtRest(limb: Limb) Mat {
     const size = zm.scaling(limb.half[0] * 2.2, limb.half[1] * 2.2, limb.half[2] * 2.2);
     return zm.mul(size, zm.translation(limb.centre[0], limb.centre[1], limb.centre[2]));

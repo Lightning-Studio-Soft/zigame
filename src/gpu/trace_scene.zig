@@ -260,7 +260,7 @@ const Instance = struct {
     /// `stays_after` ago. Who only sways isn't.
     goes: bool = false,
     left: [3]f32 = .{ 0, 0, 0 },
-    /// Where it was before it moved the last time.
+    /// Where it was at the commit before it moved the last time.
     from: [3]f32 = .{ 0, 0, 0 },
     left_at: u32 = 0,
     /// It came to where it is bit by bit, not from one picture to the next.
@@ -881,7 +881,13 @@ pub const TraceScene = struct {
         const instance = &self.instances.items[id];
         if (std.mem.eql(u8, std.mem.asBytes(&instance.matrix), std.mem.asBytes(&matrix))) return;
         const same = self.slack > 0 and standsAs(instance.matrix, matrix, self.slack);
-        if (!same) instance.from = placeOf(instance.matrix);
+        // A limb goes along with its body first and then into its pose, before the next commit: where it was in between nobody saw. And
+        // what was only put there since the last one was nowhere before.
+        if (!same and instance.moved != self.commits) {
+            instance.from = placeOf(instance.matrix);
+        } else if (!same and instance.fresh) {
+            instance.from = placeOf(matrix);
+        }
         instance.matrix = matrix;
         if (same) return if (instance.isBuilt()) self.refresh(id);
         const solid = !instance.moves;
