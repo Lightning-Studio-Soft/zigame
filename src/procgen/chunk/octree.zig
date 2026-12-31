@@ -244,6 +244,13 @@ pub const OctreeLod = struct {
         }
     }
 
+    /// These found no place: the next `update` has them in its queue again.
+    pub fn askAgain(self: *OctreeLod, keys: []const NodeKey) void {
+        for (keys) |key| if (self.nodes.getPtr(key)) |node| {
+            node.mesh_queued = false;
+        };
+    }
+
     /// Get nodes that need mesh generation.
     pub fn getMeshQueue(self: *const OctreeLod) []const NodeKey {
         return self.mesh_queue.items;
