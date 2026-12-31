@@ -256,24 +256,31 @@ fn bedroom(aside: f32) !*Live {
     errdefer live.deinit();
     const plaster: components.MaterialComponent = .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 };
     const boards: components.MaterialComponent = .{ .base_color = .{ 0.5, 0.42, 0.34, 1 }, .roughness = 0.95 };
-    const lamp: components.MaterialComponent = .{ .base_color = .{ 0.8, 0.8, 0.8, 1 }, .roughness = 0.95, .emissive = .{ 1, 0.9, 0.75, 1 }, .emissive_strength = 12 };
     for ([_]struct { [3]f32, [3]f32, components.MaterialComponent }{
         .{ .{ -2.4, -0.3, -2.7 }, .{ 2.4, 0, 2.7 }, boards },  .{ .{ -2.4, 2.6, -2.7 }, .{ 2.4, 2.9, 2.7 }, plaster },
         .{ .{ -2.4, 0, -2.7 }, .{ -2.2, 2.6, 2.7 }, plaster }, .{ .{ -2.2, 0, -2.7 }, .{ 2.2, 2.6, -2.5 }, plaster },
         .{ .{ -2.2, 0, 2.5 }, .{ 2.2, 2.6, 2.7 }, plaster },   .{ .{ 2.2, 0, -2.7 }, .{ 2.4, 2.6, -0.7 }, plaster },
         .{ .{ 2.2, 0, 1.1 }, .{ 2.4, 2.6, 2.7 }, plaster },    .{ .{ 2.2, 0, -0.7 }, .{ 2.4, 0.9, 1.1 }, plaster },
-        .{ .{ 2.2, 2.1, -0.7 }, .{ 2.4, 2.6, 1.1 }, plaster }, .{ .{ -0.25, 2.58, -0.05 }, .{ 0.25, 2.6, 0.45 }, lamp },
+        .{ .{ 2.2, 2.1, -0.7 }, .{ 2.4, 2.6, 1.1 }, plaster }, .{ .{ -0.25, 2.58, -0.05 }, .{ 0.25, 2.6, 0.45 }, panel },
     }) |box| _ = try live.build(.{ box[0][0] + aside, box[0][1], box[0][2] + aside }, .{ box[1][0] + aside, box[1][1], box[1][2] + aside }, box[2]);
+    try nightIn(live, .medium);
+    return live;
+}
+
+/// What glows in these ceilings.
+const panel: components.MaterialComponent = .{ .base_color = .{ 0.8, 0.8, 0.8, 1 }, .roughness = 0.95, .emissive = .{ 1, 0.9, 0.75, 1 }, .emissive_strength = 12 };
+
+/// Somebody to look with, a black sky, and a picture of `width` by `height`.
+pub fn nightIn(live: *Live, quality: Quality) !void {
     const eye = try live.world.createEntity();
     try live.world.setComponent(eye, Transform, Transform.ident);
     try live.world.setComponent(eye, components.CameraComponent, .{ .active = true });
     try live.world.setComponent(eye, components.PostProcess, .{ .exposure = 1.1, .fxaa = true });
     const sky = try live.world.createEntity();
-    try live.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0, 0, 0, 1 }, .horizon_color = .{ 0, 0, 0, 1 }, .ground_color = .{ 0, 0, 0, 1 }, .bounced_light = .medium });
+    try live.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0, 0, 0, 1 }, .horizon_color = .{ 0, 0, 0, 1 }, .ground_color = .{ 0, 0, 0, 1 }, .bounced_light = quality });
     const device = try headless.sharedDevice();
     live.target.deinit();
     live.target = try .create(device.device, width, height);
-    return live;
 }
 
 test "light_shelf: by lamplight no board has dark spots between the probes over it" {
@@ -439,13 +446,21 @@ test "light_shelf: by lamplight the wall under a window's sill has no dark drips
 
 /// How light the wall with the window is, `up` and `along` it, of 255, in a bedroom that stands so far `aside`.
 fn wallLight(live: *Live, picture: []const u8, aside: f32, up: f32, along: f32) f64 {
-    const seen = zm.mul(live.from.viewMatrix(), live.from.projectionMatrix(@as(f32, width) / height));
+    return placeLight(live, picture, .{ 2.2 + aside, up, along }, .{ 0, 0, 1 });
+}
+
+/// How light a wall is from `place` on, four centimetres along `across` and two up.
+fn placeLight(live: *Live, picture: []const u8, place: [3]f32, across: [3]f32) f64 {
+    const columns: f32 = @floatFromInt(live.target.width);
+    const rows: f32 = @floatFromInt(live.target.height);
+    const seen = zm.mul(live.from.viewMatrix(), live.from.projectionMatrix(columns / rows));
     var light: f64 = 0;
     for (0..4) |beside| for (0..4) |over| {
-        const at = zm.mul(math.vec4(2.2 + aside, up + 0.006 * @as(f32, @floatFromInt(over)), along + 0.01 * @as(f32, @floatFromInt(beside)), 1), seen);
-        const x: usize = @intFromFloat((at[0] / at[3] * 0.5 + 0.5) * width);
-        const y: usize = @intFromFloat((0.5 - at[1] / at[3] * 0.5) * height);
-        for (picture[(y * width + x) * 4 ..][0..3]) |lane| light += @as(f64, @floatFromInt(lane)) / (4 * 4 * 3);
+        const along = 0.01 * @as(f32, @floatFromInt(beside));
+        const at = zm.mul(math.vec4(place[0] + across[0] * along, place[1] + 0.006 * @as(f32, @floatFromInt(over)), place[2] + across[2] * along, 1), seen);
+        const x: usize = @intFromFloat((at[0] / at[3] * 0.5 + 0.5) * columns);
+        const y: usize = @intFromFloat((0.5 - at[1] / at[3] * 0.5) * rows);
+        for (picture[(y * live.target.width + x) * 4 ..][0..3]) |lane| light += @as(f64, @floatFromInt(lane)) / (4 * 4 * 3);
     };
     return light;
 }
@@ -561,6 +576,161 @@ test "light_shelf: low_sill: at `low` the wall between a window's sill and a des
     try testing.expect(beside > 90);
     try testing.expect(mean < 1.2 * beside);
     try testing.expect(most < 1.3 * beside);
+}
+
+/// How much the light of a few places on a wall changes at most while somebody walks, of 255.
+const Changes = struct {
+    /// From one picture to the next, and within a tenth of a second: what comes in that time an eye takes for one change.
+    picture: f64 = 0,
+    tenth: f64 = 0,
+    /// How far they had gone then.
+    where: f32 = 0,
+    darkest: f64 = 255,
+    lightest: f64 = 0,
+};
+
+/// Somebody rests at `begins` and then walks straight on to `ends`, at 1.4 metres a second. They look at the middle of `places`, which lie
+/// along `across` on one wall, and it is as large in the picture from everywhere. The first `hidden` metres of the way something is before it.
+pub fn walks(live: *Live, begins: [3]f32, ends: [3]f32, hidden: f32, places: [6][3]f32, across: [3]f32) !Changes {
+    var changes: Changes = .{};
+    var were: [6][places.len]f64 = undefined;
+    const from = math.vec3(begins[0], begins[1], begins[2]);
+    const way = math.vec3(ends[0], ends[1], ends[2]) - from;
+    const looked_at = (math.vec3(places[0][0], places[0][1], places[0][2]) + math.vec3(places[5][0], places[5][1], places[5][2])) * zm.f32x4s(0.5);
+    const long = zm.length3(way)[0];
+    const pictures: usize = @trunc(long * 60 / 1.4);
+    var seen: usize = 0;
+    for (0..pictures + 1) |step| {
+        const gone = @as(f32, @floatFromInt(step)) * 1.4 / 60;
+        const eye = from + way * zm.f32x4s(gone / long);
+        live.from = .lookingAt(eye, looked_at);
+        live.from.fov_y = 2 * std.math.atan(0.55 / zm.length3(looked_at - eye)[0]);
+        try live.frames(if (step == 0) 400 else 1);
+        if (gone < hidden) continue;
+        const picture = try live.shown();
+        defer allocator.free(picture);
+        var now: [places.len]f64 = undefined;
+        for (&now, places, 0..) |*light, place, index| {
+            light.* = placeLight(live, picture, place, across);
+            for (1..@min(seen, were.len) + 1) |back| {
+                const change = @abs(light.* - were[(seen - back) % were.len][index]);
+                if (back == 1) changes.picture = @max(changes.picture, change);
+                if (change <= changes.tenth) continue;
+                changes.tenth = change;
+                changes.where = gone;
+            }
+            changes.darkest = @min(changes.darkest, light.*);
+            changes.lightest = @max(changes.lightest, light.*);
+        }
+        were[seen % were.len] = now;
+        seen += 1;
+    }
+    return changes;
+}
+
+/// A room twenty metres long with a window at its end, dark outside, a desk under its sill, and a lamp in the ceiling every four metres.
+fn longRoom(quality: Quality) !*Live {
+    const live = try Live.init();
+    errdefer live.deinit();
+    const plaster: components.MaterialComponent = .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 };
+    const wood: components.MaterialComponent = .{ .base_color = .{ 0.55, 0.42, 0.3, 1 }, .roughness = 0.95 };
+    for ([_]struct { [3]f32, [3]f32, components.MaterialComponent }{
+        .{ .{ -18, -0.3, -2.7 }, .{ 2.4, 0, 2.7 }, wood },     .{ .{ -18, 2.6, -2.7 }, .{ 2.4, 2.9, 2.7 }, plaster },
+        .{ .{ -18.2, 0, -2.7 }, .{ -18, 2.6, 2.7 }, plaster }, .{ .{ -18, 0, -2.7 }, .{ 2.2, 2.6, -2.5 }, plaster },
+        .{ .{ -18, 0, 2.5 }, .{ 2.2, 2.6, 2.7 }, plaster },    .{ .{ 2.2, 0, -2.7 }, .{ 2.4, 2.6, -0.7 }, plaster },
+        .{ .{ 2.2, 0, 1.1 }, .{ 2.4, 2.6, 2.7 }, plaster },    .{ .{ 2.2, 0, -0.7 }, .{ 2.4, 0.9, 1.1 }, plaster },
+        .{ .{ 2.2, 2.1, -0.7 }, .{ 2.4, 2.6, 1.1 }, plaster }, .{ .{ 2, 0.9, -0.75 }, .{ 2.3, 0.94, 1.15 }, plaster },
+        .{ .{ 1.2, 0.72, -0.5 }, .{ 1.9, 0.76, 0.9 }, wood },
+    }) |box| _ = try live.build(box[0], box[1], box[2]);
+    for (0..5) |number| {
+        const at = -4 * @as(f32, @floatFromInt(number));
+        _ = try live.build(.{ at - 0.25, 2.58, -0.05 }, .{ at + 0.25, 2.6, 0.45 }, panel);
+    }
+    try nightIn(live, quality);
+    return live;
+}
+
+test "light_shelf: takes_over: where finer probes take over no wall gets lighter or darker at a stroke for who walks up to it or away" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Before that each of these had half of all it changes by in a fifth of a second or less, one of them in a single picture.
+    var good = true;
+    const sill = comptime places: {
+        var all: [6][3]f32 = undefined;
+        for (&all, 0..) |*place, index| place.* = .{ 2.2, 0.82, -0.3 + 0.18 * @as(f32, @floatFromInt(index)) };
+        break :places all;
+    };
+    const beside_sofa = comptime places: {
+        var all: [6][3]f32 = undefined;
+        for (&all, 0..) |*place, index| place.* = .{ 2.4 + 0.1 * @as(f32, @floatFromInt(index)), 0.45, -3.5 };
+        break :places all;
+    };
+    for ([_]struct { []const u8, Quality, bool, [3]f32, [3]f32, f32 }{
+        .{ "up to a window, the wall under its sill", .low, true, .{ -5.8, 1.5, 0.2 }, .{ -0.8, 1.5, 0.2 }, 0 },
+        // The sill hides that wall from who stands close by.
+        .{ "away from a window, the wall under its sill", .low, true, .{ 1, 1.5, 0.2 }, .{ -5.8, 1.5, 0.2 }, 1.5 },
+        // Whoever stands sees farther with the finest probes, and that wall is where they end.
+        .{ "setting off away from a window, 5 m from it", .low, true, .{ -2.8, 1.5, 0.2 }, .{ -4, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a window, 5.5 m from it", .low, true, .{ -3.3, 1.5, 0.2 }, .{ -4.5, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a window, 6 m from it", .low, true, .{ -3.8, 1.5, 0.2 }, .{ -5, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a window, 6.5 m from it", .low, true, .{ -4.3, 1.5, 0.2 }, .{ -5.5, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 5 m from it", .low, true, .{ -2.8, 1.5, 0.2 }, .{ -1.6, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 5.5 m from it", .low, true, .{ -3.3, 1.5, 0.2 }, .{ -2.1, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 6 m from it", .low, true, .{ -3.8, 1.5, 0.2 }, .{ -2.6, 1.5, 0.2 }, 0 },
+        .{ "setting off towards a window, 6.5 m from it", .low, true, .{ -4.3, 1.5, 0.2 }, .{ -3.1, 1.5, 0.2 }, 0 },
+        .{ "setting off away from a sofa, 5.5 m from it", .medium, false, .{ 0.8, 1.65, 2 }, .{ 0.8, 1.65, 3.2 }, 0 },
+        .{ "setting off away from a sofa, 5.8 m from it", .medium, false, .{ 0.8, 1.65, 2.3 }, .{ 0.8, 1.65, 3.4 }, 0 },
+        .{ "setting off away from a sofa, 6.2 m from it", .medium, false, .{ 0.8, 1.65, 2.7 }, .{ 0.8, 1.65, 3.6 }, 0 },
+        .{ "up to a sofa, the wall beside its arm", .medium, false, .{ 0.8, 1.65, 3.4 }, .{ 0.97, 1.65, 0.4 }, 0 },
+    }) |walk| {
+        const words, const quality, const in_long, const begins, const ends, const hidden = walk;
+        const live = try if (in_long) longRoom(quality) else livingRoom(quality);
+        defer live.deinit();
+        const has = try walks(live, begins, ends, hidden, if (in_long) sill else beside_sofa, if (in_long) .{ 0, 0, 1 } else .{ 1, 0, 0 });
+        const said = "`{t}`, {s}: changes by {d:.1} of 255 at most in a picture and {d:.1} within a tenth of a second, {d:.2} m on the way; {d:.0} to {d:.0}\n";
+        const told = .{ quality, words, has.picture, has.tenth, has.where, has.darkest, has.lightest };
+        lab.say(said, told);
+        if (has.tenth < 12 and has.darkest > 30) continue;
+        std.debug.print(said, told);
+        good = false;
+    }
+    try testing.expect(good);
+}
+
+test "light_shelf: goes_back: who walks backwards from a wall and then stands sees its light stay as it was" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Whoever walked had less of the finest probes than whoever stood. So a wall that far away changed on their way there, and back within a
+    // second and a half while they stood.
+    const sill = comptime places: {
+        var all: [6][3]f32 = undefined;
+        for (&all, 0..) |*place, index| place.* = .{ 2.2, 0.82, -0.3 + 0.18 * @as(f32, @floatFromInt(index)) };
+        break :places all;
+    };
+    var good = true;
+    for ([_]struct { Quality, f32 }{ .{ .low, 6.1 }, .{ .medium, 5.8 }, .{ .high, 4.8 } }) |walk| {
+        const quality, const far = walk;
+        const live = try longRoom(quality);
+        defer live.deinit();
+        const has = try walks(live, .{ 2.2 - 3.2, 1.5, 0.2 }, .{ 2.2 - far, 1.5, 0.2 }, 0, sill, .{ 0, 0, 1 });
+        var first: [sill.len]f64 = undefined;
+        var stands: f64 = 0;
+        for (0..150) |picture| {
+            if (picture != 0) try live.frames(1);
+            const shown = try live.shown();
+            defer allocator.free(shown);
+            for (&first, sill) |*was, place| {
+                const light = placeLight(live, shown, place, .{ 0, 0, 1 });
+                if (picture == 0) was.* = light;
+                stands = @max(stands, @abs(light - was.*));
+            }
+        }
+        const said = "`{t}`, {d:.1} m backwards from a window's wall: {d:.0} to {d:.0} of 255 on the way, and {d:.1} more or less while they stand\n";
+        const told = .{ quality, far, has.darkest, has.lightest, stands };
+        lab.say(said, told);
+        if (stands < 5) continue;
+        std.debug.print(said, told);
+        good = false;
+    }
+    try testing.expect(good);
 }
 
 test "light_shelf: by day no compartment of a shelf stands out from those beside it" {
@@ -830,14 +1000,10 @@ test "light_shelf: a slot between two crates has no dark streak along the row of
     try testing.expectEqual(0, bad);
 }
 
-/// Cells of the floor under a sofa's front edge, from its left end to its right arm.
-const cells = 18;
-
-/// How light the floor is 15 centimetres behind the front edge of a sofa that stands on arms, 10 centimetres above it: straight from the first
-/// picture on, or by way of the far end of the room.
-fn underSofa(quality: Quality, by_the_far_end: bool) ![cells]f64 {
+/// A living room at night: a sofa before the wall at its end, one of its arms 70 centimetres from the wall beside it, and a panel in the ceiling.
+fn livingRoom(quality: Quality) !*Live {
     const live = try Live.init();
-    defer live.deinit();
+    errdefer live.deinit();
     const plaster: components.MaterialComponent = .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 };
     const cloth: components.MaterialComponent = .{ .base_color = .{ 0.45, 0.47, 0.5, 1 }, .roughness = 0.95 };
     // At `high` a row of probes lies right on the underside of this floor.
@@ -850,16 +1016,19 @@ fn underSofa(quality: Quality, by_the_far_end: bool) ![cells]f64 {
         .{ .{ -0.1, 0.1, -3.15 }, .{ 2.1, 0.4, -2.25 } },    .{ .{ -0.1, 0.2, -3.3 }, .{ 2.1, 0.9, -3.1 } },
         .{ .{ -0.3, 0.05, -3.25 }, .{ -0.1, 0.65, -2.25 } }, .{ .{ 2.1, 0.05, -3.25 }, .{ 2.3, 0.65, -2.25 } },
     }) |box| _ = try live.build(box[0], box[1], cloth);
-    _ = try live.build(.{ -0.1, 2.58, -0.9 }, .{ 0.5, 2.6, -0.3 }, .{ .base_color = .{ 0.8, 0.8, 0.8, 1 }, .roughness = 0.95, .emissive = .{ 1, 0.9, 0.75, 1 }, .emissive_strength = 12 });
-    const eye = try live.world.createEntity();
-    try live.world.setComponent(eye, Transform, Transform.ident);
-    try live.world.setComponent(eye, components.CameraComponent, .{ .active = true });
-    try live.world.setComponent(eye, components.PostProcess, .{ .exposure = 1.1, .fxaa = true });
-    const sky = try live.world.createEntity();
-    try live.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0, 0, 0, 1 }, .horizon_color = .{ 0, 0, 0, 1 }, .ground_color = .{ 0, 0, 0, 1 }, .bounced_light = quality });
-    const device = try headless.sharedDevice();
-    live.target.deinit();
-    live.target = try .create(device.device, width, height);
+    _ = try live.build(.{ -0.1, 2.58, -0.9 }, .{ 0.5, 2.6, -0.3 }, panel);
+    try nightIn(live, quality);
+    return live;
+}
+
+/// Cells of the floor under a sofa's front edge, from its left end to its right arm.
+const cells = 18;
+
+/// How light the floor is 15 centimetres behind the front edge of a sofa that stands on arms, 10 centimetres above it: straight from the first
+/// picture on, or by way of the far end of the room.
+fn underSofa(quality: Quality, by_the_far_end: bool) ![cells]f64 {
+    const live = try livingRoom(quality);
+    defer live.deinit();
     if (by_the_far_end) {
         // From there the sofa lies outside the finest probes: those around it come anew.
         live.from = .lookingAt(math.vec3(0.4, 1.65, 4.9), math.vec3(0.2, 0.8, 0));
@@ -903,5 +1072,122 @@ test "light_shelf: under a sofa's edge it is as dark whichever way somebody came
         try testing.expect(apart < 5);
         // Farther apart, the probes leave the floor uneven by 4 either way at `medium`.
         try testing.expect(hole < @as(f64, if (quality == .high) 4 else 8));
+    }
+}
+
+/// A hall ten metres across under a row of lamps, with a board along one wall and a ledge over it: right under that the probes of the finest
+/// grid and those of the next say something else.
+fn ledgeHall() !*Live {
+    const live = try Live.init();
+    errdefer live.deinit();
+    const plaster: components.MaterialComponent = .{ .base_color = .{ 0.75, 0.72, 0.68, 1 }, .roughness = 0.95 };
+    const wood: components.MaterialComponent = .{ .base_color = .{ 0.55, 0.42, 0.3, 1 }, .roughness = 0.95 };
+    for ([_]struct { [3]f32, [3]f32, components.MaterialComponent }{
+        .{ .{ -18, -0.3, -5.2 }, .{ 18, 0, 5.2 }, wood },      .{ .{ -18, 2.6, -5.2 }, .{ 18, 2.9, 5.2 }, plaster },
+        .{ .{ -18.2, 0, -5.2 }, .{ -18, 2.6, 5.2 }, plaster }, .{ .{ 18, 0, -5.2 }, .{ 18.2, 2.6, 5.2 }, plaster },
+        .{ .{ -18, 0, -5.2 }, .{ 18, 2.6, -5 }, plaster },     .{ .{ -18, 0, 5 }, .{ 18, 2.6, 5.2 }, plaster },
+        .{ .{ -18, 0.9, 4.7 }, .{ 18, 0.94, 5 }, plaster },    .{ .{ -18, 0.72, 4.1 }, .{ 18, 0.76, 4.8 }, wood },
+    }) |box| _ = try live.build(box[0], box[1], box[2]);
+    for (0..9) |number| {
+        const at = -16 + 4 * @as(f32, @floatFromInt(number));
+        _ = try live.build(.{ at - 0.25, 2.58, 1.95 }, .{ at + 0.25, 2.6, 2.45 }, panel);
+    }
+    try nightIn(live, .low);
+    return live;
+}
+
+/// What somebody does in the middle of that hall, but for walking up to a wall.
+const Moves = enum {
+    back_slowly,
+    aside,
+    turning,
+
+    /// How many seconds of it.
+    fn long(self: Moves) f32 {
+        return if (self == .back_slowly) 28 else 2.8;
+    }
+
+    /// Where they are along the hall after so many seconds, and which way they look, from along it towards the wall.
+    fn after(self: Moves, seconds: f32) [2]f32 {
+        const turned = 0.5 + std.math.clamp((seconds - 1.6) / 0.6, 0, 1) * std.math.degreesToRadians(100);
+        return switch (self) {
+            .back_slowly => .{ -0.13 * seconds, 0.5 },
+            .aside => .{ -1.4 * seconds, std.math.degreesToRadians(73) },
+            .turning => .{ @max(-1.4 * seconds, -1.6), turned },
+        };
+    }
+};
+
+/// How much the light of the wall under the ledge changes at most within a tenth of a second while somebody does that, of 255, wherever it is
+/// in the picture.
+fn changesFor(moves: Moves) !f64 {
+    const live = try ledgeHall();
+    defer live.deinit();
+    var were: [7][12]f64 = undefined;
+    var seen: [7][12]bool = undefined;
+    var most: f64 = 0;
+    var most_at: f32 = 0;
+    const rest = 300;
+    for (0..rest + @as(usize, @trunc(moves.long() * 60))) |picture| {
+        const seconds = @as(f32, @floatFromInt(picture -| rest)) / 60;
+        const along, const angle = moves.after(seconds);
+        const from = math.vec3(along, 1.7, 0);
+        live.from = .lookingAt(from, from + math.vec3(@cos(angle), -0.05, @sin(angle)));
+        live.from.fov_y = std.math.degreesToRadians(60);
+        try live.frames(1);
+        if (picture + were.len < rest) continue;
+        const shown = try live.shown();
+        defer allocator.free(shown);
+        const matrix = zm.mul(live.from.viewMatrix(), live.from.projectionMatrix(@as(f32, width) / height));
+        for (&were[picture % were.len], &seen[picture % were.len], 0..) |*light, *is_seen, index| {
+            const middle = 2.5 + 0.5 * @as(f32, @floatFromInt(index));
+            const at = zm.mul(math.vec4(middle, 0.82, 5, 1), matrix);
+            is_seen.* = at[3] > 0.1 and @abs(at[0]) < 0.92 * at[3] and @abs(at[1]) < 0.95 * at[3];
+            if (!is_seen.*) continue;
+            // Over a third of a metre: a texel of the light's picture more or less has little say in that.
+            light.* = 0;
+            for (0..8) |number| light.* += placeLight(live, shown, .{ middle + 0.04 * (@as(f32, @floatFromInt(number)) - 3.5), 0.82, 5 }, .{ 1, 0, 0 }) / 8;
+            if (picture < rest) continue;
+            for (1..were.len) |back| {
+                const before = (picture - back) % were.len;
+                if (!seen[before][index]) break;
+                if (@abs(light.* - were[before][index]) <= most) continue;
+                most = @abs(light.* - were[before][index]);
+                most_at = seconds;
+            }
+        }
+    }
+    lab.say("`low`, {t} in a hall: a wall changes by {d:.1} of 255 at most within a tenth of a second, after {d:.1} s\n", .{ moves, most, most_at });
+    return most;
+}
+
+test "light_shelf: moves: no wall gets lighter or darker at a stroke for who goes back slowly, aside, or turns" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // The grid moved while the end of its part for who stands was still seen: that end jumped by up to four metres, and the wall changed by
+    // 20 of 255 for who went back slowly and by 14 for who turned.
+    try testing.expect(try changesFor(.back_slowly) < 10);
+    try testing.expect(try changesFor(.aside) < 10);
+    // Somebody who only looks round changes it as much, for what stands close by hides less of a wall that has just come into the picture: by 8
+    // to 13, as chance has it, from eight places in that hall.
+    try testing.expect(try changesFor(.turning) < 14);
+}
+
+test "light_shelf: rests: in a dark corner where nothing moves the light stands still" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // A texel goes half the way to what it finds in the picture it asks in. Of the same light twice that was another number by rounding, and some
+    // 180 of these went up or down by one of 255 in every picture.
+    for ([_]Quality{ .low, .high }) |quality| {
+        const live = try livingRoom(quality);
+        defer live.deinit();
+        live.from = .lookingAt(math.vec3(1.2, 1.1, 0.2), math.vec3(2.6, 0.5, 3.4));
+        try live.frames(500);
+        const first = try live.shown();
+        defer allocator.free(first);
+        for (0..8) |_| {
+            try live.frames(1);
+            const next = try live.shown();
+            defer allocator.free(next);
+            try testing.expectEqualSlices(u8, first, next);
+        }
     }
 }

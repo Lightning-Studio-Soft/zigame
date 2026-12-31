@@ -65,8 +65,6 @@ const PROBE_BESIDE: f32 = 0.2;
 // How far behind what hides it from a probe a surface is, in steps, where the light
 // that probe has begins to count as that of the wall's other side, and where it does.
 const PROBE_HIDDEN: vec2<f32> = vec2<f32>(0.1, 0.2);
-// Over how many steps from its edge a level gives way to the next.
-const PROBE_FADE: f32 = 1.0;
 // A surface that none of the eight surely sees asks again from nearer to who looks at it, so
 // many steps on the way there, and the last of them only where the others find nothing sure.
 // That way is free, or it wouldn't be seen, so no wall lies between them. What the first
@@ -90,8 +88,9 @@ const PROBE_KNOWN: f32 = 0.95;
 // What the probes of a level have to count for in all for it to have its whole part in the light
 // of a picture. With less it has less, or one probe far off in the sun would bring the day into a
 // shed, but never less than the second of these of what the surest level so far has, or it would be
-// gone from one picture to the next. One that counts for less than the third sees next to nothing of
-// the place and has no claim to that: it would bring the day under a low stage.
+// gone from one picture to the next. Where the finest only ends it has as much as that one (`ends`).
+// One that counts for less than the third sees next to nothing of the place and has no claim to that:
+// it would bring the day under a low stage.
 const PROBE_LEVEL_HEARD: vec3<f32> = vec3<f32>(0.3, 0.2, 0.001);
 // How bright something is there is fifty times its light, more than a half float has room for.
 const PROBE_HALVED: vec2<f32> = vec2<f32>(0.005, 1.0);
@@ -267,19 +266,27 @@ fn probe_way_at(inside: vec2<f32>) -> vec3<f32> {
     return normalize(probe_unfold((inside - 0.5) * (2.0 / (PROBE_LIGHT_TEXELS - 1.0)) - 1.0));
 }
 
-// The same as `probe_within`, not held to 0 and 1. ⚠ A branch on whether a place is all inside or all outside asks this one: of a number held
-// to 0 and 1, FXC, which compiles this on Direct3D 12, may take it that it is never quite either, and drop the branch without a word.
+// The same as `probe_within` for the wider levels, not held to 0 and 1. ⚠ A branch on whether a place is all inside or all outside asks this
+// one: of a number held to 0 and 1, FXC, which compiles this on Direct3D 12, may take it that it is never quite either, and drop the branch
+// without a word.
 fn probe_left(level: f32, position: vec3<f32>) -> f32 {
     let band = env.probe_bands[u32(level)];
     let away = abs(position - band.xyz) / (env.probe_levels[0].w * exp2(level));
     let left = env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w - away;
-    return min(min(left.x, left.y), left.z) / PROBE_FADE;
+    return min(min(left.x, left.y), left.z);
 }
 
 // How far inside the part of a level that surfaces ask a point is: 1 well
 // inside, 0 at its edge and past it.
 fn probe_within(level: f32, position: vec3<f32>) -> f32 {
-    return saturate(probe_left(level, position));
+    if (level > 0.0) {
+        return saturate(probe_left(level, position));
+    }
+    // The finest has ends of its own, on each side one. Where: `moveEnds` in light_probes.zig.
+    let inside = min((position - env.probe_ends_low.xyz) * env.probe_rises_low.xyz, (env.probe_ends_high.xyz - position) * env.probe_rises_high.xyz);
+    let within = saturate(min(min(inside.x, inside.y), inside.z));
+    // Its share grows evenly, and so does the light: what it leaves here the next level says as loudly as it does (`ends` in `probe_light`).
+    return within;
 }
 
 // How far a place is past the last level, 0 to 1. The place alone tells it, before anybody asks: where it is past at all the
@@ -292,7 +299,13 @@ fn probe_past(position: vec3<f32>) -> f32 {
 // asks where it is, and nothing stands for it.
 fn probe_last_place(level: f32, position: vec3<f32>) -> vec3<f32> {
     let band = env.probe_bands[u32(level)];
-    let far = (env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w) * (env.probe_levels[0].w * exp2(level));
+    let step = env.probe_levels[0].w * exp2(level);
+    let far = (env.probe_size.xyz * 0.5 - PROBE_EDGE - PROBE_SWAY * band.w) * step;
+    if (level < 1.0) {
+        // Of the finest all that is there, wherever its ends are.
+        let middle = env.probe_origin.xyz + (PROBE_SHIFT + env.probe_levels[0].xyz + (env.probe_size.xyz - 1.0) * 0.5) * step;
+        return clamp(position, middle - (env.probe_size.xyz * 0.5 - PROBE_EDGE) * step, middle + (env.probe_size.xyz * 0.5 - PROBE_EDGE) * step);
+    }
     return clamp(position, band.xyz - far, band.xyz + far);
 }
 
@@ -302,7 +315,9 @@ fn probe_way_in(level: f32, position: vec3<f32>, back: vec3<f32>) -> vec3<f32> {
     let far = env.probe_size.xyz * PROBE_ON_WAY * (env.probe_levels[0].w * exp2(level));
     let off = position - middle;
     let ways = (abs(off) - far) / max(-sign(off) * back, vec3<f32>(1.0e-6));
-    return clamp(position + back * saturate(max(max(ways.x, ways.y), ways.z)), middle - far, middle + far);
+    let way_in = clamp(position + back * saturate(max(max(ways.x, ways.y), ways.z)), middle - far, middle + far);
+    // The finest may lie farther ahead than that, and has less behind who looks.
+    return select(way_in, probe_last_place(0.0, way_in), level < 1.0);
 }
 
 fn probe_hash(value: u32) -> u32 {
@@ -1146,7 +1161,10 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
             // How well the surest before it is heard follows from what they count for in all: near enough, and
             // nothing more to hold.
             let surest = max(heard, counted.x / max(1.0 - total.share, 1.0e-4));
-            let claim = PROBE_LEVEL_HEARD.y * surest * saturate(heard * PROBE_LEVEL_HEARD.x / PROBE_LEVEL_HEARD.z);
+            // ⚠ What the finest leaves only because it ends there the next one says as loudly as it does. Its probes count up to nine times as much: of a
+            // share that grew evenly the first twentieth took over a quarter of the light, and the wall beside a sofa went dark at a stroke.
+            let ends = select(0.0, saturate((1.0 - probe_within(0.0, position)) / max(place.z, 1.0e-4)), turn == 1.0);
+            let claim = mix(PROBE_LEVEL_HEARD.y, 1.0, ends) * surest * saturate(heard * PROBE_LEVEL_HEARD.x / PROBE_LEVEL_HEARD.z);
             // Where no level sees anything one still has to be left, and half floats end soon.
             let speaks = max(max(heard, claim), 0.001);
             let part = place.z * known * answers * speaks / max(weights, 1.0e-30);

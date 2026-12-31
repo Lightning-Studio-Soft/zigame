@@ -502,7 +502,7 @@ fn probe_ask(texel: vec2<i32>, first: vec2<i32>, pick: ProbePick, count: i32, tu
             let pixel = vec2<i32>((vec2<u32>(pixel_waits) >> vec2<u32>(0u, 14u)) & vec2<u32>(0x3fffu));
             shown = probe_open_mirror(to, pixel, probe_open_place(vec2<f32>(pixel), probe_open_line_at(pixel)), around, normalize(back), mirror, contact_metres(contact_depth_at(pixel)));
         }
-        textureStore(probe_made_texel, to, probe_aged(probe_packed(ProbeTexel(vec4<f32>(found.matte.rgb, found.share), around, begins, left, shown, f32((texel_waits >> 28u) & 1u), found.matte.w)), pixel_waits >> 28u));
+        textureStore(probe_made_texel, to, probe_aged(probe_packed(ProbeTexel(vec4<f32>(found.matte.rgb * probe_shows(to, found.matte.rgb), found.share), around, begins, left, shown, f32((texel_waits >> 28u) & 1u), found.matte.w)), pixel_waits >> 28u));
         textureStore(probe_made_mirror, to, found.mirror);
         // How much more light it has, as a share, with a normal that leans to either side, and how much
         // brighter what it mirrors is.
@@ -599,7 +599,7 @@ fn probe_wait(texel: vec2<i32>) {
     if (asks && kept.state == PROBE_KEEP_HAS) {
         probe_take(texel, first, pick, count, kept);
     } else if (asks) {
-        probe_keep_had(texel, kept);
+        probe_keep_had(texel, kept, alone || probe_far_leapt(probe_open_place(vec2<f32>(first), probe_begins(pick, first))));
         probe_list(texel, select(PROBE_LATER_AROUND, 0u, alone) | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN));
     } else {
         let told = probe_packed(ProbeTexel(vec4<f32>(0.0), pick.around, probe_begins(pick, first), 0.0, 0.0, f32(count - 1), 0.0));
@@ -650,7 +650,7 @@ fn cs_probe_picture(@builtin(global_invocation_id) id: vec3<u32>) {
         probe_take(texel, first, pick, count, kept);
         return;
     }
-    probe_keep_had(texel, kept);
+    probe_keep_had(texel, kept, alone || probe_far_leapt(probe_open_place(vec2<f32>(first), probe_begins(pick, first))));
     let later = select(PROBE_LATER_AROUND, 0u, alone) | select(0u, PROBE_LATER_KNOWN, kept.state == PROBE_KEEP_TURN);
     if (!clutter && alone) {
         probe_list(texel, later);
@@ -1642,6 +1642,10 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // The second surface of a texel is as many rows farther down.
     let thin = told.texel.y >= sides.y;
     let texel = told.texel - vec2<i32>(0, select(0, sides.y, thin));
+    if (!thin) {
+        // What the probes have found, and not what the texel shows of it yet.
+        own.light = vec4<f32>(own.light.rgb * probe_found(textureLoad(probe_told_had, texel, 0).x, probe_keep_bright(own.light.rgb)), own.light.w);
+    }
     let place = probe_open_place(vec2<f32>(texel * probe_texel_pixels()), own.line);
     let cell = probe_far_beside_on(texel, place, own.faces);
     let reach = PROBE_FAR_REACH * probe_far_wide(own.line);
@@ -1684,6 +1688,14 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // probe, and the sky would light a pixel of a dark tunnel.
     let borrows = within && light.w <= 0.0 && mine.w > 0.0;
     let found = select(light.rgb / max(light.w, 1.0e-20), mine.rgb, borrows);
+    // Beside a flame less of what the probes say stays, also where the wide grids' rule says how much the rays do: else there would be an edge where that
+    // one begins. ⚠ Only once a ray has found something: a texel would be black for a picture.
+    if (!thin && light.w > 0.0) {
+        // ⚠ And never below what the rays found: how much each grid counts here is an estimate there, and a wall two to three metres from a torch had
+        // an upright dark strip, 16 of 255 deep, for who stood before it.
+        let stays = f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0;
+        own.light = vec4<f32>(own.light.rgb * max(stays, min(probe_far_bright(found) / max(probe_far_bright(own.light.rgb), 1.0e-20), 1.0)), own.light.w);
+    }
     own.light = probe_far_kept(own.light, told.keeps);
     // What nobody has found anything for yet has what the probes know, as if they knew all of it: below, the share that they don't know goes
     // by what rays found, and here that is nothing: it would be too dark for a picture. One that has its light from the picture before keeps that.
@@ -1742,6 +1754,7 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     // Nor is it sure of what the probes know, or of what its cell lends it, where nobody around it has found anything.
     let unsure = (first.x & PROBE_FAR_FIRST) != 0u || first.y == PROBE_FAR_NOTHING || (within && light.w <= 0.0);
     let age = select(probe_age(raw) & (PROBE_TAKEN_OVER - 1u), PROBE_UNSURE, unsure);
+    own.light = vec4<f32>(own.light.rgb * probe_shows(texel, own.light.rgb), own.light.w);
     textureStore(probe_made_texel, told.texel, probe_aged(probe_packed(own), age));
     textureStore(probe_made_mirror, told.texel, probe_far_with(probe_far_kept(vec4<f32>(unpack2x16float(first.z & 0x7fff7fffu), unpack2x16float(first.w & 0x7fff7fffu)), told.keeps), found, takes));
 }

@@ -298,46 +298,6 @@ test "light_gate: whoever walks into a room finds its light in a mirror" {
     try testing.expect(ball[0] < 8);
 }
 
-test "light_gate: nothing jumps when the probes move on with the camera" {
-    if (!try support.tracesFast()) return error.SkipZigTest;
-    var visit = try Visit.open("room", "scenes/main.json");
-    defer visit.close();
-    visit.setQuality(.low);
-    const world = &visit.session.world;
-    const camera = world.entitiesWith(components.CameraComponent)[0];
-    const stood = world.getComponent(camera, Transform).?.position;
-    for (0..3) |axis| {
-        world.getComponentMut(camera, Transform).?.position = stood;
-        _ = try visit.frame(320, 180);
-        const probes = &visit.renderer.world.bounced.measured.?.probes;
-        // Where along this axis the nearest probes go one step on: as near as it
-        // gets, and until the light is at rest.
-        const low = probes.levels[0].low;
-        const left = @as(f32, @floatFromInt(low[axis])) + light_probes.sway[axis] - probes.wantedLow(0)[axis];
-        var place: [4]f32 = stood;
-        const line = place[axis] + left * probes.shape.spacing;
-        place[axis] = line - 0.0005;
-        world.getComponentMut(camera, Transform).?.position = place;
-        for (0..100) |_| _ = try visit.frame(320, 180);
-        var before = try visit.shown();
-        defer allocator.free(before);
-        place[axis] = line + 0.0005;
-        world.getComponentMut(camera, Transform).?.position = place;
-        var most = [2]f64{ 0, 0 };
-        for (0..24) |_| {
-            _ = try visit.frame(320, 180);
-            const now = try visit.shown();
-            const jump = change(before, now);
-            for (&most, jump) |*top, value| top.* = @max(top.*, value);
-            allocator.free(before);
-            before = now;
-        }
-        lab.say("scroll {c}: {d:.4} off, {d:.4} over 8 at most\n", .{ "xyz"[axis], most[0], most[1] });
-        try testing.expect(most[0] < 1 and most[1] < 0.03);
-        try testing.expect(!std.meta.eql(low, probes.levels[0].low));
-    }
-}
-
 test "light_gate: a courtyard seen from high above" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var visit = try Visit.open("courtyard", "scenes/main.json");

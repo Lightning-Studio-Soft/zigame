@@ -375,6 +375,8 @@ pub const Field = struct {
     probes: LightProbes,
     quality: Wanted,
     use: Use,
+    /// Which shot its last picture was one of (`WorldRenderer.shotOf`).
+    shot: u64 = 0,
     /// Pictures since the last one that asked for it.
     idle: u32 = 0,
     /// The last picture it learned for.
@@ -600,6 +602,7 @@ pub const Field = struct {
         const rounds: u32 = if (film and passed > 1) @intFromFloat(@round(@min(passed, most_between))) else 1;
         // Where the scene's time stands still, as in a game that is paused, the light goes on all the same.
         self.probes.passes = if (passed > 0) @intFromFloat(@max(@round(@min(passed / @as(f32, @floatFromInt(rounds)), most_between) * 1000 / window_rate), 1)) else light_probes.usual_passes;
+        self.probes.a_picture = rounds;
         self.collector.scene.passes = self.probes.passes * rounds;
         self.probes.pace = @max(self.sky_pace.now(), self.sun_pace.now()) / @as(f32, @floatFromInt(rounds));
         self.probes.movers.follow(&self.collector.scene, self.eye);
@@ -1135,6 +1138,9 @@ fn learnFor(renderer: *WorldRenderer, field: *Field, arena: Allocator, world: *c
     if (!still) try field.notice(world, self.eye, uniforms);
     if (whole) try scene.commitWhole() else try scene.commit();
     if (!still) field.react();
+    const shot = WorldRenderer.shotOf(world);
+    if (shot != field.shot) field.probes.cut = true;
+    field.shot = shot;
     field.probes.place(scene, self.eye, self.ahead);
     // Where they were a frame ago is what the shaders have been told so far.
     var told = uniforms.*;

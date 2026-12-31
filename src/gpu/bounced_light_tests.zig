@@ -703,7 +703,7 @@ test "bounced_light: who walks through a long hall sees its roof stay as light a
 test "bounced_light: who walks through a hall with pillars sees its far end stay as light as it is" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // The far end lies past the last level. What is there asks at the last place that level knows, which goes along with
-    // who walks and with how far the level is spread: now and then it stands before a pillar with a probe in it.
+    // who walks: now and then it stands before a pillar with a probe in it.
     var places: [8 * 6][3]f32 = undefined;
     for (&places, 0..) |*place, index| place.* = .{ 13 + 0.75 * @as(f32, @floatFromInt(index % 8)), 3 + 2 * @as(f32, @floatFromInt(index / 8)), 0 };
     var good = true;
