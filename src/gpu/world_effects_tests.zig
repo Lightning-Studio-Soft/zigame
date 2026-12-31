@@ -416,6 +416,35 @@ test "effects: what the graphics card has no room for is left out, asked for aga
     return error.NeverAskedAgain;
 }
 
+test "effects: a window goes on from its last frame while the graphics card has no room for them" {
+    var studio = try Studio.init(.night);
+    defer studio.deinit();
+    _ = try studio.play(&.{ .name = "fire", .seed = 3 });
+    studio.run(60);
+    for (0..3) |_| try studio.frame(160, 100);
+    const renderer = &studio.renderer;
+    var target = try world_renderer.ColorTarget.create(studio.device.device, 160, 100);
+    defer target.deinit();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    renderer.effect_draw.simulation.letGo();
+    renderer.effect_draw.simulation.particles.least = 1 << 50;
+    var tries: usize = 0;
+    var begun: usize = 0;
+    for (0..world_effects.pictures_between_tries + 5) |_| {
+        const errors = gpu_errors.count();
+        const frame = renderer.view_frame;
+        studio.run(1);
+        try renderer.renderWithSettings(&studio.world, studio.eye.camera(), &target, studio.time, .{});
+        tries += @intFromBool(gpu_errors.count() != errors);
+        begun += @intFromBool(renderer.view_frame <= frame);
+    }
+    try testing.expectEqual(@as(usize, 3), tries);
+    // The first frame without the fire lacks what the one before it had, and none after it does.
+    try testing.expectEqual(@as(usize, 1), begun);
+}
+
 test "effects: a still has all of them, whichever piece of its work is refused" {
     var studio = try Studio.init(.night);
     defer studio.deinit();

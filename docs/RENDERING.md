@@ -8479,7 +8479,8 @@ goes over to its new capture does too.
 What a frame hands on to the next one is no different: after one that lacks something the next starts as a
 renderer's first does, without the past that TAA, the motion vectors, the picture rebuilt over time, the fog and the
 light of what is far away go on from (`frame_past.lost`). So a still that follows such a frame of the window is
-right, and so is the window.
+right, and so is the window. Only the first frame without the effects the card has no room for counts here: the
+ones after it lack nothing the frame before had, though the card refuses them again.
 A sheet that is baked is a file of its own, which nothing makes again: it is an error, and no file.
 Effects the card has no room for wait 30 pictures before they ask again, but never in a still, nor in a
 photo that a game takes of itself while its window goes without them: it has them, or it is an error.

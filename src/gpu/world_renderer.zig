@@ -1347,6 +1347,12 @@ pub const WorldRenderer = struct {
         return self.renderWithSettings(world, camera, target, time, .{});
     }
 
+    /// Dropped work whose place in a frame is empty though the frame before had something
+    /// there. Effects that have been left out for want of room are not among it.
+    fn missingWork(self: *const WorldRenderer) u32 {
+        return gpu_errors.unmadeSubmits() -% self.effect_draw.left_out;
+    }
+
     /// Render with this project's fallback; settings belong to this call so a
     /// screenshot of another session cannot change the next preview frame.
     pub fn renderWithSettings(self: *WorldRenderer, world: *const World, camera: Camera, target: *const ColorTarget, time: f32, asked: rendering_settings.Settings) !void {
@@ -1375,8 +1381,8 @@ pub const WorldRenderer = struct {
         const alone = settings.resolution != null and self.readback and !self.film;
         const other_line = !self.capturing and frame_past.choose(self, follows_all and (self.readback or self.measured));
         if ((alone or self.past_lacks) and !self.capturing) frame_past.startAfresh(self);
-        const missing = gpu_errors.unmadeSubmits();
-        defer if (!self.capturing and gpu_errors.unmadeSubmits() != missing) frame_past.lost(self);
+        const missing = self.missingWork();
+        defer if (!self.capturing and self.missingWork() != missing) frame_past.lost(self);
         // Before anything is drawn, the probes' pictures too.
         if (!self.capturing) self.takeShaderAnswers();
         if (!self.capturing) self.bounced.open(&self.pipeline, .of(self), camera.position(), shadow.viewForward(camera.viewMatrix()));

@@ -176,6 +176,9 @@ pub const WorldEffects = struct {
     /// they are still left out of (`startAgain`).
     failures: u32 = 0,
     rest: u32 = 0,
+    /// Work of theirs the card refused (`gpu_errors.unmadeSubmits`) for pictures that
+    /// went without them already: those lack nothing the one before had.
+    left_out: u32 = 0,
     /// `buffers.refused` as it was when all they keep was last whole.
     refused: u64,
     pieces: std.ArrayList(parts.Piece) = .empty,
@@ -812,6 +815,7 @@ pub const WorldEffects = struct {
     pub fn draw(self: *WorldEffects, renderer: *WorldRenderer, target: wgpu.WGPUTextureView, as_light: bool, layer: u32, leaves_small: bool) !void {
         self.left_small = false;
         if (self.rest > 0) return;
+        const missing = gpu_errors.unmadeSubmits();
         const format: wgpu.WGPUTextureFormat = if (as_light) post_pipeline.hdr_format else renderer.pipeline.surface_format;
         if (layer == 0) if (self.expecting) |system| self.ahead.getReady(self, renderer, system, format, leaves_small);
         const system = self.system orelse return;
@@ -861,7 +865,7 @@ pub const WorldEffects = struct {
         // Something they keep was refused on the way: this would draw from what never was.
         const whole = self.refused == buffers.refused;
         if (!whole) submit.drop(encoder);
-        if (!whole or !submit.submitEncoderChecked(self.queue, encoder, "effects")) return self.startAgain();
+        if (!whole or !submit.submitEncoderChecked(self.queue, encoder, "effects")) return self.startAgain(missing);
         if (last) self.failures = 0;
         self.left_small = without_small and self.drawing.ready;
         if (layer == 0) self.airs.submitted();
@@ -878,14 +882,18 @@ pub const WorldEffects = struct {
     /// what lies there of them cannot be trusted. They give all of it back, and
     /// the next picture has every one again from its record. When that fails as
     /// well they are left out for a while between one try and the next; their
-    /// lights, their marks and their sounds go on.
-    fn startAgain(self: *WorldEffects) void {
+    /// lights, their marks and their sounds go on. `missing`: `unmadeSubmits` before
+    /// any of it was recorded.
+    fn startAgain(self: *WorldEffects, missing: u32) void {
         self.laid_on = null;
         self.refused = buffers.refused;
         // (Nothing reaches a card that is gone.)
         if (gpu_errors.deviceLost()) return;
         self.failures +|= 1;
-        if (self.failures > 1) self.rest = pictures_between_tries;
+        if (self.failures > 1) {
+            self.rest = pictures_between_tries;
+            self.left_out +%= gpu_errors.unmadeSubmits() -% missing;
+        }
         if (self.failures == 2) log.warn("the graphics card has no room for what this picture's effects need: they are left out, and it is asked again every {d} pictures", .{pictures_between_tries});
         self.giveBack();
     }
@@ -933,6 +941,7 @@ pub const WorldEffects = struct {
         if (!self.left_small) return;
         const behind = self.laid_on orelse return;
         self.left_small = false;
+        const missing = gpu_errors.unmadeSubmits();
         const encoder = buffers.newEncoder(self.device, "effects_small");
         if (self.layers > 1) {
             self.look.forward[3] = Look.only(self.layers - 1);
@@ -940,7 +949,7 @@ pub const WorldEffects = struct {
         }
         const format: wgpu.WGPUTextureFormat = if (as_light) post_pipeline.hdr_format else renderer.pipeline.surface_format;
         self.small.draw(encoder, self.queue, &self.drawing, &self.simulation, &.{ .view = target, .format = format, .size = size, .jitter = jitter }, &behind, &self.pictures.views());
-        if (!submit.submitEncoderChecked(self.queue, encoder, "effects_small")) return self.startAgain();
+        if (!submit.submitEncoderChecked(self.queue, encoder, "effects_small")) return self.startAgain(missing);
         if (self.layers > 1) {
             self.look.forward[3] = 0;
             self.drawing.setLook(&self.look);
