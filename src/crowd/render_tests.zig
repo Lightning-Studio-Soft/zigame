@@ -137,6 +137,26 @@ test "a crowd's units are drawn where their rows are, in the crowd's material; n
     try std.testing.expect(blue_west[2] > blue_west[0] + 40);
 }
 
+test "in a still picture a crowd stands on the hill it is on, not at its own height inside it, drawn either way" {
+    const device = try headless.sharedDevice();
+    var scene = try Scene.init(2000, "orange");
+    defer scene.deinit();
+    const ground = scene.world.entitiesWith(components.MeshRenderer)[0];
+    scene.world.removeComponent(ground, components.MeshRenderer);
+    try scene.world.setComponent(ground, components.Terrain, .{ .size = 40, .resolution = 32, .height = 2, .frequency = 0.05, .octaves = 2, .seed = 4 });
+    // The lowest of the ground is three metres above the crowd's own height.
+    try scene.world.setComponent(ground, Transform, .{ .position = math.vec3(0, 4, 0) });
+    try scene.crowds.sync(&scene.world);
+    for ([_]bool{ true, false }) |gpu_driven| {
+        const pixels = try renderWith(device, &scene.world, topCamera(), gpu_driven, true);
+        defer allocator.free(pixels);
+        // Three metres west, seen from eight metres above instead of twelve.
+        const west = patchRgb(pixels, width / 2 - 50, height / 2);
+        errdefer std.debug.print("drawn by the graphics card {}: {d:.0}/{d:.0}/{d:.0}\n", .{ gpu_driven, west[0], west[1], west[2] });
+        try std.testing.expect(west[0] > west[2] + 40);
+    }
+}
+
 test "a crowd is drawn GPU-driven: not one of its rows reaches the CPU's instance list" {
     const device = try headless.sharedDevice();
     var scene = try Scene.init(2000, "orange");

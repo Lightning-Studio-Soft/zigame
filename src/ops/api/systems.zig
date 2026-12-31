@@ -417,7 +417,7 @@ pub const NetPeerStatus = struct {
     address: []const u8,
     rtt_ms: f32,
     /// How the peer is connected: `udp`, `ws` (WebSocket: a browser page
-    /// or a `ws://` joiner), or `sim` (the simulated network). Static text.
+    /// or a `ws://` joiner), `provider` or `sim` (the simulated network). Static text.
     transport: []const u8,
 };
 

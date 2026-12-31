@@ -9,6 +9,7 @@
 //! | `SimNetwork` (perfect conditions: a loopback) | `sim_network.zig` | tests, `zigame net simulate`, the gate |
 //! | `Udp` | `udp.zig` | two machines (or two processes on one), natively |
 //! | `Ws` | `ws.zig` | WebSocket, natively: a host taking browser and native joiners, a native joiner |
+//! | `Provider` | `provider.zig` | connections made by an outside service |
 //! | the browser's | `web/net.zig` | the page's `WebSocket`: one connection, to the host |
 //! | `Mux` | here | several of the above as one: a host taking UDP and WebSocket joiners at once |
 //!
@@ -22,10 +23,15 @@ const std = @import("std");
 /// with headers to spare, so a packet is never fragmented on the way.
 pub const max_datagram: usize = 1200;
 
+/// Local to this process. A connection gets a new one even for the same user.
+pub const Handle = enum(u64) { _ };
+
 /// Where a peer is.
 pub const Address = union(enum) {
     /// An endpoint of an in-process hub (`SimNetwork`), by index.
     hub: u16,
+    /// One connection through a provider, never a network or account address.
+    provider: Handle,
     /// A UDP peer.
     ip: std.Io.net.IpAddress,
     /// A WebSocket peer: natively the other end of its TCP connection; in the
@@ -36,6 +42,7 @@ pub const Address = union(enum) {
     pub fn eql(self: Address, other: Address) bool {
         return switch (self) {
             .hub => |index| other == .hub and other.hub == index,
+            .provider => |handle| other == .provider and other.provider == handle,
             .ip => |*address| other == .ip and address.eql(&other.ip),
             .ws => |*address| other == .ws and address.eql(&other.ws),
         };
@@ -46,6 +53,7 @@ pub const Address = union(enum) {
     pub fn format(self: Address, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         switch (self) {
             .hub => |index| try writer.print("hub:{d}", .{index}),
+            .provider => |handle| try writer.print("provider:{d}", .{@backingInt(handle)}),
             .ip => |address| try address.format(writer),
             .ws => |address| try writer.print("ws://{f}", .{address}),
         }
@@ -80,7 +88,17 @@ pub const Mux = struct {
         return .{ .ctx = self, .vtable = &mux_vtable };
     }
 
-    const mux_vtable = Transport.VTable{ .send = send, .receive = receive, .address = address };
+    const mux_vtable = Transport.VTable{ .send = send, .receive = receive, .address = address, .poll = poll, .close = close };
+
+    fn poll(ctx: *anyopaque) void {
+        const self: *Mux = @ptrCast(@alignCast(ctx));
+        for (self.parts[0..self.count]) |part| part.poll();
+    }
+
+    fn close(ctx: *anyopaque) void {
+        const self: *Mux = @ptrCast(@alignCast(ctx));
+        for (self.parts[0..self.count]) |part| part.close();
+    }
 
     fn send(ctx: *anyopaque, to: Address, bytes: []const u8) SendError!void {
         const self: *Mux = @ptrCast(@alignCast(ctx));
@@ -136,7 +154,19 @@ pub const Transport = struct {
         /// bytes), or null when nothing is waiting. Never blocks.
         receive: *const fn (ctx: *anyopaque, buffer: []u8) ?Datagram,
         address: *const fn (ctx: *anyopaque) Address,
+        poll: ?*const fn (ctx: *anyopaque) void = null,
+        close: ?*const fn (ctx: *anyopaque) void = null,
     };
+
+    /// Once per display frame, before draining the session's inbox.
+    pub fn poll(self: Transport) void {
+        if (self.vtable.poll) |pump| pump(self.ctx);
+    }
+
+    /// End provider connections. Storage and sockets stay with their owners.
+    pub fn close(self: Transport) void {
+        if (self.vtable.close) |end| end(self.ctx);
+    }
 
     /// Send one datagram to `to`.
     pub fn send(self: Transport, to: Address, bytes: []const u8) SendError!void {
@@ -160,9 +190,12 @@ pub const SimNetwork = @import("sim_network.zig").SimNetwork;
 pub const Conditions = @import("sim_network.zig").Conditions;
 pub const Udp = @import("udp.zig").Udp;
 pub const Ws = @import("ws.zig").Ws;
+/// A third-party datagram service.
+pub const Provider = @import("provider.zig").Provider;
 
 test {
     _ = @import("transport_tests.zig");
+    _ = @import("provider_tests.zig");
     _ = @import("sim_network.zig");
     _ = @import("udp.zig");
     _ = @import("ws_frame.zig");

@@ -103,7 +103,7 @@ pub fn agentChanged(self: *ChatPane, agent: *AgentSession, turbo_was_on: bool) v
     self.suggestions = .{};
     // Plan first is offered only where the new CLI has a plan step.
     if (!agent.capabilities().plan_turns) self.plan_first = false;
-    if (turbo_was_on and agent.turboMode() == null) chat_turbo.sayLeftBehind(self, agent);
+    if (turbo_was_on) chat_turbo.sayCarriedOver(self, agent);
 }
 
 /// Card clicks routed to the agent host, the session and the first-run sheet.

@@ -66,26 +66,30 @@ done
 6. Update the version string in `CLAUDE.md`/`AGENTS.md`/`docs/ARCHITECTURE.md` if they quote one. Report which
    files changed.
 
-## 3. Zig's own backend on Windows (zigame-zig)
+## 3. zigame-zig: the pinned Zig with our fixes
 
-Stock Zig compiles Windows Debug builds with LLVM: its own x86_64 backend is faster, but its COFF
-linker cannot link our tree (no unwind tables, so SEH `longjmp` and stack traces break; no debug
-info). [zigame-zig](https://github.com/Lightning-Studio-Soft/zigame-zig), branch `zigame`, is the
-pinned Zig with those fixes, each with a test; it is never sent upstream.
+[zigame-zig](https://github.com/Lightning-Studio-Soft/zigame-zig), branch `zigame`, is the pinned Zig with
+fixes of ours, each with a test; it is never sent upstream. `tools/zig` runs it for two kinds of
+development build, when it is installed, and stock Zig for all else:
 
-- Build it on Linux with `zigame/build-windows.sh <out>` in its tree (its README). Pass
-  `-Dversion-string=<.zigversion>` to any `zig build` there.
-- Use it by path, with caches of its own: it reports the pinned version, so it would share cached
-  builds with stock Zig.
+| Build | Why stock Zig is not enough |
+|---|---|
+| Debug for x86_64 Windows, on Windows or from Linux | its COFF linker cannot link our tree: no unwind tables (SEH `longjmp` and stack traces break), no debug info. So stock Zig uses LLVM |
+| `-fincremental` (`tools/watch.sh`) | after a struct changes its size or alignment it keeps old constants and old field offsets, and the program reads the wrong bytes |
 
-  ```bash
-  ZIG_PINNED=<out>/zig.exe ZIG_GLOBAL_CACHE_DIR=<dir> ZIG_LOCAL_CACHE_DIR=<dir> \
-    tools/zig build test:all -Dzig-backend=self
-  ```
-- `-Dzig-backend=self` compiles zigame, the game template and the test binaries with it in a Windows
-  Debug build; `llvm` is the default. Its `.exe`s carry DWARF, not a `.pdb`: `std.debug`'s traces
-  read it, a debugger that reads only PDBs sees no symbols.
-- Use its own `lib/` with its `zig.exe` (one fix is in `std`).
-- Its binaries are about 1.5 times LLVM's (the test binary is about 250 MB against 165 MB): they
-  carry their debug info, which LLVM's keep in a `.pdb` beside them, and their code is about a
-  fifth larger.
+- **Install:** `tools/zig_bump.sh own`. `tools/zigame_zig.txt` pins its version and the SHA-256 of its
+  archives; `tools/zig_bump.sh own <archive>` takes one from the disk, held to the same checksum.
+  Without it both builds work with stock Zig, and `tools/zig` says in one line what that costs.
+- **Never in what players get:** `tools/zig` gives it no build with a release mode and not `web`, and `build.zig` refuses both with it.
+  But a Debug zigame that it built packages itself, and compiles a game's native code with zigame-zig (that version exactly):
+  package a game with a released zigame.
+- **Its version** is the pinned one and `.zigame.<number of commits>.<commit>`, which is part of every cache key: it
+  shares no cached build with stock Zig, so both work in one tree. `ZIGAME_OWN_ZIG=0` turns it off,
+  `ZIG_PINNED=<path>` names one by hand. `tools/zig.cmd` (cmd, PowerShell) always runs stock Zig.
+- **A new one:** commit in its tree and run `zigame/build.sh linux` and `windows` there. Each packs its archive and
+  prints the SHA-256: write the version and both sums to `tools/zigame_zig.txt`. After a
+  bump of the pin its commits are rebased first; until then a list made for the old pin counts for nothing.
+- Its Windows `.exe`s carry DWARF, not a `.pdb`: `std.debug`'s traces read it, a debugger that reads only
+  PDBs sees no symbols. They are about 1.5 times LLVM's: debug info inside, and code about a fifth larger.
+- **macOS and other arm64:** LLVM stays. On this pin Zig's own arm64 backend cannot compile
+  `@Vector(4, f32)`, which all our maths is made of.

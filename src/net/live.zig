@@ -212,7 +212,8 @@ pub const Live = struct {
     local: input_frame_mod.Frames(1) = .{},
 
     /// Host on `transport` (the caller keeps the transport alive; `udp` is
-    /// destroyed here when given).
+    /// destroyed here when given). A provider, alone or in a Mux, is polled
+    /// here and closed after goodbye. Its storage belongs to the caller.
     pub fn host(allocator: Allocator, io: std.Io, session: *Session, transport: Transport, udp: ?*udp_mod.Udp, options: Options) error{OutOfMemory}!*Live {
         const self = try allocator.create(Live);
         errdefer allocator.destroy(self);
@@ -238,7 +239,8 @@ pub const Live = struct {
         return self;
     }
 
-    /// Join the host at `address` over `transport`.
+    /// Join the host at `address` over `transport`. For a provider use this
+    /// end's handle for the host. Lifetime is the same as for `host`.
     pub fn join(allocator: Allocator, io: std.Io, session: *Session, transport: Transport, udp: ?*udp_mod.Udp, address: Address, options: Options) error{OutOfMemory}!*Live {
         const self = try allocator.create(Live);
         errdefer allocator.destroy(self);
@@ -422,6 +424,7 @@ pub const Live = struct {
     /// Leave the session and free everything. `session` is the one driven.
     pub fn destroy(self: *Live, session: *Session) void {
         self.net.leave(self.netNow());
+        self.net.transport.close();
         self.dropEdits();
         self.edits.deinit(self.allocator);
         if (self.driver) |*driver| driver.deinit(session);
@@ -509,6 +512,9 @@ pub const Live = struct {
         self.now_ms += real_seconds * 1000;
         const now_ms = self.netNow();
         self.net.setTick(if (self.driver) |*driver| driver.nextTick() else 0);
+        // A script can flush edits again within this frame. Only the
+        // frame boundary polls the provider and fills its bounded queue.
+        self.net.transport.poll();
         self.net.update(now_ms) catch |err| {
             log.warn("net: update failed ({s})", .{@errorName(err)});
         };
@@ -958,6 +964,7 @@ pub const Live = struct {
                     .ip => "udp",
                     .ws => "ws",
                     .hub => "sim",
+                    .provider => "provider",
                 },
             };
             count += 1;

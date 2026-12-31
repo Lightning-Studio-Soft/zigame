@@ -55,6 +55,8 @@ pub const game_id = @import("game_id.zig");
 pub const lan_discovery = @import("lan_discovery.zig");
 
 pub const Transport = transport.Transport;
+/// A datagram service supplied by the game.
+pub const Provider = transport.Provider;
 pub const Address = transport.Address;
 pub const SimNetwork = sim_network.SimNetwork;
 pub const Conditions = sim_network.Conditions;

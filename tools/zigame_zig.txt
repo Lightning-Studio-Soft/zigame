@@ -1,0 +1,6 @@
+# zigame-zig, the pinned Zig with our fixes: for Debug builds for Windows and for watches, never for a
+# release (tools/zig). `tools/zig_bump.sh own` installs it; nothing fetches it by itself.
+# https://github.com/Lightning-Studio-Soft/zigame-zig/releases
+version 0.17.0-dev.1963+e00c6c439.zigame.42.adb620437
+1177a966d3c316cd695580e6edbec618c72a081a0b7a34a0737292b66b4232e2  zigame-zig-x86_64-linux-0.17.0-dev.1963+e00c6c439.zigame.42.adb620437.tar.xz
+a99b039ce0c48767b8ccdd1f0e660e7844a91f32b24011b831c3532f03e7af45  zigame-zig-x86_64-windows-0.17.0-dev.1963+e00c6c439.zigame.42.adb620437.tar.xz

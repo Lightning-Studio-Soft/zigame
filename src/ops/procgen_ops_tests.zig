@@ -9,6 +9,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
+const crowd_ops = @import("crowd_ops.zig");
 const save_ops = @import("save_ops.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const scene_ops = @import("scene_ops.zig");
@@ -242,6 +243,34 @@ test "a Planet component becomes a streamed world with numbers, and an entity wi
     try std.testing.expectError(error.NotFound, ops.planetStats(allocator, .{ .entity = camera }));
     try std.testing.expectError(error.NotFound, ops.editPlanet(.{ .entity = camera, .center = .{ 0, 0, 0 } }));
     try std.testing.expectError(error.NotFound, ops.regenerateRegion(.{ .entity = camera }));
+}
+
+test "before Play a crowd is drawn on the planet it stands on, where its first step puts it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    _ = try fixture.spawnPlanet();
+    const swarm = try fixture.ops().spawn(.{ .name = "Swarm", .components_json =
+        \\{"Transform":{"position":[0,50,0]},"Crowd":{"capacity":64,"spawn_at_start":40,"spawn_radius":8,"region_size":20,"separation":0,"max_slope":10}}
+    });
+    crowd_ops.sync(session);
+    const sim = &session.crowds.instanceOf(swarm).?.sim;
+    var heights: std.ArrayList(f32) = .empty;
+    defer heights.deinit(allocator);
+    const still = try sim.drawnUnits(allocator, &heights);
+    try expectEqual(@as(u32, 40), still.count);
+    var ids: [40]u32 = undefined;
+    var drawn: [40]f32 = undefined;
+    for (&ids, &drawn, 0..) |*id, *height, index| {
+        id.* = still.id[index];
+        height.* = still.y[index];
+        // On the ground (40 m, 4 m of relief), not ten metres up where the crowd is.
+        try expect(height.* > 34 and height.* < 45);
+        try expectEqual(@as(f32, 50), sim.units.y[index]);
+    }
+    try session.crowds.tick(&session.world, 1.0 / 30.0);
+    try expectEqual(@as(u64, 1), sim.tick_index);
+    for (ids, drawn) |id, height| try expectEqual(height, sim.units.y[sim.units.indexOfId(id).?]);
 }
 
 test "an edit while stopped remeshes its chunks, names and writes the edit log, saves the scene, and a second session replays it" {

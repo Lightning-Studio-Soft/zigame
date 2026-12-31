@@ -748,6 +748,8 @@ pub const CrowdDraw = struct {
     shadow_vat_lod_closed: ShadowPair = @splat(null),
     /// One line, once: a mid-distance mesh that plays other frames.
     warned_lod: bool = false,
+    /// The heights units are drawn at before their first step (`Simulation.drawnUnits`).
+    heights: std.ArrayList(f32) = .empty,
     /// A card's shadow: a rectangle as large as the unit's outline from the light, depth only.
     shadow_card: ShadowPair = @splat(null),
     /// The outline itself, for a crowd of at most `cuts_shadows_to`.
@@ -794,6 +796,7 @@ pub const CrowdDraw = struct {
         }
         self.states.deinit(self.allocator);
         self.ground_floors.deinit(self.allocator);
+        self.heights.deinit(self.allocator);
         for (self.vats.items) |entry| entry.release(self.allocator);
         self.vats.deinit(self.allocator);
         for (&self.main) |*targets| for (targets) |*shadings| for (shadings) |*sets| for (sets) |*lights| for (lights) |*suns| for (suns) |*set| {

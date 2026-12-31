@@ -329,6 +329,32 @@ test "Turbo: a run needs a trusted project, and a policy that does not name the 
     try expect(!live.turboMode().?.isRunning());
 }
 
+test "Turbo: a policy limited by money alone neither turns on under a CLI that reports none, nor goes along to one" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const money = "{ \"version\": 1, \"projects\": [\"*\"], \"max_cost_usd\": 5 }";
+    const codex = try fixture.sessionOver(.codex, "C:/fake/zigame-turbo-test.exe");
+    defer codex.destroy();
+    const refused = try turbo.parse(allocator, "money", money, false);
+    try expectError(error.MoneyOnly, codex.startTurbo(refused.policy, null));
+    try expect(codex.turboMode() == null);
+
+    const live = try fixture.sessionOver(.claude, "C:/fake/zigame-turbo-test.exe");
+    defer live.destroy();
+    try fixture.turboOn(live, money);
+    try live.beginTurboRun();
+    try live.switchProvider(.codex);
+    try expect(live.turboMode() == null);
+    try expect(!live.turbo_on.load(.acquire));
+    // One with another limit goes along, and counts tokens there.
+    try live.switchProvider(.claude);
+    try fixture.turboOn(live, night);
+    try expect(live.turboMode().?.reports_cost);
+    try live.switchProvider(.codex);
+    try expect(!live.turboMode().?.reports_cost);
+    try std.testing.expectEqualStrings("codex", live.turboMode().?.cli);
+}
+
 /// The first `ARGS …` stderr line of a run, polled with no deadline. Caller
 /// frees.
 fn argsOf(live: *AgentSession) ![]u8 {

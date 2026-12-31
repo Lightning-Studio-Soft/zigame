@@ -486,3 +486,42 @@ test "a terrain gives the field its ground and slopes" {
     // Outside the terrain's square the ground is the crowd entity's height.
     try expectEqual(@as(f32, 0), field.ground[field.cellOf(-19.5, -19.5).?]);
 }
+
+test "before its first step a crowd is drawn where that step puts it, on the hill and on the box; the rows keep their heights" {
+    var crowd = settings(200);
+    crowd.spawn_radius = 14;
+    crowd.separation = 0;
+    crowd.max_slope = 10;
+    var fixture = try Fixture.init(crowd);
+    defer fixture.deinit();
+    const hill = try fixture.world.createNamedEntity("Hill");
+    try fixture.world.setComponent(hill, Transform, .{ .position = math.vec3(0, 0, 0) });
+    try fixture.world.setComponent(hill, components.Terrain, .{ .size = 40, .resolution = 16, .height = 20, .frequency = 0.05, .octaves = 3, .seed = 4 });
+    _ = try fixture.addWall(math.vec3(0, 8, 0), math.vec3(4, 8, 4));
+    try fixture.crowds.sync(&fixture.world);
+    const sim = &fixture.crowds.instanceOf(fixture.crowd).?.sim;
+    var heights: std.ArrayList(f32) = .empty;
+    defer heights.deinit(allocator);
+
+    // Spawned at the crowd's own height, as a recording made with 1.0 has them.
+    const digest = sim.digest();
+    const still = try sim.drawnUnits(allocator, &heights);
+    try expectEqual(digest, sim.digest());
+    try expectEqual(@as(u32, 200), still.count);
+    var ids: [200]u32 = undefined;
+    var drawn: [200]f32 = undefined;
+    var moved: u32 = 0;
+    for (0..still.count) |index| {
+        ids[index] = still.id[index];
+        drawn[index] = still.y[index];
+        if (@abs(still.y[index] - sim.units.y[index]) > 0.5) moved += 1;
+    }
+    try expect(moved > 100);
+
+    // The first step puts each there, and from it on the rows are drawn as they are.
+    try fixture.crowds.tick(&fixture.world, 1.0 / 30.0);
+    try expectEqual(@as(u64, 1), sim.tick_index);
+    const played = try sim.drawnUnits(allocator, &heights);
+    try expect(played.y.ptr == sim.units.y.ptr);
+    for (ids, drawn) |id, height| try expectEqual(height, played.y[sim.units.indexOfId(id).?]);
+}

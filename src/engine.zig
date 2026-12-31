@@ -146,6 +146,9 @@ pub const serialization = @import("scene/serialization.zig");
 /// the Claude Code stream parser and adapter (`agent.ClaudeHost`); see `core.zig`.
 pub const agent = @import("core.zig").agent;
 
+/// Host and join a live match using sockets or an external provider.
+pub const net = @import("core.zig").net;
+
 /// JSON Schema export and the plain-file project format (see `core.zig`).
 pub const schema = @import("core.zig").schema;
 pub const project = @import("core.zig").project;
@@ -354,6 +357,14 @@ pub const procgen = struct {
 };
 
 // Tests
+test "provider: native hosts can name providers, muxes and live sessions through zigame.net" {
+    const api = @This();
+    _ = api.net.Provider.init;
+    _ = api.net.transport.Mux.init;
+    _ = api.net.Live.host;
+    _ = api.net.Live.join;
+}
+
 test {
     @import("std").testing.refAllDecls(@This());
     @import("std").testing.refAllDecls(editor);
