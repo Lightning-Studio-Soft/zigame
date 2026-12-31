@@ -122,7 +122,7 @@ pub const VolumetricChunkManager = struct {
 
         // Step 2: Submit mesh generation for queued nodes
         const mesh_queue = self.octree_lod.getMeshQueue();
-        for (mesh_queue) |key| {
+        for (mesh_queue, 0..) |key, asked| {
             // Don't re-submit if we already have a mesh
             if (self.chunks.contains(key)) {
                 self.octree_lod.markMeshReady(key);
@@ -158,7 +158,8 @@ pub const VolumetricChunkManager = struct {
                 generateChunkMesh,
             );
             if (!submitted) {
-                // Queue full — will retry next frame
+                // No room: these ask again with the next update.
+                self.octree_lod.askAgain(mesh_queue[asked..]);
                 break;
             }
         }

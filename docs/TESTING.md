@@ -1330,7 +1330,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects, the light that bounces and what it bounces off; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects and before the game's own shader, the photos the player took, the picture in the player's own colours, screen effects, the light that bounces and what it bounces off; what the effect files play with: particles, pictures, live smoke; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -3385,8 +3385,9 @@ build) gets everything before its merge by hand: `gh workflow run ci.yml --ref <
 at night** is fixed, or the change that brought it taken back, before anything else merges, and no
 release is built from a commit whose whole GPU tier did not pass (`tools/ci/release_gate.sh`:
 docs/PACKAGING.md → "The engine's release"). The nightly run is scheduled for 01:17 UTC and starts
-hours later, whenever GitHub gets to it. Its GPU jobs run three at a time on each system, so a whole
-run never holds all twenty of the runners that pull requests wait for.
+hours later, whenever GitHub gets to it. Its GPU jobs run three at a time on Linux and five on Windows,
+where three of the core tier's jobs run at once, so a whole run never holds all twenty of the runners
+that pull requests wait for.
 
 **What a change needs.** The `changes` job reads the paths a change touches against its
 base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:
@@ -3561,7 +3562,7 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   they take over an hour, more than that run has, and the nightly run has them. Each of their steps says
   its name and its time, and one that isn't done after 30 minutes ends the test with its name.
   The nightly run runs all of the tier there in ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
-  `-f windows_full=true`. A file is never split, so a job takes at least as long as its heaviest one
+  `-f windows_full=true`. Five of them run at once, and the night ends with the last. A file is never split, so a job takes at least as long as its heaviest one
   (`tools/test_runner/slow-tests-warp.tsv` has them in order).
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
   machine's cores); the nightly Windows jobs pass `-j3`, since four shards at once on WARP ran a
@@ -3582,9 +3583,13 @@ tools/zig build test:engine -Dtest-card=own -Dtest-filter=air_ -Dtest-filter=clo
   under both, which have no window icons and give a window no native handles
   (`platform/window_test_support.zig`); the Windows set runs them.
 - Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s summary
-  even after a time-out (each shard finished or the test it stopped in, each test whose process
+  even after a time-out (the processor, each shard finished or the test it stopped in, each test whose process
   ended in it, the slowest, then each shard's peak memory and the tests that added to it or raised
   it the most), and uploads the files as `gpu-test-times-<os>-<job>`.
+- Compare two runs' times on Windows only when both had the same processor (`processor.txt` beside the
+  times): GitHub's runners have different ones. On the AMD EPYC 7763, which has no AVX-512, a quarter of the
+  editor's tests, those that draw its panes, take 3 to 14 times as long as on an Intel one with it, in
+  processor time too; most of the renderer's own take about the same on both.
 - The pictures are held to the same tolerance as on a GPU ("Pictures"); there is no set of
   pictures per adapter. lavapipe runs with `GALLIVM_PERF=no_aos_sampling`: by default it filters
   an 8-bit texture in 8-bit fixed point, so a few of the comparisons FXAA's edge search makes

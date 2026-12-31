@@ -7,6 +7,7 @@
 //! `ZIGAME_LAND_PNG_DIR` names a folder that gets the pictures.
 const std = @import("std");
 const headless = @import("headless.zig");
+const held_memory = @import("held_memory.zig");
 const land_paint = @import("land_paint_support.zig");
 const reference_picture = @import("reference_picture.zig");
 const support = @import("render_test_support.zig");
@@ -271,6 +272,8 @@ fn eyesOver(scene: *const Scene, out: *[12]Camera) []const Camera {
 }
 
 test "height_window: no sky shows between a landscape and a volume set into it, from any distance, dug or not" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
     var scene: Scene = undefined;
     try scene.init(.black, true);
     defer scene.deinit();
@@ -287,6 +290,13 @@ test "height_window: no sky shows between a landscape and a volume set into it, 
         }
         try expect(scene.renderer.height_terrains.stats.cuts > 0);
     }
+    // What its tiles are cut with is in the list of what the card holds too.
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var list: held_memory.List = .init(arena.allocator());
+    try held_memory.collect(&list, &scene.renderer, &scene.world, &.{});
+    const after = headless.census(device.instance);
+    try expectEqual([2]usize{ after.textures - before.textures, after.buffers - before.buffers }, .{ list.textures, list.buffers });
 }
 
 /// Eyes on what the volume is the ground of: from the grass before the tunnel's

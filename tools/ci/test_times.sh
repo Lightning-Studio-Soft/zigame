@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Says what the files `-Dtest-times=<dir>` wrote tell (docs/TESTING.md -> "Shards"): for each
-# shard, whether it finished, and if not, the test it was in when it stopped; each test that
+# Says what the files `-Dtest-times=<dir>` wrote tell (docs/TESTING.md -> "Shards"): the processor
+# they were measured on, written beside them as processor.txt too (GitHub's Windows runners have
+# different ones, and many of the editor's tests take several times as long on one without AVX-512);
+# then, for each shard, whether it finished, and if not, the test it was in when it stopped; each test that
 # ended its process (a crash the build runner restarted after); then how many tests of each file
 # `-Dtest-seconds` left no time for; a warning on the run's page with the change's own tests
 # (`-Dtest-own`) that did not start; then the slowest tests; then the most memory each shard held,
@@ -11,13 +13,31 @@
 # A times file has `# started <name>` as each test starts, `<nanoseconds>\t<name>` when it ends and
 # `# left <name>` for one left out; next to it `<shard>.tsv.cpu` has a line a test, its fifth and
 # sixth fields the bytes the process held after it and the most it had held. CI's GPU jobs run it
-# after their tests, even after a time-out, and upload the files.
+# after their tests, even after a time-out, and upload the files. CPUINFO=<file> stands in for
+# /proc/cpuinfo, which Git Bash has on Windows as well (tools/ci/test_times_test.sh).
 set -uo pipefail
 
 dir="${1:?usage: tools/ci/test_times.sh <dir> [how many slowest] [own tests]}"
 slowest="${2:-25}"
 own="${3:-}"
 shopt -s nullglob
+
+# "<its name>, with AVX-512" or ", without". A Mac has no /proc and an ARM processor no name there.
+processor() {
+    if [ -r "${CPUINFO:-/proc/cpuinfo}" ]; then
+        awk -F'[ \t]*:[ \t]*' '
+            $1 == "model name" && name == "" { name = $2; sub(/ +$/, "", name) }
+            $1 == "flags" && $2 ~ /(^| )avx512f( |$)/ { wide = 1 }
+            END { print name == "" ? "a processor without a name" : name (wide ? ", with" : ", without") " AVX-512" }
+        ' "${CPUINFO:-/proc/cpuinfo}"
+    else
+        sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "a processor without a name"
+    fi
+}
+processor="$(processor)"
+echo "measured on: $processor"
+[ ! -d "$dir" ] || printf '%s\n' "$processor" > "$dir/processor.txt"
+
 files=("$dir"/*.tsv)
 if [ ${#files[@]} = 0 ]; then
     echo "no test times in $dir: no test ran"
@@ -58,7 +78,7 @@ if [ -n "$own" ] && [ -s "$own" ]; then
             }'
 fi
 
-echo "the slowest $slowest:"
+echo "the slowest $slowest, on $processor:"
 # awk reads all of sort's output and prints the first lines: `head` would stop reading, and
 # under pipefail sort's SIGPIPE makes the step exit 141.
 grep -hv '^#' "${files[@]}" | sort -rn |

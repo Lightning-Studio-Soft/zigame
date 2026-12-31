@@ -59,6 +59,26 @@ test "thread pool basic submit and poll" {
     try expect(found_49);
 }
 
+test "a task is pending until its result can be polled" {
+    var pool = try TestPool.init(blocking_io.io(), std.testing.allocator, 1, 4);
+    defer pool.deinit();
+    defer blocked.store(false, .release);
+    try startBlocked(&pool, 3);
+    {
+        // As long as this is held the worker can't hand its result in.
+        const shared = pool.shared;
+        shared.completion_mutex.lockUncancelable(shared.io);
+        defer shared.completion_mutex.unlock(shared.io);
+        blocked.store(false, .release);
+        for (0..20_000) |_| {
+            try expectEqual(@as(u32, 1), pool.pendingCount());
+            std.Thread.yield() catch {};
+        }
+    }
+    drain(&pool);
+    try expectEqual(@as(u64, 9), pool.poll().?.result);
+}
+
 test "a pool handed back by value still has live workers" {
     // The pool is a HANDLE: `init` returns it by value and callers store it in
     // their own struct (`VolumetricChunkManager.init` does). The workers used
@@ -85,35 +105,28 @@ test "thread pool cancel discards pending" {
     var pool = try TestPool.init(blocking_io.io(), std.testing.allocator, 1, 32);
     defer pool.deinit();
 
-    // Fill queue with tasks
-    for (0..10) |i| {
-        _ = pool.submit(@intCast(i), squareTask);
-    }
-
-    // Cancel all
+    // The one worker is held up, so that none of the others is done before the cancel.
+    defer blocked.store(false, .release);
+    try startBlocked(&pool, 100);
+    for (0..9) |i| try expect(pool.submit(@intCast(i), squareTask));
     pool.cancelAll();
+    blocked.store(false, .release);
     drain(&pool);
-
-    // Poll — at most the one that was already in flight when cancel happened
-    // survives; the other nine were dropped from the queue.
-    var count: usize = 0;
-    while (pool.poll()) |_| {
-        count += 1;
-    }
-    try expect(count <= 1);
+    // Nine were dropped from the queue, and what the worker had is from before the cancel.
+    try expect(pool.poll() == null);
 }
 
 test "thread pool pending count" {
     var pool = try TestPool.init(blocking_io.io(), std.testing.allocator, 1, 32);
     defer pool.deinit();
 
-    // One worker, so the queue is the only place three tasks can be. The count
-    // is queued + in flight, and it never reads zero while work is outstanding
-    // — the number a streamer throttles on.
-    _ = pool.submit(1, squareTask);
-    _ = pool.submit(2, squareTask);
-    _ = pool.submit(3, squareTask);
-    try expect(pool.pendingCount() > 0);
+    // Queued and in flight: the number a streamer throttles on.
+    defer blocked.store(false, .release);
+    try startBlocked(&pool, 1);
+    try expect(pool.submit(2, squareTask));
+    try expect(pool.submit(3, squareTask));
+    try expectEqual(@as(u32, 3), pool.pendingCount());
+    blocked.store(false, .release);
 
     drain(&pool);
     try expectEqual(@as(u32, 0), pool.pendingCount());
@@ -130,28 +143,38 @@ test "a full queue refuses work rather than growing" {
     var pool = try TestPool.init(blocking_io.io(), std.testing.allocator, 1, 2);
     defer pool.deinit();
 
-    started.store(0, .release);
-    blocked.store(true, .release);
     defer blocked.store(false, .release);
-    try expect(pool.submit(1, blockingTask));
-
-    // Wait for the worker to have taken it, so the two queue slots are ours.
-    var patience: Patience = .start(std.testing.io, "the worker to take the blocking task");
-    while (started.load(.acquire) == 0) {
-        _ = patience.due();
-        std.Thread.yield() catch {};
-    }
-
+    // The two queue slots are ours.
+    try startBlocked(&pool, 1);
     try expect(pool.submit(2, squareTask));
     try expect(pool.submit(3, squareTask));
     try expect(!pool.submit(4, squareTask)); // full: refused, not grown
 
     blocked.store(false, .release);
     drain(&pool);
+    // The three results have all the room there is: they wait, and nothing is taken that could push one out.
+    try expect(!pool.submit(5, squareTask));
+    for ([_]u64{ 1, 4, 9 }) |result| try expectEqual(result, pool.poll().?.result);
+    try expect(pool.poll() == null);
+    try expect(pool.submit(5, squareTask));
+    drain(&pool);
+    try expectEqual(@as(u64, 25), pool.poll().?.result);
 }
 
 var blocked = std.atomic.Value(bool).init(false);
 var started = std.atomic.Value(u32).init(0);
+
+/// Give `pool`'s one worker a task it is held up by, and wait until it has it.
+fn startBlocked(pool: *TestPool, x: u32) !void {
+    started.store(0, .release);
+    blocked.store(true, .release);
+    try expect(pool.submit(x, blockingTask));
+    var patience: Patience = .start(std.testing.io, "the worker to take the blocking task");
+    while (started.load(.acquire) == 0) {
+        _ = patience.due();
+        std.Thread.yield() catch {};
+    }
+}
 
 /// Held until the test lets it go (its `defer` does on every path): a task
 /// that gave up on its own could free the queue before the test filled it.

@@ -216,12 +216,16 @@ fn report(fault: Fault) void {
     say("\n");
     say(stack.buffered());
 
-    const registers = fault.registers orelse return;
-    const calls = walk(registers);
-    for (calls) |address| writeFrame(&stack, address);
-    if (has_signals) search(&stack, registers, calls);
+    writeCalls(&stack, fault.registers orelse return);
     _ = crash_report.onFault(fault.message, stack.buffered());
     say(stack.buffered()[first..]);
+}
+
+/// The calls that led to where `registers` are, a line each.
+pub fn writeCalls(writer: *std.Io.Writer, registers: std.debug.CpuContextPtr) void {
+    const calls = walk(registers);
+    for (calls) |address| writeFrame(writer, address);
+    if (has_signals) search(writer, registers, calls);
 }
 
 /// Until the thread that is reporting has finished; two seconds at most.
@@ -292,19 +296,27 @@ fn walk(registers: std.debug.CpuContextPtr) []const usize {
 /// own return addresses, from the innermost out, along with some of calls that
 /// had already returned.
 fn search(writer: *std.Io.Writer, registers: std.debug.CpuContextPtr, walked: []const usize) void {
-    var at = std.mem.alignForward(usize, stackPointer(registers), @sizeOf(usize));
     var found: usize = 0;
+    // On arm64 a function that calls no other keeps no frame: who called it is in
+    // the link register, and neither on the stack nor in the walk.
+    if (builtin.cpu.arch == .aarch64) writeFound(writer, registers.x[30], walked, &found);
+    var at = std.mem.alignForward(usize, stackPointer(registers), @sizeOf(usize));
     for (0..max_searched_words / 2) |_| {
         const words = readWords(at) orelse return;
         at +%= @sizeOf(@TypeOf(words));
         for (words) |word| {
-            if (!returnsFromCall(word) or std.mem.findScalar(usize, walked, word - 1) != null) continue;
-            if (found == 0) writer.writeAll("also on the stack (some of these calls had returned):\n") catch {};
-            writeFrame(writer, word - 1);
-            found += 1;
+            writeFound(writer, word, walked, &found);
             if (found == max_found) return;
         }
     }
+}
+
+/// A line for `word`, if it is where a call in zigame returns to and the walk lacks it.
+fn writeFound(writer: *std.Io.Writer, word: usize, walked: []const usize, found: *usize) void {
+    if (!returnsFromCall(word) or std.mem.findScalar(usize, walked, word - 1) != null) return;
+    if (found.* == 0) writer.writeAll("also on the stack (some of these calls had returned):\n") catch {};
+    writeFrame(writer, word - 1);
+    found.* += 1;
 }
 
 fn stackPointer(registers: std.debug.CpuContextPtr) usize {

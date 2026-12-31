@@ -1056,11 +1056,24 @@ test "light_keep: the glow before a lit garage is as even as where all ask while
     }
 }
 
+/// Whether a pixel shows the barn's long side (`Two.garage`, 3.6 metres to the left), for who stands 12 metres before it and looks ten
+/// degrees to the left.
+fn onBarn(size: [2]u32, aside: f32, x: usize, y: usize) bool {
+    const high = @tan(math.toRadians(25.0));
+    const across = (2 * (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(size[0])) - 1) * high * @as(f32, @floatFromInt(size[0])) / @as(f32, @floatFromInt(size[1]));
+    const up = (1 - 2 * (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(size[1]))) * high;
+    const way = [3]f32{ 0.98481 * across - 0.17365, up, -0.17365 * across - 0.98481 };
+    const far = (4.85 - 3.6 - aside) / way[0];
+    const at = [2]f32{ 1.65 + far * way[1], 12 + far * way[2] };
+    return far > 0 and at[0] > 0.1 and at[0] < 4.9 and at[1] > -12.1 and at[1] < -0.1;
+}
+
 test "light_keep: a dark wall that comes into view beside a lit garage has no streak on it" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // The barn's long side comes into view a few pixels wide, mostly as the second surface of its texels. What such a one finds first is a
-    // guess, and now and then it is bright for a picture where all ask too. Handed on as if it were known it stayed: twenty bright pixels
-    // on a nearly black wall, in ten pictures of these where there is one now.
+    // guess, and handed on as if it were known it stayed: twenty bright pixels on a nearly black wall, in ten pictures of these. Two more
+    // faults showed the light of the garage behind that wall: a texel that nobody had looked around for yet had no rays, and one that doesn't
+    // ask took what was found seven metres farther along the wall, also where every texel asks.
     const two = try Two.init(.{ 1280, 720 });
     defer two.deinit();
     try two.garage(.low, -3.6);
@@ -1069,6 +1082,8 @@ test "light_keep: a dark wall that comes into view beside a lit garage has no st
     var streaks: [2]usize = @splat(0);
     var most: [2]usize = @splat(0);
     var marred: [2]usize = @splat(0);
+    // And how many are on the barn's long side itself, which is nearly black, whatever the other side of the two has there.
+    var on_wall: [2]usize = @splat(0);
     // The same steps again with other rays.
     for (0..4) |walk| for (70..111) |step| {
         const aside = 3.2 - 0.0233 * @as(f32, @floatFromInt(step));
@@ -1091,6 +1106,7 @@ test "light_keep: a dark wall that comes into view beside a lit garage has no st
                 for (y - 2..y + 3) |row| for (x - 2..x + 3) |column| {
                     around = @max(around, pictures[1 - side][(row * across + column) * 4]);
                 };
+                on_wall[side] += @intFromBool(onBarn(two.size, aside, x, y));
                 pixels += @intFromBool(is > @as(u16, around) + 50);
             };
             if (side == 0 and pixels > most[0]) try lab.showPictures("keep, a streak", two.size[0], two.size[1], &pictures);
@@ -1100,12 +1116,14 @@ test "light_keep: a dark wall that comes into view beside a lit garage has no st
             if (pixels > 0) lab.say("keep, a streak: walk {d}, step {d}, side {d}: {d} pixels\n", .{ walk, step, side, pixels });
         }
     };
-    const said = "keep, a streak: {d} pictures of 124 with {d} bright pixels, {d} at most in one, and {d} with {d}, {d} at most, where every texel asks\n";
-    lab.say(said, .{ marred[0], streaks[0], most[0], marred[1], streaks[1], most[1] });
-    errdefer std.debug.print(said, .{ marred[0], streaks[0], most[0], marred[1], streaks[1], most[1] });
-    // With the guess handed on it was 10 pictures, or 13, and now it is one. Where every texel asks a few have a fleck too, fewer the better the
-    // rays are, so what is allowed doesn't go by them.
-    try testing.expect(marred[0] <= 3);
+    const said = "keep, a streak: {d} pictures of 124 with {d} bright pixels, {d} at most in one, and {d} with {d}, {d} at most, where every texel asks; on the wall itself {d} and {d}\n";
+    lab.say(said, .{ marred[0], streaks[0], most[0], marred[1], streaks[1], most[1], on_wall[0], on_wall[1] });
+    errdefer std.debug.print(said, .{ marred[0], streaks[0], most[0], marred[1], streaks[1], most[1], on_wall[0], on_wall[1] });
+    // With the guess handed on it was 10 pictures, or 13, and with a texel left without rays one, of 15 pixels. On the wall itself it was 144 and
+    // 140. Now there is none, in three times as many walks either. With only one of the two mended it is 134 or more on the wall, or the 15 again,
+    // so a few that another card may round to the bright side are no fault.
+    try testing.expect(streaks[0] <= 5);
+    try testing.expect(on_wall[0] <= 5 and on_wall[1] <= 5);
 }
 
 test "light_keep: a wall beside street lamps is as light at rest as where all ask" {
