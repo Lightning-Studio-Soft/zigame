@@ -59,7 +59,7 @@ test "Turbo: check says what a run under the policy may do, and fails on one tha
     try says(out.written(), "limits: 45 min, $3.00");
     try says(out.written(), "6 turns");
     // What becomes of the money under the CLIs that report none, as Settings says it.
-    try says(out.written(), "  money: $3.00 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 45 min");
+    try says(out.written(), "  money: Only Claude Code reports money. Under Codex and Antigravity CLI a run ends instead after 45 min");
     try says(out.written(), "never, whatever a policy says: publishing");
 
     var safe: std.Io.Writer.Allocating = .init(allocator);

@@ -494,7 +494,7 @@ Permissions, or `/turbo`.
 
 A run ends at the time, turns, tokens or money your rules set. Only Claude Code reports money: under
 Codex and Antigravity CLI a money limit does nothing, and the chat says so with what ends the run
-instead. Rules whose only limit is money don't turn on there until you add another.
+instead. Rules that name no limit but money don't turn on there until you add one.
 
 ## Closing the editor
 

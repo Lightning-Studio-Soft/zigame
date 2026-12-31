@@ -280,13 +280,9 @@ pub const Section = struct {
             return std.fmt.bufPrint(buffer, "On under '{s}': no one is asked, and the next message you send starts a run.{s}", .{ now.policyName(), ended }) catch "On.";
         }
         const minutes_left = @divFloor(status.ms_left + 59_999, 60_000);
-        var spent_buffer: [48]u8 = undefined;
-        var tokens_buffer: [32]u8 = undefined;
-        const spent = if (now.reports_cost)
-            std.fmt.bufPrint(&spent_buffer, "${d:.2} spent", .{status.cost_usd}) catch ""
-        else
-            std.fmt.bufPrint(&spent_buffer, "{s} tokens", .{grouped(&tokens_buffer, status.tokens)}) catch "";
-        return std.fmt.bufPrint(buffer, "A run is going under '{s}': {d} min left, {s}, {d} turns, {d} refused.", .{ now.policyName(), minutes_left, spent, status.turns, status.refused }) catch "A run is going.";
+        var spent_buffer: [64]u8 = undefined;
+        const spent = turbo.spentText(&spent_buffer, status.cost_usd, status.tokens, now.reports_cost, status.counted_both_ways);
+        return std.fmt.bufPrint(buffer, "A run is going under '{s}': {d} min left, {s} spent, {d} turns, {d} refused.", .{ now.policyName(), minutes_left, spent, status.turns, status.refused }) catch "A run is going.";
     }
 
     /// **Why row `index` cannot be turned on**, or null when it can: no
@@ -349,8 +345,9 @@ pub const Section = struct {
     /// `blockedText` says it.
     pub fn moneyNote(self: *const Section, buffer: []u8, index: usize) ?[]const u8 {
         const policy = if (self.listed[index].policy) |*found| found else return null;
-        if (!self.now.agent or !self.now.bridge or self.now.reports_cost) return policy.moneyElsewhere(buffer);
-        if (self.now.exact_calls and !policy.holdsUnder(false)) return null;
+        // Under a CLI no run can use, what it would do there is no news.
+        if (!self.now.agent or !self.now.bridge or !self.now.exact_calls or self.now.reports_cost) return policy.moneyElsewhere(buffer);
+        if (!policy.holdsUnder(false)) return null;
         return policy.moneyText(buffer, self.now.cliName());
     }
 

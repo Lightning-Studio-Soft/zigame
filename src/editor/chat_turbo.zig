@@ -132,7 +132,7 @@ pub fn turnOn(self: *ChatPane, name: []const u8) bool {
             error.NoBridge => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.no_bridge_reason, .{caps.display_name}),
             error.InexactCalls => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.inexact_reason, .{caps.display_name}),
             error.NotCovered => say(self, "Turbo mode is off: the policy '{s}' does not name this project in its \"projects\"", .{name}),
-            error.MoneyOnly => say(self, "Turbo mode is off: {s}", .{money orelse "money is its only limit"}),
+            error.MoneyOnly => say(self, "Turbo mode is off: {s}", .{money orelse "money is the only limit it names"}),
             error.OutOfMemory => say(self, "Turbo mode is off: out of memory", .{}),
         }
         return false;
@@ -172,7 +172,7 @@ pub fn sayCarriedOver(self: *ChatPane, agent: *AgentSession) void {
     if (!caps.exact_calls)
         say(self, "Turbo mode off: {s} " ++ permissions_turbo.inexact_reason ++ ". The next prompt raises a card.", .{caps.display_name})
     else
-        say(self, "Turbo mode off: {s} reports no money, and money is the policy's only limit. The next prompt raises a card.", .{caps.display_name});
+        say(self, "Turbo mode off: {s} reports no money, and the policy names no other limit. The next prompt raises a card.", .{caps.display_name});
 }
 
 /// **Before a message goes out** (`sendTurnAs`): in Turbo mode with no run
@@ -475,11 +475,8 @@ pub fn lineText(buffer: []u8, strip: Strip, shorter: usize) []const u8 {
         else => "Turbo mode",
     };
     const minutes_left = @divFloor(status.ms_left + 59_999, 60_000);
-    var spent_buffer: [32]u8 = undefined;
-    const spent = if (strip.reports_cost)
-        std.fmt.bufPrint(&spent_buffer, "${d:.2}", .{status.cost_usd}) catch ""
-    else
-        std.fmt.bufPrint(&spent_buffer, "{d} tokens", .{status.tokens}) catch "";
+    var spent_buffer: [64]u8 = undefined;
+    const spent = turbo.spentText(&spent_buffer, status.cost_usd, status.tokens, strip.reports_cost, status.counted_both_ways);
     return switch (shorter) {
         0 => std.fmt.bufPrint(buffer, "Turbo · {s} · {d} min left · {s} · {d} refused", .{ strip.policy_name, minutes_left, spent, status.refused }) catch "Turbo",
         1 => std.fmt.bufPrint(buffer, "Turbo · {d} min left · {s} · {d} refused", .{ minutes_left, spent, status.refused }) catch "Turbo",

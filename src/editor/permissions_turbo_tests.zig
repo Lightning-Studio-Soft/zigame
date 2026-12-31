@@ -341,7 +341,7 @@ test "Turbo mode's switch in Settings > Permissions: each policy with what it al
         // night: what runs as the person, and its money limit under Codex.
         const night_row = try fixture.row("night");
         try says(section.rulesText(&buffer, night_row), "Allows fetch_asset. Runs code as you: Bash.");
-        try says(section.moneyNote(&buffer, night_row).?, "Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 30 min, 1,000,000 tokens or 4 turns.");
+        try says(section.moneyNote(&buffer, night_row).?, "Only Claude Code reports money. Under Codex and Antigravity CLI a run ends instead after 30 min, 1,000,000 tokens or 4 turns.");
         try expect(section.moneyNote(&buffer, try fixture.row("elsewhere")) == null);
 
         // wild does not load: the page says what `zigame turbo check wild` says.
@@ -450,7 +450,7 @@ test "Turbo mode's switch at 800x600 under Codex: the money limit cannot apply a
         // Money is the only limit this one names: its row says what to add, and its button does nothing.
         const money_row = try fixture.row("money");
         const why = section.blockedText(&buffer, money_row, fixture.session.project.root).?;
-        try says(why, "Codex CLI reports no money, so $5.00 cannot be the only limit of 'money' here. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.");
+        try says(why, "Codex CLI reports no money, and $5.00 is the only limit 'money' names. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.");
         var other: [1024]u8 = undefined;
         try expect(section.moneyNote(&other, money_row) == null);
         try fixture.wheelUntil(section_mod.blocked_tags[money_row], -100);
@@ -466,6 +466,24 @@ test "Turbo mode's switch at 800x600 under Codex: the money limit cannot apply a
         try fixture.click(section_mod.off_tag);
         try expect(fixture.turboName() == null);
     }
+}
+
+test "Turbo mode's switch under Gemini CLI, where no policy can run: the money line speaks of the ones that can" {
+    var harness = try harness_mod.openShared(allocator, 1100, 900);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    const fixture = try Fixture.create(&harness, .gemini);
+    defer fixture.destroy();
+    try fixture.tmp.dir.writeFile(io, .{ .sub_path = "config/turbo/money.json", .data = "{ \"version\": 1, \"projects\": [\"*\"], \"max_cost_usd\": 5 }" });
+    try fixture.openPage();
+    const section = fixture.section();
+    var buffer: [1024]u8 = undefined;
+    for ([_][]const u8{ "night", "money" }) |name| {
+        const note = section.moneyNote(&buffer, try fixture.row(name)).?;
+        try says(note, "Only Claude Code reports money");
+        try expect(std.mem.indexOf(u8, note, "Gemini") == null);
+    }
+    try expectEqual(@as(usize, 0), try fixture.ownFindings("Turbo under Gemini"));
 }
 
 test "Turbo mode's switch with no agent in the chat: it says so and nothing can be turned on" {

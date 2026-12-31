@@ -606,11 +606,11 @@ test "a money limit under a CLI that reports no money: said with what ends the r
     const head = "{ \"version\": 1, \"projects\": [\"*\"]";
     for ([_]Case{
         .{ .text = head ++ " }", .holds = true, .here = null, .elsewhere = null },
-        .{ .text = head ++ ", \"max_cost_usd\": 5 }", .holds = false, .here = "Codex CLI reports no money, so $5.00 cannot be the only limit of 'mine' here. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.", .elsewhere = "$5.00 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot be the only limit there. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to use 'mine' with them." },
-        .{ .text = head ++ ", \"max_cost_usd\": 5, \"max_tokens\": 2000000 }", .holds = true, .here = "Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 60 min, 2,000,000 tokens or 20 turns.", .elsewhere = "$5.00 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 60 min, 2,000,000 tokens or 20 turns." },
+        .{ .text = head ++ ", \"max_cost_usd\": 5 }", .holds = false, .here = "Codex CLI reports no money, and $5.00 is the only limit 'mine' names. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.", .elsewhere = "Only Claude Code reports money, and 'mine' names no other limit. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to use it with Codex and Antigravity CLI." },
+        .{ .text = head ++ ", \"max_cost_usd\": 5, \"max_tokens\": 2000000 }", .holds = true, .here = "Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 60 min, 2,000,000 tokens or 20 turns.", .elsewhere = "Only Claude Code reports money. Under Codex and Antigravity CLI a run ends instead after 60 min, 2,000,000 tokens or 20 turns." },
         // The defaults, written down by the person: chosen, so it runs, and the line says what that means.
-        .{ .text = head ++ ", \"max_cost_usd\": 0.5, \"max_minutes\": 60 }", .holds = true, .here = "Codex CLI reports no money, so the $0.50 limit cannot apply here: a run ends after 60 min or 20 turns, whatever it costs.", .elsewhere = "$0.50 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 60 min or 20 turns, whatever it costs." },
-        .{ .text = head ++ ", \"max_cost_usd\": 5, \"max_turns\": 1 }", .holds = true, .here = "Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 60 min or 1 turn, whatever it costs.", .elsewhere = "$5.00 is Claude Code's own count. Codex and Antigravity CLI report no money, so it cannot apply there: a run ends after 60 min or 1 turn, whatever it costs." },
+        .{ .text = head ++ ", \"max_cost_usd\": 0.5, \"max_minutes\": 60 }", .holds = true, .here = "Codex CLI reports no money, so the $0.50 limit cannot apply here: a run ends after 60 min or 20 turns, whatever it costs.", .elsewhere = "Only Claude Code reports money. Under Codex and Antigravity CLI a run ends instead after 60 min or 20 turns, whatever it costs." },
+        .{ .text = head ++ ", \"max_cost_usd\": 5, \"max_turns\": 1 }", .holds = true, .here = "Codex CLI reports no money, so the $5.00 limit cannot apply here: a run ends after 60 min or 1 turn, whatever it costs.", .elsewhere = "Only Claude Code reports money. Under Codex and Antigravity CLI a run ends instead after 60 min or 1 turn, whatever it costs." },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case.text});
         var loaded = try turbo.parse(allocator, "mine", case.text, false);
@@ -629,7 +629,7 @@ test "a money limit under a CLI that reports no money: said with what ends the r
     var buffer: [turbo.money_text_bytes]u8 = undefined;
     try expect(std.mem.endsWith(u8, longest.policy.moneyElsewhere(&buffer).?, "200 turns."));
     longest.policy.names_other_limit = false;
-    try expect(std.mem.endsWith(u8, longest.policy.moneyElsewhere(&buffer).?, "with them."));
+    try expect(std.mem.endsWith(u8, longest.policy.moneyElsewhere(&buffer).?, "with Codex and Antigravity CLI."));
 }
 
 fn expectSame(expected: ?[]const u8, found: ?[]const u8) !void {

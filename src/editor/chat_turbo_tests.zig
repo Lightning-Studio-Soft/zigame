@@ -584,6 +584,26 @@ test "Turbo: under a CLI that reports no money the chat says so before a run, an
     var line: [320]u8 = undefined;
     try expect(std.mem.indexOf(u8, chat_turbo.statusText(&fixture.pane, &line).?, "$") == null);
 
+    // A run that is going while the CLI changes has spent both: the line, Settings and the
+    // summary say both, whichever CLI came first, and the next run is one CLI's again.
+    try fixture.pane.changeAgent(fixture.agent, .claude);
+    const mode = fixture.agent.turboMode().?;
+    for ([_]agent_mod.Provider{ .codex, .claude }) |next| {
+        mode.begin("");
+        _ = mode.afterTurn(.{ .ok = false, .turn_limit = true, .cost_usd = 4.2, .tokens = 600_000 });
+        try fixture.pane.changeAgent(fixture.agent, next);
+        _ = mode.afterTurn(.{ .ok = false, .turn_limit = true, .cost_usd = 0, .tokens = 300_000 });
+        try expect(std.mem.indexOf(u8, chat_turbo.statusText(&fixture.pane, &line).?, "$4.20 and 900,000 tokens") != null);
+        try expect(chat_turbo.snapshot(&fixture.pane).status.?.counted_both_ways);
+        const run = mode.finish(.turned_off).?;
+        var summary: [320]u8 = undefined;
+        try expect(std.mem.indexOf(u8, agent_mod.turbo.summaryText(&summary, &run, .turned_off, mode.now(), mode.reports_cost), "$4.20 and 900,000 tokens") != null);
+    }
+    mode.begin("");
+    _ = mode.afterTurn(.{ .ok = false, .turn_limit = true, .cost_usd = 0.5, .tokens = 1000 });
+    try expect(std.mem.indexOf(u8, chat_turbo.statusText(&fixture.pane, &line).?, "$0.50 ·") != null);
+    _ = mode.finish(.turned_off);
+
     for ([_]agent_mod.Provider{ .codex, .antigravity }) |provider| {
         if (fixture.agent.provider != provider) try fixture.pane.changeAgent(fixture.agent, provider);
         const cli = fixture.agent.capabilities().display_name;
@@ -599,7 +619,7 @@ test "Turbo: under a CLI that reports no money the chat says so before a run, an
         // Money alone: off, with what to add.
         try expect(!chat_turbo.turnOn(&fixture.pane, "money"));
         try expect(fixture.agent.turboMode() == null);
-        try fixture.expectNote(try std.fmt.bufPrint(&words, "Turbo mode is off: {s} reports no money, so $5.00 cannot be the only limit of 'money' here. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.", .{cli}));
+        try fixture.expectNote(try std.fmt.bufPrint(&words, "Turbo mode is off: {s} reports no money, and $5.00 is the only limit 'money' names. Add \"max_minutes\", \"max_turns\" or \"max_tokens\" to it.", .{cli}));
     }
 
     // Money alone, and the CLI changes: it does not go along.
@@ -608,7 +628,7 @@ test "Turbo: under a CLI that reports no money the chat says so before a run, an
     fixture.pane.convo.clear();
     try fixture.pane.changeAgent(fixture.agent, .codex);
     try expect(fixture.agent.turboMode() == null);
-    try fixture.expectNote("Turbo mode off: Codex CLI reports no money, and money is the policy's only limit. The next prompt raises a card.");
+    try fixture.expectNote("Turbo mode off: Codex CLI reports no money, and the policy names no other limit. The next prompt raises a card.");
 }
 
 /// The Turbo line alone, in a chat as wide as the window.

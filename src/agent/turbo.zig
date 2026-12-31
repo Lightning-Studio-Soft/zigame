@@ -202,18 +202,19 @@ pub const Policy = struct {
         return (if (self.names_other_limit)
             std.fmt.bufPrint(buffer, "{s} reports no money, so the ${d:.2} limit cannot apply here: a run ends after {s}.", .{ cli, cost, self.endsText(&ends_buffer) })
         else
-            std.fmt.bufPrint(buffer, "{s} reports no money, so ${d:.2} cannot be the only limit of '{s}' here. Add " ++ other_limits ++ " to it.", .{ cli, cost, self.name })) catch "This CLI reports no money, so the money limit cannot apply here.";
+            std.fmt.bufPrint(buffer, "{s} reports no money, and ${d:.2} is the only limit '{s}' names. Add " ++ other_limits ++ " to it.", .{ cli, cost, self.name })) catch "This CLI reports no money, so the money limit cannot apply here.";
     }
 
     /// **The same for someone whose CLI does count money**, or who asks in a terminal: what
-    /// becomes of the limit under the others (`no_money_clis`). Null: there is no money limit.
+    /// becomes of the limit under the others (`no_money_clis`). Short: every policy's row in
+    /// Settings has it. Null: there is no money limit.
     pub fn moneyElsewhere(self: *const Policy, buffer: []u8) ?[]const u8 {
-        const cost = self.max_cost_usd orelse return null;
+        if (self.max_cost_usd == null) return null;
         var ends_buffer: [160]u8 = undefined;
         return (if (self.names_other_limit)
-            std.fmt.bufPrint(buffer, "${d:.2} is Claude Code's own count. " ++ no_money_clis ++ " report no money, so it cannot apply there: a run ends after {s}.", .{ cost, self.endsText(&ends_buffer) })
+            std.fmt.bufPrint(buffer, "Only Claude Code reports money. Under " ++ no_money_clis ++ " a run ends instead after {s}.", .{self.endsText(&ends_buffer)})
         else
-            std.fmt.bufPrint(buffer, "${d:.2} is Claude Code's own count. " ++ no_money_clis ++ " report no money, so it cannot be the only limit there. Add " ++ other_limits ++ " to use '{s}' with them.", .{ cost, self.name })) catch "The money limit is Claude Code's own count. " ++ no_money_clis ++ " report no money.";
+            std.fmt.bufPrint(buffer, "Only Claude Code reports money, and '{s}' names no other limit. Add " ++ other_limits ++ " to use it with " ++ no_money_clis ++ ".", .{self.name})) catch "Only Claude Code reports money.";
     }
 
     /// What ends a run where money is not counted: "30 min, 1,000,000 tokens or 4 turns".
@@ -828,6 +829,9 @@ pub const Run = struct {
     allowed: u32 = 0,
     refused: u32 = 0,
     decided: u32 = 0,
+    /// The run went on under a CLI that counts the other way (`Mode.setCli`), so neither its
+    /// money nor its tokens alone is all it spent.
+    counted_both_ways: bool = false,
 
     /// A limit the run is past now (time, money, tokens), else null.
     pub fn overLimit(self: *const Run, policy: *const Policy, now_ms: i64) ?End {
@@ -1053,14 +1057,21 @@ pub fn endLine(allocator: Allocator, millis: i64, run: *const Run, end: End) All
     }, .{});
 }
 
+/// **What a run spent, for the person**: money under a CLI that reports it, else tokens; both
+/// once a run has had one of each (`Run.counted_both_ways`).
+pub fn spentText(buffer: []u8, cost_usd: f64, tokens: u64, reports_cost: bool, both_ways: bool) []const u8 {
+    var tokens_buffer: [32]u8 = undefined;
+    const counted = grouped(&tokens_buffer, tokens);
+    if (both_ways) return std.fmt.bufPrint(buffer, "${d:.2} and {s} tokens", .{ cost_usd, counted }) catch "";
+    if (reports_cost) return std.fmt.bufPrint(buffer, "${d:.2}", .{cost_usd}) catch "";
+    return std.fmt.bufPrint(buffer, "{s} tokens", .{counted}) catch "";
+}
+
 /// **The summary the chat and `zigame turbo log` show**, one line.
 pub fn summaryText(buffer: []u8, run: *const Run, end: End, now_ms: i64, reports_cost: bool) []const u8 {
     const minutes = @as(f64, @floatFromInt(@max(0, now_ms - run.started_ms))) / 60_000.0;
-    var money: [32]u8 = undefined;
-    const spent: []const u8 = if (reports_cost)
-        std.fmt.bufPrint(&money, "${d:.2}", .{run.cost_usd}) catch ""
-    else
-        std.fmt.bufPrint(&money, "{d} tokens", .{run.tokens}) catch "";
+    var spent_buffer: [64]u8 = undefined;
+    const spent = spentText(&spent_buffer, run.cost_usd, run.tokens, reports_cost, run.counted_both_ways);
     return std.fmt.bufPrint(buffer, "Turbo run ended ({s}): {d:.1} min, {s}, {d} turn{s}, {d} allowed, {d} refused, {d} question{s} decided", .{
         end.text(),  minutes,                         spent,
         run.turns,   if (run.turns == 1) "" else "s", run.allowed,
