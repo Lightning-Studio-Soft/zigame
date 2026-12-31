@@ -150,8 +150,9 @@ field:
   rows ("Drawing"; the state digest skips them).
 
 `spawn_at_start` units are spawned in a disc of `spawn_radius` around the entity when the
-crowd is made — at load, so the stopped preview shows them before Play. Everything else is
-spawned and killed through the doors below.
+crowd is made — at load, so the stopped preview shows them before Play, each on the ground its
+first step puts it on (`Simulation.drawnUnits`; until that step the rows have the entity's height,
+as in the recordings made with 1.0). Everything else is spawned and killed through the doors below.
 
 ### Flow fields
 
