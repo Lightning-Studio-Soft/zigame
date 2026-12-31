@@ -355,7 +355,7 @@ test "/scenes: what it refuses, and the line there without a refusal, are whole 
         @memcpy(sheet.new_buffer[0..taken.len], taken);
         try editor.click(scenes_sheet.new_tag);
         try expectEqualStrings(scenes_sheet.refused.taken, sheet.problem);
-        try editor.framesToPicture(8);
+        try editor.framesToShot(8);
         try editor.save("scenes-refused-642x360@{d}.png", .{scale});
     }
     try expectEqual(@as(usize, 0), wrong);

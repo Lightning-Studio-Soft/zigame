@@ -407,11 +407,11 @@ test "the tool bar's compact rung comes after the narrow one, and nothing comes 
 
 test "Settings → Updates lints clean at 1280x720, 1.0 and 1.75, and are photographed for review" {
     const update_notice = @import("update_notice.zig");
-    const ui_dump = @import("ui_dump.zig");
+    const review_pictures = @import("review_pictures.zig");
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(1280 * scale), @intFromFloat(720 * scale));
         defer harness.deinit();
-        harness.drawn = true;
+        harness.drawn = review_pictures.wanted();
         harness.scale = scale;
         harness.fixed_clock = true;
         var fixture = try SheetFixture.init(&harness);
@@ -441,10 +441,6 @@ test "Settings → Updates lints clean at 1280x720, 1.0 and 1.75, and are photog
         try expectEqual(@as(usize, 0), ours);
         // For a person reviewing the look (not a golden): the lint is the
         // measurement, this is what it measured.
-        const pixels = try harness.readback(allocator);
-        defer allocator.free(pixels);
-        var path_buffer: [96]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/settings-updates@{d}.png", .{scale});
-        try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, path);
+        try review_pictures.write(&harness, "settings-updates@{d}.png", .{scale});
     }
 }

@@ -235,11 +235,17 @@ const Walker = struct {
 const RingReport = struct {
     checked: usize = 0,
     faint: usize = 0,
+    /// The last frame with nothing focused, and where every stop was in it (`places`).
+    unfocused: ?struct { pixels: []u8, places: u64 } = null,
 
     /// The share of the stop's perimeter that has to change by 3:1.
     const minimum_share: f32 = 0.75;
     /// How far from the edge, in logical pixels, a changed pixel counts.
     const reach: f32 = 3;
+
+    fn deinit(self: *RingReport) void {
+        if (self.unfocused) |picture| allocator.free(picture.pixels);
+    }
 
     fn check(self: *RingReport, walker: *Walker, id: u64) !void {
         const harness = &walker.run.harness;
@@ -248,16 +254,7 @@ const RingReport = struct {
         const rect = keyboard_focus.ringRect(win.tab_index.items, panel.id, @fromBackingInt(@intCast(id))) orelse return error.StopHasNoRect;
         const focused = try readback(harness);
         defer allocator.free(focused);
-        // The same frame with nothing focused: take the keyboard away between
-        // frames, draw two (a text field reads its focus a frame late), and put
-        // it back.
-        const was = panel.focused_widget_id;
-        panel.focused_widget_id = null;
-        try walker.settleDrawn();
-        const unfocused = try readback(harness);
-        defer allocator.free(unfocused);
-        if (win.subwindows.focused()) |again| again.focused_widget_id = was;
-        try walker.run.settle(2);
+        const unfocused = try self.withNothingFocused(walker);
 
         const scale = harness.naturalScale();
         const changed = ringChange(focused, unfocused, harness.width, harness.height, rect, reach * scale);
@@ -268,6 +265,36 @@ const RingReport = struct {
         std.debug.print("  the focus on widget {x} ({d:.0}x{d:.0} at {d:.0},{d:.0}) changes {d:.0} edge pixels of a {d:.0}-pixel perimeter by 3:1\n", .{
             id, rect.w, rect.h, rect.x, rect.y, changed, perimeter,
         });
+    }
+
+    /// The same frame with nothing focused: the one there is, while every stop is where it was in it.
+    fn withNothingFocused(self: *RingReport, walker: *Walker) ![]const u8 {
+        const now = places(walker.window().tab_index.items);
+        if (self.unfocused) |picture| {
+            if (picture.places == now) return picture.pixels;
+            allocator.free(picture.pixels);
+            self.unfocused = null;
+        }
+        // Take the keyboard away between frames, draw two (a text field reads
+        // its focus a frame late), and put it back.
+        const panel = walker.window().subwindows.focused() orelse return error.NothingFocused;
+        const was = panel.focused_widget_id;
+        panel.focused_widget_id = null;
+        try walker.settleDrawn();
+        self.unfocused = .{ .pixels = try readback(&walker.run.harness), .places = now };
+        if (walker.window().subwindows.focused()) |again| again.focused_widget_id = was;
+        try walker.run.settle(2);
+        return self.unfocused.?.pixels;
+    }
+
+    fn places(stops: []const dvui.TabIndex) u64 {
+        var hash: std.hash.Wyhash = .init(0);
+        for (stops) |stop| {
+            std.hash.autoHash(&hash, .{ stop.windowId, stop.widgetId });
+            const rect = stop.rect orelse continue;
+            hash.update(std.mem.asBytes(&rect));
+        }
+        return hash.final();
     }
 };
 
@@ -308,6 +335,7 @@ test "Tab walks every interactive widget of the shell — chat, tool bar, pictur
     defer walker.deinit();
     try expectEqual(walker.base(), walker.focus().panel);
     var rings: RingReport = .{};
+    defer rings.deinit();
     const reached = try walker.walk(false, &rings);
     defer allocator.free(reached);
     const checked = try walker.expectReached(walker.base(), reached, "shell");
@@ -396,6 +424,7 @@ test "I opens the drawer with the keyboard in it, Tab reaches every control, the
     const drawer = walker.focus().panel;
     try expect(drawer != walker.base());
     var rings: RingReport = .{};
+    defer rings.deinit();
     const reached = try walker.walk(false, &rings);
     defer allocator.free(reached);
     const checked = try walker.expectReached(drawer, reached, "drawer");
@@ -445,6 +474,7 @@ test "every sheet a / command opens takes the keyboard, is walked end to end by 
             return error.SheetNeverOpened;
         }
         var rings: RingReport = .{};
+        defer rings.deinit();
         const reached = walker.walk(false, &rings) catch |err| {
             std.debug.print("  /{s}: {s}\n", .{ name, @errorName(err) });
             return err;
@@ -482,6 +512,7 @@ test "the welcome sheet, before any project is open, is walked end to end by Tab
     const walker = try Walker.initPane(.welcome);
     defer walker.deinit();
     var rings: RingReport = .{};
+    defer rings.deinit();
     const reached = try walker.walk(false, &rings);
     defer allocator.free(reached);
     const checked = try walker.expectReached(walker.base(), reached, "welcome");
@@ -561,6 +592,7 @@ test "a newcomer without a pointer reaches every template card with Tab, sees th
             try walker.press(.tab, .none);
         }
         var rings: RingReport = .{};
+        defer rings.deinit();
         try rings.check(walker, card.id.asU64());
         try expectEqual(@as(usize, 0), rings.faint);
         try walker.press(key, .none);

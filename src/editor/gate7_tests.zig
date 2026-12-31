@@ -1776,6 +1776,13 @@ const Evidence = struct {
         allocator.free(self.scene);
         freeLines(self.captions);
     }
+
+    /// Kept until the process ends.
+    fn copy(self: *const Evidence, keeper: std.mem.Allocator) !Evidence {
+        const captions = try keeper.alloc([]u8, self.captions.len);
+        for (captions, self.captions) |*kept, line| kept.* = try keeper.dupe(u8, line);
+        return .{ .scene = try keeper.dupe(u8, self.scene), .captions = captions };
+    }
 };
 
 /// Perform the gate. Every step is named before it runs, so a failure inside
@@ -1859,8 +1866,9 @@ fn performRun(harness: *Harness, outcome: *RunOutcome, tape: ?*harness_mod.Recor
 
 /// The run the per-step tests read. Performed once, by whichever test asks
 /// first; everything it allocated is freed inside that test, and only the
-/// fixed-size outcome survives.
+/// fixed-size outcome and a copy of what it wrote survive.
 var shared_outcome: RunOutcome = .{};
+var shared_evidence: ?Evidence = null;
 var shared_done = false;
 
 fn sharedRun() *const RunOutcome {
@@ -1884,7 +1892,8 @@ fn sharedRun() *const RunOutcome {
     defer allocator.destroy(tape);
     tape.* = .{};
     var evidence = performRun(&harness, &shared_outcome, tape) catch return &shared_outcome;
-    evidence.deinit();
+    defer evidence.deinit();
+    shared_evidence = evidence.copy(std.heap.page_allocator) catch null;
     return &shared_outcome;
 }
 
@@ -2036,42 +2045,33 @@ test "gate 7 step 18: the agent's turn context carries the three edits, newest f
 
 test "the gate is deterministic: three runs in one process write the same scene and the same captions" {
     if (!hasGit()) return error.SkipZigTest;
-    // Three more runs of a scenario that is already failing says nothing
-    // and costs minutes; the failure is reported by the tests above.
+    // Two more runs of a scenario that is already failing say nothing
+    // and cost minutes; the failure is reported by the tests above.
     const first_run = sharedRun();
     try requireRun(first_run);
     if (first_run.failure != null) return error.SkipZigTest;
+    const first = shared_evidence orelse return error.NothingKept;
     var harness = try harness_mod.openShared(allocator, window_width, window_height);
     defer harness.deinit();
 
-    var first: ?Evidence = null;
-    defer if (first) |*evidence| evidence.deinit();
-    var total: u64 = 0;
-    for (0..3) |run| {
+    var total = first_run.nanoseconds;
+    for (1..3) |run| {
         var outcome: RunOutcome = .{};
         var evidence = try performRun(&harness, &outcome, null);
+        defer evidence.deinit();
         total += outcome.nanoseconds;
-        if (first) |earlier| {
-            defer evidence.deinit();
-            if (!std.mem.eql(u8, earlier.scene, evidence.scene)) {
-                std.debug.print("run {d} wrote a different scene\n", .{run});
-                return error.SceneNotDeterministic;
-            }
-            if (earlier.captions.len != evidence.captions.len) {
-                std.debug.print("run {d} made {d} commits, run 0 made {d}\n", .{
-                    run,
-                    evidence.captions.len,
-                    earlier.captions.len,
-                });
-                return error.HistoryNotDeterministic;
-            }
-            for (earlier.captions, evidence.captions, 0..) |was, now, index| {
-                if (std.mem.eql(u8, was, now)) continue;
-                std.debug.print("run {d} commit {d}: \"{s}\" vs \"{s}\"\n", .{ run, index, now, was });
-                return error.HistoryNotDeterministic;
-            }
-        } else {
-            first = evidence;
+        if (!std.mem.eql(u8, first.scene, evidence.scene)) {
+            std.debug.print("run {d} wrote a different scene\n", .{run});
+            return error.SceneNotDeterministic;
+        }
+        if (first.captions.len != evidence.captions.len) {
+            std.debug.print("run {d} made {d} commits, run 0 made {d}\n", .{ run, evidence.captions.len, first.captions.len });
+            return error.HistoryNotDeterministic;
+        }
+        for (first.captions, evidence.captions, 0..) |was, now, index| {
+            if (std.mem.eql(u8, was, now)) continue;
+            std.debug.print("run {d} commit {d}: \"{s}\" vs \"{s}\"\n", .{ run, index, now, was });
+            return error.HistoryNotDeterministic;
         }
     }
     std.debug.print("gate7: three runs in {d} ms\n", .{total / std.time.ns_per_ms});

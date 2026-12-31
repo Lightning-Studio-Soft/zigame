@@ -199,8 +199,12 @@ const Fixture = struct {
 
     /// Pixels of the picture drawn in the selection outline's accent. The
     /// picture itself is the "preparing preview…" placeholder here (no live
-    /// render), so the outline is the only accent ink inside it.
+    /// render), so the outline is the only accent ink inside it. Draws two more
+    /// frames for it; the ones between two looks are only measured.
     fn accentPixels(self: *Fixture) !usize {
+        self.harness.drawn = true;
+        defer self.harness.drawn = false;
+        try self.settle(2);
         const rect = self.preview().content_rect orelse return error.NoPicture;
         const pixels = try self.harness.readback(allocator);
         defer allocator.free(pixels);
@@ -258,7 +262,6 @@ test "a capturing game screen hides the gizmo and the selection outline; a HUD d
     for (scales) |scale| {
         const fixture = try Fixture.open(scale);
         defer fixture.close();
-        fixture.harness.drawn = true;
         _ = try fixture.playWithPlatformSelected();
 
         // The control: playing, selected, nothing over the picture.

@@ -14,6 +14,7 @@ const shortcuts = @import("shortcuts.zig");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const blur = @import("sheet_blur_tests.zig");
+const review_pictures = @import("review_pictures.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const accounts = @import("../agent/accounts.zig");
 const child_run = @import("../util/child_run.zig");
@@ -71,6 +72,20 @@ const Screen = struct {
         self.harness.drawn = true;
         defer self.harness.drawn = false;
         try self.frames(2);
+    }
+
+    /// The same for a picture that only a person looks at: measured, unless they are asked for.
+    fn framesToShot(self: *Screen, count: usize) !void {
+        if (review_pictures.wanted()) try self.framesToPicture(count) else try self.frames(count);
+    }
+
+    /// `count` frames after something changed: drawn while it changes and once it has come to rest, measured between.
+    fn framesAfterChange(self: *Screen, count: usize) !void {
+        const changing = 4;
+        self.harness.drawn = true;
+        try self.frames(changing);
+        self.harness.drawn = false;
+        try self.framesToPicture(count - changing);
     }
 
     fn press(self: *Screen, key: dvui.enums.Key, mod: dvui.enums.Mod) !void {
@@ -202,22 +217,21 @@ test "welcome_settings: the first screen is blurred behind it, at 1.0 and 1.75, 
     for ([_]f32{ 1, 1.75 }) |scale| {
         var screen = try Screen.init(1000, 900, scale);
         defer screen.deinit();
-        screen.harness.drawn = true;
-        try screen.frames(20);
+        try screen.framesToPicture(20);
         const strip = screen.above(scale);
         const bare = try blur.detail(&screen.harness, strip);
         try expect(bare > 0.5);
         for (0..2) |_| {
             screen.scene.sheet.settings.toggle(allocator);
-            try screen.frames(20);
-            try blur.saveShot(&screen.harness, "sheets/welcome-settings@{d}.png", .{scale});
+            try screen.framesAfterChange(20);
+            try review_pictures.write(&screen.harness, "sheets/welcome-settings@{d}.png", .{scale});
             try blur.expectBlurred("settings on the welcome screen", scale, bare, try blur.detail(&screen.harness, strip));
             screen.scene.sheet.goTo(.new_project);
-            try screen.frames(20);
+            try screen.framesAfterChange(20);
             try blur.expectBlurred("the same, over another page", scale, bare, try blur.detail(&screen.harness, strip));
             screen.scene.sheet.settings.toggle(allocator);
             screen.scene.sheet.goTo(.home);
-            try screen.frames(20);
+            try screen.framesAfterChange(20);
         }
     }
 }
@@ -227,14 +241,14 @@ test "welcome_settings: every page it has is whole and on its pixels, at 1.0 and
     for ([_]f32{ 1, 1.75 }) |scale| {
         var screen = try Screen.init(1280, 720, scale);
         defer screen.deinit();
-        try screen.framesToPicture(4);
-        try blur.saveShot(&screen.harness, "settings/welcome@{d}.png", .{scale});
+        try screen.framesToShot(4);
+        try review_pictures.write(&screen.harness, "settings/welcome@{d}.png", .{scale});
         screen.scene.sheet.settings.toggle(allocator);
         for (std.enums.values(settings_sheet.Page)) |page| {
             if (page.needsProject()) continue;
             screen.sheet().go(page, null, allocator);
-            try screen.framesToPicture(20);
-            try blur.saveShot(&screen.harness, "settings/welcome-{s}@{d}.png", .{ @tagName(page), scale });
+            try screen.framesToShot(20);
+            try review_pictures.write(&screen.harness, "settings/welcome-{s}@{d}.png", .{ @tagName(page), scale });
             var lint = try screen.harness.lintUi(&screen.scene, allocator);
             defer lint.dump.deinit();
             defer lint.findings.deinit();

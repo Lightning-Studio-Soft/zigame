@@ -123,8 +123,9 @@ test "the overlay is sized to its content and measures clean at 1.0 and 1.75" {
 test "the overlay looks like its fixture" {
     const fixture = try openFixture(1.75);
     defer fixture.deinit();
-    fixture.harness().drawn = true;
     try playSlow(fixture, 90);
+    fixture.harness().drawn = true;
+    try fixture.settle(2);
     var dump = try fixture.capture();
     defer dump.deinit();
     const panel = perf_fixture.tagged(&dump, perf_overlay.panel_tag) orelse return error.NoOverlay;

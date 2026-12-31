@@ -260,6 +260,7 @@ test "settings_keys: the preview's next picture has the size that was applied, w
     const bench: Bench = try .open(.rendering);
     defer bench.deinit();
     bench.editor.scene.live_preview = true;
+    bench.editor.scene.renders = .every_frame;
     try bench.editor.frames(24);
     const drawn = &bench.editor.scene.preview.scene.renderer.frame_size;
     try expect(drawn.shown_width > 200 and !drawn.resized());

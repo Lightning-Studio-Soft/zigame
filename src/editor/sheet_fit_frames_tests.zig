@@ -325,7 +325,7 @@ test "sheet_fit: a sheet closed with Esc or its cross keeps its height until it 
         for ([_]enum { escape, cross }{ .escape, .cross }) |way| {
             try openAndSettle(editor, one.sheet);
             const before = drawn(editor, one.tag) orelse return error.NoSheet;
-            const pictured = one.sheet == .scenes and way == .escape;
+            const pictured = one.sheet == .scenes and way == .escape and @import("review_pictures.zig").wanted();
             if (pictured) {
                 editor.harness.drawn = true;
                 try editor.frames(3);
@@ -435,7 +435,7 @@ test "sheet_fit: a list scrolls only when the window has no room for it" {
             };
             fixture.openSheet(&editor.scene.preview, one.sheet);
             try fill(editor, one.sheet, rows, 5);
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/{s}-{d}-rows-in-{d}.png", .{ one.name(), rows, case.height });
             const height = heightOf(editor, one.tag) orelse return error.NoSheet;
             const needed = try neededBy(editor, one);
@@ -513,7 +513,7 @@ test "sheet_fit: what was clicked stays under the pointer when a sheet's content
         const before = heightOf(editor, one.tag) orelse return error.NoSheet;
         const at = drawn(editor, one.clicked) orelse return error.NoButton;
         try editor.frameWith(Click{ .at = at.center() });
-        try editor.framesToPicture(settled);
+        try editor.framesToShot(settled);
         try editor.save("sheets-fit-review/after-{s}.png", .{one.clicked});
         const after = heightOf(editor, one.tag) orelse return error.NoSheet;
         const now = drawn(editor, one.clicked) orelse return error.NoButton;
@@ -562,7 +562,7 @@ pub fn faultsInTheSmallestWindow(scales: []const f32) !usize {
         for (sheets) |one| {
             fixture.openSheet(&editor.scene.preview, one.sheet);
             if (one.sheet == .prefabs) try fill(editor, .prefabs, 3, 5);
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/smallest-{s}@{d}.png", .{ one.name(), scale });
             const panel = drawn(editor, one.tag) orelse return error.NoSheet;
             const picture = editor.scene.preview.content_rect orelse return error.NoPicture;
@@ -661,7 +661,7 @@ test "sheet_fit: Art style says whole what a click did" {
         fixture.openSheet(&editor.scene.preview, .style);
         for ([_][]const u8{ said_after_a_click, said_after_a_click_in_a_large_game }) |text| {
             sayInArtStyle(editor, text);
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/style-said-{d}-in-{d}.png", .{ text.len, window[0] });
             failed += try cutOff(editor, style_sheet.result_tag);
         }
@@ -706,7 +706,7 @@ test "sheet_fit: Screens and the sound designer say whole what went wrong" {
         const preview = &editor.scene.preview;
         fixture.openSheet(preview, .screens);
         preview.screens_sheet.problem = "Changes could not be saved. The current scene is still open.";
-        try editor.framesToPicture(settled);
+        try editor.framesToShot(settled);
         try editor.save("sheets-fit-review/screens-problem-in-{d}.png", .{window[0]});
         failed += try cutOff(editor, screens_sheet.problem_tag);
 
@@ -716,7 +716,7 @@ test "sheet_fit: Screens and the sound designer say whole what went wrong" {
         try editor.frames(settled);
         const one_line = if (smallest) 0 else asked(editor, sound_sheet.status_tag) orelse return error.NoLine;
         preview.sound_sheet.say(true, "assets/sounds/a_door_that_closes_slowly.wav could not be written: the disk is full. Free some room, then press Save again.", .{});
-        try editor.framesToPicture(settled);
+        try editor.framesToShot(settled);
         try editor.save("sheets-fit-review/sound-problem-in-{d}.png", .{window[0]});
         failed += try cutOff(editor, sound_sheet.status_tag);
         if (!smallest) {
@@ -753,14 +753,14 @@ test "sheet_fit: Scenes and the snapshots say how many their lists leave out" {
     defer Session.freeSceneList(allocator, scenes);
 
     fixture.openSheet(preview, .scenes);
-    try editor.framesToPicture(settled);
+    try editor.framesToShot(settled);
     try editor.save("sheets-fit-review/scenes-left-out.png", .{});
     try std.testing.expectEqual(scenes_sheet.max_rows, preview.scenes_sheet.count);
     try std.testing.expectEqual(scenes.len - scenes_sheet.max_rows, preview.scenes_sheet.left_out);
     try std.testing.expect(preview.scenes_sheet.left_out > 0 and drawn(editor, theme_dvui.left_out_tag) != null);
 
     fixture.openSheet(preview, .snapshots);
-    try editor.framesToPicture(settled);
+    try editor.framesToShot(settled);
     try editor.save("sheets-fit-review/snapshots-left-out.png", .{});
     try std.testing.expectEqual(@as(usize, 3), preview.snapshots_left_out);
     try std.testing.expect(drawn(editor, theme_dvui.left_out_tag) != null);
@@ -782,7 +782,7 @@ test "sheet_fit: a search over many scenes leaves the smallest window a whole ro
         }
         try editor.frames(4);
         fixture.openSheet(&editor.scene.preview, .scenes);
-        try editor.framesToPicture(settled);
+        try editor.framesToShot(settled);
         try editor.save("sheets-fit-review/smallest-scenes-with-a-search@{d}.png", .{scale});
         try std.testing.expect(drawn(editor, scenes_sheet.search_tag) != null);
         const panel = drawn(editor, scenes_sheet.sheet_tag) orelse return error.NoSheet;
@@ -825,7 +825,7 @@ test "sheet_fit: the longest name a sheet takes leaves every button of its row w
             if (length == 3) whole = last.w;
             if (last.w < whole - 1 or last.x + last.w > panel.x + panel.w) break length - 1;
         } else one.most;
-        try editor.framesToPicture(3);
+        try editor.framesToShot(3);
         try editor.save("sheets-fit-review/long-names-{s}-{d}.png", .{ @tagName(one.sheet), longest + 1 });
         if (longest == one.most) continue;
         std.debug.print("{s}: {s} is whole up to a name of {d} characters; the sheet takes {d}\n", .{ @tagName(one.sheet), one.last, longest, one.most });
@@ -856,7 +856,7 @@ fn outOfReach(rows: []const Pressed) !usize {
             fixture.openSheet(&editor.scene.preview, one.sheet);
             // Names of eight characters: nothing in the row is long.
             try fill(editor, one.sheet, 3, 6);
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/narrow-{s}-in-{d:.0}.png", .{ @tagName(one.sheet), width });
             const picture = editor.scene.preview.content_rect orelse return error.NoPicture;
             for (one.buttons) |button| {
@@ -1031,7 +1031,7 @@ test "sheet_fit_cross: every sheet has its cross in a narrow window, the state g
             var json: [128]u8 = undefined;
             const components = try std.fmt.bufPrint(&json, "{{\"AnimationStates\":{{\"machine\":\"assets/animations/{s}.states.json\"}}}}", .{machine});
             editor.scene.preview.openStateGraph(try editor.session.ops().spawn(.{ .name = "Hero", .components_json = components }));
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/cross-of-{s}-in-{d}x{d}.png", .{ machine, window[0], window[1] });
             failed += try crossIsGone(editor, .{ .sheet = .@"state-graph", .tag = state_graph_sheet.sheet_tag }, machine);
         }
@@ -1060,7 +1060,7 @@ test "sheet_fit_merge: the merge sheet keeps the buttons of each of its pages an
         for (pages) |one| {
             if (one.page == .parts) demo.merge_hold = false;
             if (one.page == .conflicts) preview.merge_sheet.page = .conflicts;
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try std.testing.expectEqual(one.page, preview.merge_sheet.page);
             try editor.save("sheets-fit-review/merge-{s}-in-{d}x{d}.png", .{ @tagName(one.page), window[0], window[1] });
             const panel = drawn(editor, merge_sheet.sheet_tag) orelse return error.NoSheet;
@@ -1109,7 +1109,7 @@ test "sheet_fit_upgrade: the Upgrade card keeps the buttons of each of its pages
             card.answer = one.answer;
             // Never asked how far the other zigame is.
             card.asked_ns = std.math.maxInt(i64);
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/upgrade-{s}@{d}.png", .{ one.name, scale });
             failed += try cutWords(editor, upgrade_card.card_tag, one.name);
             const panel = drawn(editor, upgrade_card.card_tag) orelse return error.NoSheet;
@@ -1146,7 +1146,7 @@ test "sheet_fit_sound: in a narrow, tall window the sound designer is as tall as
         for ([_]sound_sheet.Mode{ .sound, .music }) |mode| {
             sound.mode = mode;
             sound.status_len = 0;
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/tall-{s}-in-{d}x{d}.png", .{ @tagName(mode), window[0], window[1] });
             const height = heightOf(editor, one.tag) orelse return error.NoSheet;
             const needed = try neededBy(editor, one);
@@ -1158,7 +1158,7 @@ test "sheet_fit_sound: in a narrow, tall window the sound designer is as tall as
             const button = drawn(editor, sound_sheet.play_tag) orelse return error.NoButton;
             const list = drawn(editor, sound_sheet.list_tag) orelse return error.NoList;
             try editor.click(sound_sheet.play_tag);
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("sheets-fit-review/tall-{s}-played-in-{d}x{d}.png", .{ @tagName(mode), window[0], window[1] });
             try std.testing.expect(sound.status_len > 0);
             const button_after = drawn(editor, sound_sheet.play_tag) orelse return error.NoButton;
@@ -1183,7 +1183,7 @@ test "sheet_fit_played: a sound played again leaves the sound designer's list wh
     _ = try listScrolledAway(editor);
     const before = (drawn(editor, sound_sheet.list_tag) orelse return error.NoList).y;
     try editor.click(sound_sheet.play_tag);
-    try editor.framesToPicture(settled);
+    try editor.framesToShot(settled);
     try editor.save("sheets-fit-review/sound-played-again.png", .{});
     try std.testing.expect(!sound.refused and std.mem.startsWith(u8, sound.statusText(), "Playing"));
     const after = (drawn(editor, sound_sheet.list_tag) orelse return error.NoList).y;
@@ -1345,7 +1345,7 @@ test "log_room_bar: what fits over the log gets no scroll bar" {
             if (room.needed - room.given >= 0.5) short += 1;
             if (scale != 1.75 or over.watches != 2) continue;
             try editor.frameWith(Move{ .at = room.view.center() });
-            try editor.framesToPicture(settled);
+            try editor.framesToShot(settled);
             try editor.save("log-room/pointer-over-the-table@{d}.png", .{scale});
         }
     }
@@ -1387,14 +1387,14 @@ test "log_room_sheets: a sheet keeps its button and a row of its list over a log
                 failed += try squeezed(editor, one, what);
                 const seen = one.sheet == .scenes or one.sheet == .sound;
                 if (!seen or window.scale != 1.75 or over.table != (over.watches > 0)) continue;
-                try editor.framesToPicture(4);
+                try editor.framesToShot(4);
                 try editor.save("log-room/{s}-over-{s}.png", .{ one.name(), what });
             }
             for ([_]Sheet{ .settings, .publish }) |sheet| {
                 try openAndSettle(editor, sheet);
                 std.debug.print("log_room measured: {s} with {s}: a sheet has {d:.0} px\n", .{ @tagName(sheet), what, try roomIn(editor) });
                 if (window.scale != 1.75 or over.table != (over.watches > 0)) continue;
-                try editor.framesToPicture(4);
+                try editor.framesToShot(4);
                 try editor.save("log-room/{s}-over-{s}.png", .{ @tagName(sheet), what });
             }
             try closeAndSettle(editor);
@@ -1403,7 +1403,7 @@ test "log_room_sheets: a sheet keeps its button and a row of its list over a log
         if (window.scale != 1.75) continue;
         editor.scene.openDrawer();
         try openLog(editor, everything);
-        try editor.framesToPicture(settled);
+        try editor.framesToShot(settled);
         try editor.save("log-room/inspect-beside-everything.png", .{});
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
@@ -1434,7 +1434,7 @@ test "log_room_small: every word and button of the log drawer is whole in the sm
                 if (!inTheDrawer(widget.src_file) or widget.text.len == 0 or widget.border.w + 1 >= wanted.w) continue;
                 std.debug.print("log_room measured: smallest at {d}, {s}: \"{s}\" has {d:.0} of its {d:.0} px\n", .{ scale, what, widget.text, widget.border.w, wanted.w });
             }
-            try editor.framesToPicture(4);
+            try editor.framesToShot(4);
             try editor.save("log-room/smallest-{s}@{d}.png", .{ what, scale });
         }
     }
@@ -1468,7 +1468,7 @@ test "log_room_frames: the table asked for with a press on the frame time, while
     }
     const room = try roomOver(editor);
     try std.testing.expectApproxEqAbs(room.needed, room.given, 1);
-    try editor.framesToPicture(8);
+    try editor.framesToShot(8);
     try editor.save("log-room/table-while-playing.png", .{});
 }
 
@@ -1497,7 +1497,7 @@ test "log_room_wheel: the wheel moves the table or the log, whichever it is over
     std.debug.print("log_room measured: the wheel over the log moved it by {d:.0} px and the table by {d:.0}\n", .{ list_up - list_then, (drawn(editor, over_tag) orelse return error.NothingOver).y - table_down });
     try std.testing.expect(list_up > list_then + 20 and !preview.log_follow.following);
     try std.testing.expectApproxEqAbs(table_down, (drawn(editor, over_tag) orelse return error.NothingOver).y, 1);
-    try editor.framesToPicture(4);
+    try editor.framesToShot(4);
     try editor.save("log-room/scrolled-both.png", .{});
 
     // The last watch, at the end of the strip.
@@ -1540,7 +1540,7 @@ test "log_room_tab: Tab from the console's line reaches every button of the draw
     }
     std.debug.print("log_room measured: {d} stops in the drawer, {d} of them not in sight\n", .{ in_the_drawer, hidden });
     try std.testing.expectEqual(@as(usize, 0), hidden);
-    try editor.framesToPicture(4);
+    try editor.framesToShot(4);
     try editor.save("log-room/after-tab.png", .{});
 }
 

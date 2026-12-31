@@ -18,6 +18,7 @@ const preview_pane_mod = @import("preview_pane.zig");
 const preview_sheets = @import("preview_sheets.zig");
 const settings = @import("settings.zig");
 const harness_mod = @import("pane_test_harness.zig");
+const review_pictures = @import("review_pictures.zig");
 const ui_dump = @import("ui_dump.zig");
 const lane_views_demo = @import("lane_views_demo.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -82,6 +83,7 @@ pub const Editor = struct {
         self.harness.fixed_clock = true;
         self.scene = try ui_dump.Scene.create(allocator, &self.harness, self.session);
         self.scene.live_preview = true;
+        self.scene.renders = .when_drawn;
         self.scene.title_bar = true;
         self.store = .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
         self.scene.preview.settings_store = &self.store;
@@ -122,6 +124,11 @@ pub const Editor = struct {
         self.harness.drawn = true;
         defer self.harness.drawn = false;
         try self.frames(2);
+    }
+
+    /// The same for a picture that only a person looks at (`save`): measured, unless they are asked for.
+    pub fn framesToShot(self: *Editor, count: usize) !void {
+        if (review_pictures.wanted()) try self.framesToPicture(count) else try self.frames(count);
     }
 
     /// `count` frames after something changed: drawn while it changes and once it
@@ -167,7 +174,7 @@ pub const Editor = struct {
     }
 
     pub fn save(self: *Editor, comptime format: []const u8, args: anytype) !void {
-        try saveShot(&self.harness, format, args);
+        try review_pictures.write(&self.harness, format, args);
     }
 
     /// The margin every sheet leaves at the picture's left edge, the widest
@@ -193,14 +200,6 @@ pub const Editor = struct {
 const NoInput = struct {
     fn send(_: NoInput, _: *harness_mod.Harness) !void {}
 };
-
-/// The frame just drawn, as a PNG for a person to look at.
-pub fn saveShot(harness: *harness_mod.Harness, comptime format: []const u8, args: anytype) !void {
-    const image = try harness.readback(allocator);
-    defer allocator.free(image);
-    var name: [200]u8 = undefined;
-    try ui_dump.writeShot(allocator, .{ .pixels = image, .width = harness.width, .height = harness.height }, try std.fmt.bufPrint(&name, ".zig-cache/ui-review/" ++ format, args));
-}
 
 /// The frame just drawn, four bytes a pixel. The caller frees it.
 fn pixels(harness: *harness_mod.Harness) ![]u8 {
@@ -425,14 +424,13 @@ test "sheet_blur: a project with no scene open yet has its sheets on glass too" 
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try Editor.createEmpty("platformer_game", 1500, 900, scale);
         defer editor.destroy();
-        editor.harness.drawn = true;
         const preview = &editor.scene.preview;
         try editor.hangBars();
-        try editor.frames(30);
+        try editor.framesToPicture(30);
         const bare = try editor.bareDetail();
         for ([_]Sheet{ .scenes, .settings }) |sheet| {
             openSheet(preview, sheet);
-            try editor.frames(settled);
+            try editor.framesAfterChange(settled);
             try editor.save("sheets/no-scene-{s}@{d}.png", .{ @tagName(sheet), scale });
             try expectBlurred(@tagName(sheet), scale, bare, try editor.detailBeside());
         }
@@ -460,28 +458,27 @@ test "sheet_blur: over the lanes, the merge sheet and a sheet over one lane's vi
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try Editor.create("platformer_game", 1500, 900, scale);
         defer editor.destroy();
-        editor.harness.drawn = true;
         const preview = &editor.scene.preview;
         preview.lane_views = try lane_views_demo.uiDumpViews(allocator, editor.session.io, editor.session.project.root);
-        try editor.frames(30);
+        try editor.framesToPicture(30);
         const views = preview.lane_views.?;
         const whole = views.grid_rect orelse return error.NoGrid;
         const strip: dvui.Rect.Physical = .{ .x = whole.x + 10 * scale, .y = whole.y + 10 * scale, .w = 80 * scale, .h = whole.h - 20 * scale };
         const bare = try detail(&editor.harness, strip);
         try expect(bare > 0.5);
         preview.openMergeSheet("fox-flee");
-        try editor.frames(settled);
+        try editor.framesAfterChange(settled);
         try editor.save("sheets/merge@{d}.png", .{scale});
         try expectBlurred("merge", scale, bare, try detail(&editor.harness, strip));
 
         // One lane's view has the pane: the main picture is not drawn.
         preview.merge_sheet.close();
         views.toggleMaximise(1);
-        try editor.frames(settled);
+        try editor.framesToPicture(settled);
         try expect(!views.mainShown());
         const alone = try detail(&editor.harness, strip);
         preview.openScenes();
-        try editor.frames(settled);
+        try editor.framesAfterChange(settled);
         try editor.save("sheets/lane-scenes@{d}.png", .{scale});
         try expectBlurred("scenes over a lane's view", scale, alone, try detail(&editor.harness, strip));
     }
@@ -648,7 +645,6 @@ test "sheet_blur: what stands still is blurred again four times a second, and no
     defer theme_dvui.setBackdropCapture(null);
     const editor = try Editor.create("platformer_game", 1500, 900, 1);
     defer editor.destroy();
-    editor.harness.drawn = true;
     const preview = &editor.scene.preview;
     const Showing = enum { nothing, settings, @"the closing dialog" };
     for (std.enums.values(Showing)) |showing| {
@@ -660,7 +656,11 @@ test "sheet_blur: what stands still is blurred again four times a second, and no
                 editor.scene.closing.open = true;
             },
         }
-        try editor.frames(40);
+        // Measured while the sheet comes. The rest is drawn: a new scene's first eight frames are each captured.
+        editor.harness.drawn = false;
+        try editor.frames(28);
+        editor.harness.drawn = true;
+        try editor.frames(12);
         var last = try pixels(&editor.harness);
         defer allocator.free(last);
         var again: usize = 0;

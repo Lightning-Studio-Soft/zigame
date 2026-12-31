@@ -9,7 +9,7 @@ const ops_mod = @import("../ops/ops.zig");
 const chat_pane = @import("chat_pane.zig");
 const context_mod = @import("context.zig");
 const harness_mod = @import("pane_test_harness.zig");
-const ui_dump = @import("ui_dump.zig");
+const review_pictures = @import("review_pictures.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const Session = ops_mod.Session;
@@ -59,7 +59,7 @@ fn lintWith(typed: []const u8, scale: f32) !usize {
     // `zigame ui lint` measures: the physical window grows with the scale.
     var harness = try harness_mod.openShared(allocator, @intFromFloat(520 * scale), @intFromFloat(720 * scale));
     defer harness.deinit();
-    harness.drawn = true;
+    harness.drawn = review_pictures.wanted();
     harness.scale = scale;
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -74,12 +74,8 @@ fn lintWith(typed: []const u8, scale: f32) !usize {
     }
     // The picture, for a person reviewing the look (not a golden): the lint is
     // the measurement, this is what it measured.
-    const pixels = try harness.readback(allocator);
-    defer allocator.free(pixels);
-    var path_buffer: [96]u8 = undefined;
     const name = if (typed.len > 1) typed[1..] else "all";
-    const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/slash-popup-{s}@{d}.png", .{ name, scale });
-    try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, path);
+    try review_pictures.write(&harness, "slash-popup-{s}@{d}.png", .{ name, scale });
     return lint.findings.items.len;
 }
 

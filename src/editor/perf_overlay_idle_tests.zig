@@ -9,10 +9,9 @@
 //!   still), so the preview's world-matrix pass takes no snapshot; and the UI's
 //!   hundred-odd draws reach the GPU in a handful of queue writes, not two per
 //!   draw.
-//! - **What it costs**, measured and printed always, asserted only in a
-//!   release build on a machine whose clock is a budget (`bench.clockVerdict`).
-//!   A Debug frame of the editor is several times a release one; the target
-//!   is about what a person runs.
+//! - **What it costs**, measured and printed in a release build, asserted on a
+//!   machine whose clock is a budget (`bench.clockVerdict`). A Debug frame of
+//!   the editor is several times a release one, so there nothing is timed.
 //!
 //! **The 1 ms target is met** (2026-09-26, ReleaseFast, RTX 4080): 0.55 ms a
 //! frame, from 0.93-1.01 ms, old and new binaries run alternately on the same
@@ -42,10 +41,9 @@ const allocator = std.testing.allocator;
 
 /// The target, in milliseconds of CPU a frame (Phase 18).
 const idle_target_ms: f64 = 1.0;
-/// Timed runs, and the frames in each. A Debug build's time is held to nothing,
-/// so there a few frames do: what they must not write, none of them may.
-const batches: usize = if (builtin.mode == .debug) 1 else 5;
-const batch_frames: usize = if (builtin.mode == .debug) 8 else 48;
+/// Timed runs, and the frames in each.
+const batches: usize = 5;
+const batch_frames: usize = 48;
 
 /// The idle shell over a fresh sandbox project: a session and the harness
 /// run drawing both panes at 1.75, live preview on and settled.
@@ -104,9 +102,10 @@ test "an idle editor frame writes nothing to the world and is held to the 1 ms t
     };
     defer idle.close();
 
+    const release = builtin.mode != .debug;
     // The panes alone first (the "preparing preview" placeholder where the
     // picture goes), for the split the report prints.
-    const panes = try idle.time();
+    const panes: IdleShell.Timing = if (release) try idle.time() else undefined;
 
     // The real picture every frame, as the editor draws it.
     idle.run.scene.live_preview = true;
@@ -116,11 +115,16 @@ test "an idle editor frame writes nothing to the world and is held to the 1 ms t
     const revision = idle.session.world.write_revision;
     const snapshots = world_matrices.snapshots;
 
-    const frame = try idle.time();
-    if (builtin.mode == .debug) {
-        // What writes only now and then is met too, in frames that draw nothing.
+    const frame: IdleShell.Timing = if (release) try idle.time() else undefined;
+    if (!release) {
+        // A few whole frames, then what writes only now and then: it is met in
+        // frames that draw nothing, and a last whole one looks for a snapshot.
+        try idle.run.settle(8);
         idle.run.harness.drawn = false;
+        idle.run.scene.renders = .when_drawn;
         try idle.run.settle(240);
+        idle.run.harness.drawn = true;
+        try idle.run.settle(1);
     }
 
     // Nobody touched anything: nothing wrote to the world, and the preview's
@@ -128,8 +132,8 @@ test "an idle editor frame writes nothing to the world and is held to the 1 ms t
     try std.testing.expectEqual(revision, idle.session.world.write_revision);
     try std.testing.expectEqual(snapshots, world_matrices.snapshots);
 
+    if (!release) return;
     const verdict = bench.clockVerdict();
-    const release = builtin.mode != .debug;
     const line = idle_target_ms;
     std.debug.print("editor idle: {d:.3} ms a frame, best of {d} x {d} frames (median {d:.3}; the panes alone {d:.3}, median {d:.3}; shell at 1.75, glass on, live preview; {s} build; target {d:.1} ms, {s}; asserted against {d:.1} ms{s}{s})\n", .{
         frame.best,
@@ -142,10 +146,10 @@ test "an idle editor frame writes nothing to the world and is held to the 1 ms t
         idle_target_ms,
         if (frame.best < idle_target_ms) "met" else "missed",
         line,
-        if (verdict.trusted and release) "" else ", not asserted: ",
-        if (!release) "a Debug build is not what a person runs" else verdict.reason,
+        if (verdict.trusted) "" else ", not asserted: ",
+        verdict.reason,
     });
-    if (verdict.trusted and release) try std.testing.expect(frame.best < line);
+    if (verdict.trusted) try std.testing.expect(frame.best < line);
 }
 
 test "an idle editor frame uploads its whole UI in a handful of queue writes" {

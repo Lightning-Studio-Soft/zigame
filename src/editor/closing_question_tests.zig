@@ -7,6 +7,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const ops = @import("../ops/ops.zig");
+const review_pictures = @import("review_pictures.zig");
 const ui_dump = @import("ui_dump.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const theme_dvui = @import("theme_dvui.zig");
@@ -48,6 +49,7 @@ const Editor = struct {
         try self.session.loadDefaultScene();
         self.scene = try ui_dump.Scene.create(allocator, &self.harness, self.session);
         self.scene.live_preview = true;
+        self.scene.renders = .when_drawn;
         self.scene.claim_window_keys = true;
         try self.harness.settle(self.scene, 4);
     }
@@ -125,13 +127,16 @@ const Editor = struct {
         return if (data.visible) data.rect else null;
     }
 
-    /// The whole frame as a picture under `.zig-cache/ui-review/`.
+    /// `count` frames of which only the last two are drawn.
+    fn framesToPicture(self: *Editor, count: usize) !void {
+        try self.harness.settle(self.scene, count - 2);
+        self.harness.drawn = true;
+        defer self.harness.drawn = false;
+        try self.harness.settle(self.scene, 2);
+    }
+
     fn picture(self: *Editor, name: []const u8, scale: f32) !void {
-        const pixels = try self.harness.readback(allocator);
-        defer allocator.free(pixels);
-        var buffer: [96]u8 = undefined;
-        const path = try std.fmt.bufPrint(&buffer, ".zig-cache/ui-review/{s}@{d:.2}.png", .{ name, scale });
-        try ui_dump.writeShot(allocator, .{ .pixels = pixels, .width = self.harness.width, .height = self.harness.height }, path);
+        try review_pictures.write(&self.harness, "{s}@{d:.2}.png", .{ name, scale });
     }
 
     fn click(self: *Editor, tag: []const u8) !bool {
@@ -357,16 +362,15 @@ test "the dialog and the chat's line are drawn whole, at 100 % and at 175 %, ove
         var editor: Editor = undefined;
         try editor.open(scale);
         defer editor.close();
-        editor.harness.drawn = true;
         _ = try editor.edit("Just added");
         try editor.block();
         editor.scene.preview.flushCheckpoint();
         closing_question.tellSaves(editor.scene);
-        try editor.harness.settle(editor.scene, 24);
+        try editor.framesToPicture(24);
         try editor.picture("closing-chat-line", scale);
         try editor.unblock();
         try editor.ask();
-        try editor.harness.settle(editor.scene, 24);
+        try editor.framesToPicture(24);
         try editor.picture("closing-dialog", scale);
         const dialog = (try editor.find(Question.tag)).?;
         for ([_][]const u8{ Question.try_tag, Question.close_tag, Question.cancel_tag }) |tag| {
