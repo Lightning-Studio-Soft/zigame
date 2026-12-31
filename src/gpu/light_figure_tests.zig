@@ -351,10 +351,7 @@ const Walk = struct {
             self.at(number);
             try self.live.frames(1);
             const now = try self.colour();
-            step.* = 0;
-            for (now, before) |one, other| for (one, other) |lane, was| {
-                step.* = @max(step.*, @abs(lane - was));
-            };
+            step.* = apart(now, before);
             if (lab.wants("figure-walk")) {
                 lab.say("walk {s}, {t}, {d}: {d:.1} {d:.1} {d:.1}, at once {d:.1}\n", .{ named, quality, number, now[0][0], now[0][1], now[0][2], step.* });
                 if (number % 44 == 0) {
@@ -369,6 +366,43 @@ const Walk = struct {
         }
         std.mem.sort(f32, &steps, {}, std.sort.desc(f32));
         lab.say("figure, a walk {s}, {t}: {d:.1} of 255 in one picture at most, in number {d}; the largest {any}\n", .{ named, quality, most, when, steps[0..8].* });
+        return most;
+    }
+
+    /// They set off at once where they are after `from` pictures, and stop where they are after `to`. By how much their light changes in one
+    /// picture at most as they go, and then, while it goes over to that of who has always stood there: in one picture, and in a fifth of a second.
+    fn mostAround(self: Walk, quality: Quality, from: usize, to: usize) ![3]f32 {
+        self.at(from);
+        try self.live.rest();
+        var most: [3]f32 = @splat(0);
+        var before = try self.colour();
+        for (from + 1..to + 1) |number| {
+            self.at(number);
+            try self.live.frames(1);
+            const now = try self.colour();
+            most[0] = @max(most[0], apart(before, now));
+            lab.say("{s}{d:.0}", .{ if (number == from + 1) "figure, who sets off: " else " ", now[0][1] });
+            before = now;
+        }
+        var colours: [200]Colour = undefined;
+        for (&colours) |*now| {
+            now.* = try self.colour();
+            try self.live.frames(1);
+        }
+        for (most[1..], [_]usize{ 1, 12 }) |*one, later| {
+            for (colours[0 .. colours.len - later], colours[later..]) |was, now| one.* = @max(one.*, apart(was, now));
+        }
+        lab.say("\nfigure, who sets off and stops, {t}, from {d} to {d}: {d:.1} of 255 in one picture at most, then {d:.1}, {d:.1} in a fifth of a second, {d:.1} in all; every tenth", .{ quality, from, to, most[0], most[1], most[2], apart(colours[0], colours[colours.len - 1]) });
+        for (0..colours.len / 10) |ten| lab.say(" {d:.0}", .{colours[10 * ten][0][1]});
+        lab.say("\n", .{});
+        return most;
+    }
+
+    fn apart(one: Colour, other: Colour) f32 {
+        var most: f32 = 0;
+        for (one, other) |quarter, second| for (quarter, second) |lane, was| {
+            most = @max(most, @abs(lane - was));
+        };
         return most;
     }
 };
@@ -398,6 +432,26 @@ test "light_figure: who walks past a window gets its light bit by bit" {
         if (most < 11) continue;
         std.debug.print("\nwho walks past a window, {t}: {d:.1} of 255 in one picture\n", .{ quality, most });
         even = false;
+    }
+    try testing.expect(even);
+}
+
+test "light_figure: who sets off and who stops goes over to their other light bit by bit" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const Quick = struct { quality: Quality, walks: [2][2]usize };
+    var even = true;
+    // Each time they stop right past a row of probes, where the light of who walks and of who stands differ most, and then a third of the way
+    // to the next, where the row behind them is left out before all is over. The second time they set off right before a row that brings
+    // another light. Rows of `high` stand closer, and less changes from one to the next.
+    for ([_]Quick{ .{ .quality = .low, .walks = .{ .{ 40, 62 }, .{ 60, 68 } } }, .{ .quality = .medium, .walks = .{ .{ 68, 85 }, .{ 83, 90 } } } }) |quick| {
+        const walk = try Walk.init(quick.quality, .windows);
+        defer walk.deinit();
+        for (quick.walks) |ends| {
+            const most = try walk.mostAround(quick.quality, ends[0], ends[1]);
+            if (most[0] < 8 and most[1] < 1.5 and most[2] < 6) continue;
+            std.debug.print("\nwho sets off and stops, {t}, from {d} to {d}: {d:.1} of 255 in one picture, then {d:.1}, {d:.1} in a fifth of a second\n", .{ quick.quality, ends[0], ends[1], most[0], most[1], most[2] });
+            even = false;
+        }
     }
     try testing.expect(even);
 }

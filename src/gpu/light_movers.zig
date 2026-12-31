@@ -26,9 +26,11 @@ const farthest = 24;
 const slowest = 0.2;
 /// Their pace is the mean over about so many seconds. Longer, and who sets off has walked past a row before anybody knows of it.
 const paced_over = 0.05;
-/// Seconds until all of it holds, and until none of it does. Where the light of who walks and of who stands is not the same, it goes from
-/// one to the other while nothing moves, so slowly that nobody sees it; and who goes on again soon still has the first.
-const begins_in = 0.1;
+/// How far somebody goes until all of it holds, in metres: sooner than they are past a row, but not all at once, and who only shifts their
+/// weight has next to nothing of it.
+const begins_within = 0.075;
+/// Seconds until none of it does. Where the light of who walks and of who stands is not the same, it goes from one to the other while
+/// nothing moves, so slowly that nobody sees it; and who goes on again soon still has the first.
 const ends_in = 3;
 /// Farther than this in one picture nobody walks: they were put there, or the world's origin moved. In metres.
 const a_leap = 1.5;
@@ -81,6 +83,8 @@ pub const Limb = extern struct {
 /// One of the things rays meet that don't stand still, as `TraceScene.bodyOf` tells of it.
 pub const Body = struct {
     at: [3]f32,
+    /// Where it was before it moved the last time.
+    from: [3]f32,
     box: Box,
     limb: Limb,
     moves: bool,
@@ -96,6 +100,15 @@ const Known = struct {
     /// Metres a second, over the last time.
     pace: [3]f32 = @splat(0),
     way: [3]f32 = @splat(0),
+
+    /// They were at `from` until `passed` seconds ago.
+    fn goOn(self: *Known, from: [3]f32, moves: bool, passed: f32) void {
+        const step = apart(self.at, from);
+        // Put there, they go on as they did.
+        if (step <= a_leap) self.pace = paceOf(self.pace, from, self.at, passed);
+        const goes = moves and lengthOf(self.pace) >= slowest;
+        self.way = wayOf(self.way, if (goes) self.pace else null, if (!goes) passed / ends_in else if (step <= a_leap) step / begins_within else 0);
+    }
 };
 
 known: [most_known]Known = undefined,
@@ -137,7 +150,11 @@ pub fn follow(self: *Movers, scene: anytype, eye: [3]f32) void {
         if (offFrom(&body.box, eye) >= if (full) offFrom(&self.known[most_known - 1].box, eye) else farthest) continue;
         if (self.knows(id) or !scene.isSomebody(id)) continue;
         if (!full) self.known_count += 1;
-        self.known[self.known_count - 1] = .{ .id = id, .at = body.at, .box = body.box, .limb = body.limb };
+        const one = &self.known[self.known_count - 1];
+        one.* = .{ .id = id, .at = body.at, .box = body.box, .limb = body.limb };
+        // In their first picture already: a row they set off right before is past in the next.
+        if (passed == 0) continue;
+        one.goOn(body.from, true, passed);
     }
     self.tell(eye);
 }
@@ -155,9 +172,8 @@ fn goOn(self: *Movers, scene: anytype, passed: f32) void {
         // The number of who is gone may be another thing's by now.
         if (body.fresh or !scene.isSomebody(before.id)) continue;
         var one = before;
-        one.pace = paceOf(before.pace, before.at, body.at, passed);
-        one.way = wayOf(before.way, one.pace, body.moves, passed);
         one.at = body.at;
+        one.goOn(before.at, body.moves, passed);
         one.box = body.box;
         one.limb = body.limb;
         if (!body.moves and lengthOf(one.way) == 0) continue;
@@ -169,24 +185,21 @@ fn goOn(self: *Movers, scene: anytype, passed: f32) void {
 
 fn paceOf(pace: [3]f32, from: [3]f32, to: [3]f32, passed: f32) [3]f32 {
     const step = [3]f32{ to[0] - from[0], to[1] - from[1], to[2] - from[2] };
-    if (lengthOf(step) > a_leap) return pace;
     const new = 1 - @exp(-passed / paced_over);
     var now = pace;
     for (&now, step) |*lane, by| lane.* += (by / passed - lane.*) * new;
     return now;
 }
 
-fn wayOf(way: [3]f32, pace: [3]f32, moves: bool, passed: f32) [3]f32 {
-    const fast = lengthOf(pace);
-    const goes = moves and fast >= slowest;
+/// Their way, no more than `most_now` nearer to that of `pace`, or to none.
+fn wayOf(way: [3]f32, pace: ?[3]f32, most_now: f32) [3]f32 {
     var to: [3]f32 = @splat(0);
-    // To and fro is one way: who turns round has their light from as far ahead all the time.
-    const turns: f32 = if (pace[0] * way[0] + pace[1] * way[1] + pace[2] * way[2] < 0) -1 else 1;
-    if (goes) for (&to, pace) |*lane, along| {
-        lane.* = turns * along / fast;
-    };
+    if (pace) |goes| {
+        // To and fro is one way: who turns round has their light from as far ahead all the time.
+        const turns: f32 = if (goes[0] * way[0] + goes[1] * way[1] + goes[2] * way[2] < 0) -1 else 1;
+        for (&to, goes) |*lane, along| lane.* = turns * along / lengthOf(goes);
+    }
     const far = apart(to, way);
-    const most_now = passed / @as(f32, if (goes) begins_in else ends_in);
     if (far <= most_now) return to;
     var now = way;
     for (&now, to) |*lane, there| lane.* += (there - lane.*) * most_now / far;

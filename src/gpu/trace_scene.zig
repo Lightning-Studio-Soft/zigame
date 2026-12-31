@@ -260,6 +260,8 @@ const Instance = struct {
     /// `stays_after` ago. Who only sways isn't.
     goes: bool = false,
     left: [3]f32 = .{ 0, 0, 0 },
+    /// Where it was before it moved the last time.
+    from: [3]f32 = .{ 0, 0, 0 },
     left_at: u32 = 0,
     /// It came to where it is bit by bit, not from one picture to the next.
     slid: bool = false,
@@ -826,7 +828,7 @@ pub const TraceScene = struct {
         const id = self.free.pop() orelse if (self.instances.items.len < self.options.most) try self.another() else self.beyond.pop() orelse try self.another();
         const instance = &self.instances.items[id];
         const unsent = instance.unsent;
-        instance.* = .{ .mesh = mesh, .matrix = matrix, .surface = surface, .box = undefined, .place = .waiting, .moved = self.commits, .unsent = unsent, .left = placeOf(matrix) };
+        instance.* = .{ .mesh = mesh, .matrix = matrix, .surface = surface, .box = undefined, .place = .waiting, .moved = self.commits, .unsent = unsent, .left = placeOf(matrix), .from = placeOf(matrix) };
         for (surface.pictures()) |tile| self.tiles.hold(tile);
         mesh.users += 1;
         self.waiting.appendAssumeCapacity(id);
@@ -879,6 +881,7 @@ pub const TraceScene = struct {
         const instance = &self.instances.items[id];
         if (std.mem.eql(u8, std.mem.asBytes(&instance.matrix), std.mem.asBytes(&matrix))) return;
         const same = self.slack > 0 and standsAs(instance.matrix, matrix, self.slack);
+        if (!same) instance.from = placeOf(instance.matrix);
         instance.matrix = matrix;
         if (same) return if (instance.isBuilt()) self.refresh(id);
         const solid = !instance.moves;
@@ -938,6 +941,7 @@ pub const TraceScene = struct {
         const built = instance.mesh.built orelse return null;
         return .{
             .at = placeOf(instance.matrix),
+            .from = instance.from,
             .box = instance.box,
             .limb = .of(&built.bounds, instance.matrix),
             .moves = instance.goes or instance.moved + 1 >= self.commits,
@@ -977,6 +981,7 @@ pub const TraceScene = struct {
             shiftPlace(at[0..3], by);
             instance.matrix[3] = at;
             shiftPlace(&instance.left, by);
+            shiftPlace(&instance.from, by);
             if (!instance.isBuilt()) continue;
             shiftPlace(&instance.box.min, by);
             shiftPlace(&instance.box.max, by);

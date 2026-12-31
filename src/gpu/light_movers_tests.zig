@@ -21,13 +21,14 @@ const Street = struct {
     clock: u32 = 0,
     loose: struct { items: []const u32 },
     at: [most][3]f32 = @splat(@splat(0)),
+    before: [most][3]f32 = @splat(@splat(0)),
     moves: [most]bool = @splat(false),
     fresh: [most]bool = @splat(false),
     lift: u32 = most - 1,
 
     pub fn bodyOf(self: *const Street, id: u32) ?Movers.Body {
         const at = self.at[id];
-        return .{ .at = at, .limb = .{ .middle = .{ at[0], at[1] + 0.9, at[2], 1 }, .turn = .{ 0, 0, 0, 1 }, .half = .{ 0.25, 0.9, 0.25, 0 } }, .moves = self.moves[id], .fresh = self.fresh[id], .box = .{ .min = .{ at[0] - 0.25, at[1], at[2] - 0.25 }, .max = .{ at[0] + 0.25, at[1] + 1.8, at[2] + 0.25 } } };
+        return .{ .at = at, .from = self.before[id], .limb = .{ .middle = .{ at[0], at[1] + 0.9, at[2], 1 }, .turn = .{ 0, 0, 0, 1 }, .half = .{ 0.25, 0.9, 0.25, 0 } }, .moves = self.moves[id], .fresh = self.fresh[id], .box = .{ .min = .{ at[0] - 0.25, at[1], at[2] - 0.25 }, .max = .{ at[0] + 0.25, at[1] + 1.8, at[2] + 0.25 } } };
     }
 
     pub fn isSomebody(self: *const Street, id: u32) bool {
@@ -38,10 +39,11 @@ const Street = struct {
     fn next(self: *Street, movers: *Movers) void {
         self.clock += 16;
         movers.follow(self, @splat(0));
+        self.before = self.at;
     }
 };
 
-test "light_movers: who sets off is told of bit by bit, and so is who stops, three seconds after which nobody is" {
+test "light_movers: who sets off is told of from their first picture on, and who stops bit by bit less, until nobody is three seconds later" {
     var street = Street{ .loose = .{ .items = &.{0} } };
     var movers = Movers{};
     street.next(&movers);
@@ -52,8 +54,8 @@ test "light_movers: who sets off is told of bit by bit, and so is who stops, thr
         street.at[0][0] += 0.05;
         street.next(&movers);
         const way: f32 = if (movers.all().len > 0) movers.all()[0].way[0] else 0;
-        try testing.expect(way >= before and way - before < 0.17);
-        if (picture > 12) try testing.expectApproxEqAbs(1, way, 1.0e-5);
+        // Not all at once either: most of it in the first.
+        try testing.expectApproxEqAbs(@as(f32, if (picture == 0) 0.05 / 0.075 else 1), way, 1.0e-4);
         before = way;
     }
     const mover = &movers.all()[0];
@@ -74,6 +76,21 @@ test "light_movers: who sets off is told of bit by bit, and so is who stops, thr
         const way: f32 = if (movers.all().len > 0) @abs(movers.all()[0].way[0]) else 0;
         try testing.expect(way <= before and before - way < 0.007);
         before = way;
+    }
+    try testing.expectEqual(0, movers.all().len);
+}
+
+test "light_movers: who only shifts their weight is hardly told of, at once and later" {
+    var street = Street{ .loose = .{ .items = &.{0} } };
+    var movers = Movers{};
+    street.next(&movers);
+    street.moves[0] = true;
+    // Two centimetres in three pictures, and then they stand.
+    for (0..200) |picture| {
+        if (picture < 3) street.at[0][0] += 0.02 / 3.0;
+        if (picture == 30) street.moves[0] = false;
+        street.next(&movers);
+        if (movers.all().len > 0) try testing.expect(@abs(movers.all()[0].way[0]) < 0.27);
     }
     try testing.expectEqual(0, movers.all().len);
 }

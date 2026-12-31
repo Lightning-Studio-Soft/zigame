@@ -835,7 +835,9 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
                 // Its say goes by the third power of this, and shall grow evenly.
                 sees = max(sees, pow(max(after_all, 1.0e-6), 1.0 / 3.0));
             }
-            let faces = saturate(before / PROBE_LIFT);
+            // How much one behind it counts goes over so that the light does so evenly, for who stops and who sets off. At first it is next to
+            // nothing: farther than `PROBE_BESIDE` behind it is left out at once.
+            let faces = mix(saturate(ahead_of / PROBE_LIFT), 1.0, goes * goes);
             // Where none of them sees the surface it lies in a gap: under a ball on the
             // floor, or a car. How much light finds its way in there says the one that
             // is least hidden, by how far behind what is in its way the surface lies.
