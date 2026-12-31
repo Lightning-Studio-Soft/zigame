@@ -313,6 +313,7 @@ pub const fieldEditKeySet = drawer_multi.fieldEditKeySet;
 pub const PaletteKind = drawer_rules.PaletteKind;
 pub const PaletteEntry = drawer_rules.PaletteEntry;
 const search_field = @import("search_field.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 pub const palette = drawer_rules.palette;
 /// The search over it, and its clear button.
 pub const palette_search_tag = "palette.search";
@@ -1455,11 +1456,7 @@ pub const mixed_text = "\u{2014}";
 pub const partial_note_tag = "inspector_partial";
 /// The remove `×` on each card's header, by the card's position in the panel,
 /// so a test can press the real button. One per card, unique per frame.
-pub const remove_component_tags = blk: {
-    var out: [panel_card_max][:0]const u8 = undefined;
-    for (0..panel_card_max) |index| out[index] = std.fmt.comptimePrint("remove_component_{d}", .{index});
-    break :blk out;
-};
+pub const remove_component_tags = numbered("remove_component_", panel_card_max);
 pub const lane_field_tags = [4][]const u8{
     "inspector_field_x",
     "inspector_field_y",

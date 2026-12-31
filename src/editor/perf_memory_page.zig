@@ -20,6 +20,7 @@ const memory_words = @import("../harness/memory_report_words.zig");
 const plain = @import("../harness/frame_report_words.zig").plain;
 const ago = @import("../harness/frame_history_words.zig").ago;
 const Session = @import("../ops/ops.zig").Session;
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 const Column = page_rows.Column;
@@ -39,14 +40,8 @@ const most_findings = 3;
 /// Rows by file, and rows of what no file is behind.
 const most_rows = 8;
 
-const name_tags = numbered("perf.memory.name.");
-const select_tags = numbered("perf.memory.select.");
-
-fn numbered(comptime prefix: []const u8) [most_findings][]const u8 {
-    var tags: [most_findings][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}{d}", .{ prefix, index });
-    return tags;
-}
+const name_tags = numbered("perf.memory.name.", most_findings);
+const select_tags = numbered("perf.memory.select.", most_findings);
 
 /// The tags of thing `index`: its name, and the button that selects its entity.
 pub fn nameTag(index: usize) []const u8 {

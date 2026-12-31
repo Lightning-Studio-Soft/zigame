@@ -14,6 +14,7 @@ const setup_offers = @import("../agent/setup_offers.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Account = account_mod.Account;
 const Allocator = std.mem.Allocator;
@@ -30,16 +31,10 @@ pub const save_tag = "account-form-save";
 pub const cancel_tag = "account-form-cancel";
 pub const problem_tag = "account-form-problem";
 /// The first rows' own fields, for a test.
-pub const variable_name_tags = rowTags("account-form-variable-name");
-pub const variable_value_tags = rowTags("account-form-variable-value");
-pub const variable_secret_tags = rowTags("account-form-variable-secret");
-pub const variable_remove_tags = rowTags("account-form-variable-remove");
-
-fn rowTags(comptime prefix: []const u8) [4][]const u8 {
-    var tags: [4][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}-{d}", .{ prefix, index });
-    return tags;
-}
+pub const variable_name_tags = numbered("account-form-variable-name-", 4);
+pub const variable_value_tags = numbered("account-form-variable-value-", 4);
+pub const variable_secret_tags = numbered("account-form-variable-secret-", 4);
+pub const variable_remove_tags = numbered("account-form-variable-remove-", 4);
 
 /// What the words are drawn with: the card's, or the sheet's on its glass.
 pub const Ink = struct {

@@ -22,6 +22,7 @@ const welcome = @import("welcome.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const search_field = @import("search_field.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Welcome = welcome.Welcome;
 
@@ -42,21 +43,11 @@ pub fn rowHeight() f32 {
 }
 
 /// Each row, by its index in `Welcome.rows` (a test clicks them).
-pub const row_tags = tagList("welcome-recent-");
+pub const row_tags = numbered("welcome-recent-", recent.max_entries);
 /// Each row's remove button.
-pub const remove_tags = tagList("welcome-remove-");
+pub const remove_tags = numbered("welcome-remove-", recent.max_entries);
 /// Each gone row's **Locate…** button.
-pub const locate_tags = tagList("welcome-locate-");
-
-fn tagList(comptime prefix: []const u8) [recent.max_entries][]const u8 {
-    const list = comptime blk: {
-        @setEvalBranchQuota(100_000);
-        var made: [recent.max_entries][]const u8 = undefined;
-        for (&made, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}{d}", .{ prefix, index });
-        break :blk made;
-    };
-    return list;
-}
+pub const locate_tags = numbered("welcome-locate-", recent.max_entries);
 
 /// The page: a card filling what the sheet left for it.
 pub fn drawRecentCard(sheet: *Welcome) void {

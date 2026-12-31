@@ -25,6 +25,7 @@ const ComponentMeta = component_meta.ComponentMeta;
 const inspect_drawer = @import("inspect_drawer.zig");
 const drawer_fields = @import("drawer_fields.zig");
 const drawer_layout = @import("drawer_layout.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 const row_height = inspect_drawer.row_height;
 const indent_step = inspect_drawer.indent_step;
 const row_button_width = inspect_drawer.row_button_width;
@@ -169,15 +170,7 @@ pub fn valueWrap(src: std.builtin.SourceLocation, key: usize, expand: dvui.Optio
 /// serves all of them, and `dvui.tagGet("menu-item-3")` is the fourth entry of
 /// the menu that is open right now.
 pub const max_tagged_items: usize = add_limit;
-pub const item_tags = blk: {
-    // One comptimePrint per tag: the quota grows with the list.
-    @setEvalBranchQuota(max_tagged_items * 400);
-    var out: [max_tagged_items][:0]const u8 = undefined;
-    for (0..max_tagged_items) |index| {
-        out[index] = std.fmt.comptimePrint("menu-item-{d}", .{index});
-    }
-    break :blk out;
-};
+pub const item_tags = numbered("menu-item-", max_tagged_items);
 
 pub fn fieldDropdown(
     src: std.builtin.SourceLocation,
@@ -416,12 +409,7 @@ pub fn isPrefabLink(meta: *const ComponentMeta) bool {
 /// One tag per scene header (`tree.scene.0` is the base), comptime because a
 /// dvui tag must outlive the frame.
 pub fn sceneHeaderTag(group: u8) []const u8 {
-    const tags = comptime blk: {
-        @setEvalBranchQuota(20_000);
-        var list: [scene_set.max_loaded][]const u8 = undefined;
-        for (0..scene_set.max_loaded) |index| list[index] = "tree.scene." ++ std.fmt.comptimePrint("{d}", .{index});
-        break :blk list;
-    };
+    const tags = comptime numbered("tree.scene.", scene_set.max_loaded);
     return tags[@min(group, scene_set.max_loaded - 1)];
 }
 

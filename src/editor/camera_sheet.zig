@@ -26,6 +26,7 @@ const math = @import("../math/vec.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.camera_views);
+const numbered = @import("numbered_tags.zig").numbered;
 
 const FlyCamera = preview_scene.FlyCamera;
 const Allocator = std.mem.Allocator;
@@ -47,12 +48,8 @@ pub const sheet_width: f32 = 460;
 /// One tag per slot for a row's controls: `camera.go.3`, `camera.rename.3`, …
 /// (a dvui tag must be unique in a frame and outlive it, so they are comptime).
 pub fn slotTag(comptime prefix: []const u8, slot: u8) []const u8 {
-    const tags = comptime blk: {
-        var list: [model.max_slot][]const u8 = undefined;
-        for (0..model.max_slot) |index| list[index] = prefix ++ std.fmt.comptimePrint("{d}", .{index + 1});
-        break :blk list;
-    };
-    return tags[slot - model.min_slot];
+    const tags = comptime numbered(prefix, model.max_slot + 1);
+    return tags[slot];
 }
 
 // ─── A view ⇄ a bookmark ─────────────────────────────────────────────────────

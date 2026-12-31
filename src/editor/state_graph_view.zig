@@ -18,6 +18,7 @@ const graph_layout = @import("state_graph_layout.zig");
 const live_mod = @import("state_graph_live.zig");
 const components = @import("../components/mod.zig");
 const animation = @import("../animation/animation.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 
 const machine_mod = animation.states_machine;
 const Machine = machine_mod.Machine;
@@ -28,19 +29,12 @@ const Point = graph_layout.Point;
 /// Boxes a graph can have: every state, and one "Any state" per layer.
 pub const max_nodes = machine_mod.max_states + components.animation_states_mod.max_machine_layers;
 
-fn tagList(comptime prefix: []const u8, comptime count: usize) [count][]const u8 {
-    @setEvalBranchQuota(20_000);
-    var tags: [count][]const u8 = undefined;
-    for (0..count) |index| tags[index] = prefix ++ std.fmt.comptimePrint("{d}", .{index});
-    return tags;
-}
-
 /// `state-graph.node.<n>`: box `n` of the graph (`Graph.nodes`).
-pub const node_tags = tagList("state-graph.node.", max_nodes);
+pub const node_tags = numbered("state-graph.node.", max_nodes);
 /// `state-graph.label.<n>`: the pill of edge `n` (`Graph.edges`).
-pub const label_tags = tagList("state-graph.label.", machine_mod.max_transitions);
+pub const label_tags = numbered("state-graph.label.", machine_mod.max_transitions);
 /// `state-graph.lane.<n>`: a layer's title.
-pub const lane_tags = tagList("state-graph.lane.", components.animation_states_mod.max_machine_layers);
+pub const lane_tags = numbered("state-graph.lane.", components.animation_states_mod.max_machine_layers);
 pub const canvas_tag = "state-graph.canvas";
 pub const parameters_tag = "state-graph.parameters";
 pub const events_tag = "state-graph.events";

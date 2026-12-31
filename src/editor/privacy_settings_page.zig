@@ -17,6 +17,7 @@ const settings = @import("settings.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const log = @import("../util/log.zig").scoped(.trust);
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 
@@ -28,11 +29,7 @@ pub const search_clear_tag = "settings-trusted-search-clear";
 /// Most trusted rows drawn; the rest are counted, and the search finds them.
 pub const max_trusted_rows: usize = 8;
 /// Each trusted row's Remove button, by row.
-pub const trusted_remove_tags = blk: {
-    var tags: [max_trusted_rows][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("settings-trusted-remove-{d}", .{index});
-    break :blk tags;
-};
+pub const trusted_remove_tags = numbered("settings-trusted-remove-", max_trusted_rows);
 
 pub const Outcome = union(enum) {
     none,

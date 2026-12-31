@@ -29,6 +29,7 @@ const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.prefabs);
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 
@@ -65,17 +66,8 @@ pub fn placeTag(index: usize) []const u8 {
     return tagIn(&place_tags, index);
 }
 
-const row_tags = tagList("prefabs.row.");
-const place_tags = tagList("prefabs.place.");
-
-fn tagList(comptime prefix: []const u8) [max_rows][]const u8 {
-    comptime {
-        @setEvalBranchQuota(1_000_000);
-        var list: [max_rows][]const u8 = undefined;
-        for (0..max_rows) |index| list[index] = prefix ++ std.fmt.comptimePrint("{d}", .{index});
-        return list;
-    }
-}
+const row_tags = numbered("prefabs.row.", max_rows);
+const place_tags = numbered("prefabs.place.", max_rows);
 
 fn tagIn(list: *const [max_rows][]const u8, index: usize) []const u8 {
     return list[@min(index, max_rows - 1)];

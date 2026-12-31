@@ -27,6 +27,7 @@ const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
 const source_mod = @import("lane_views_source.zig");
 const fitText = @import("chat_mentions.zig").fitText;
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 const Source = source_mod.Source;
@@ -49,10 +50,10 @@ pub const search_clear_tag = "merge-search-clear";
 /// Rows and choices past this many draw untagged.
 pub const max_tagged = 24;
 /// Each row's checkbox, in the order the parts page lists them.
-pub const row_tags = tagList("merge-row-");
+pub const row_tags = numbered("merge-row-", max_tagged);
 /// Each conflict's "this copy" and "main" choices, in the page's order.
-pub const lane_tags = tagList("merge-lane-");
-pub const main_tags = tagList("merge-main-");
+pub const lane_tags = numbered("merge-lane-", max_tagged);
+pub const main_tags = numbered("merge-main-", max_tagged);
 
 pub const sheet_width: f32 = 620;
 /// With less room than this across, a sentence beside two buttons is a word a
@@ -61,12 +62,6 @@ const narrow_room: f32 = 320;
 /// And with less than this, while something is searched for, that sentence is left
 /// out: its second line is the list's.
 const sentence_room: f32 = 360;
-
-fn tagList(comptime prefix: []const u8) [max_tagged][]const u8 {
-    var out: [max_tagged][]const u8 = undefined;
-    for (&out, 0..) |*slot, index| slot.* = std.fmt.comptimePrint("{s}{d}", .{ prefix, index });
-    return out;
-}
 
 pub const Page = enum { closed, planning, parts, conflicts };
 

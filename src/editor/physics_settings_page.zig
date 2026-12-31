@@ -11,27 +11,18 @@ const rows = @import("settings_rows.zig");
 const settings_patch = @import("settings_patch.zig");
 const list_find = @import("list_find.zig");
 const search_field = @import("search_field.zig");
+const numbered = @import("numbered_tags.zig").numbered;
+const digits = @import("numbered_tags.zig").digits;
 
 pub const gravity_tags = [_][]const u8{ "physics.gravity.x", "physics.gravity.y", "physics.gravity.z" };
-pub const layer_tags: [model.max_layers][]const u8 = blk: {
-    var tags: [model.max_layers][]const u8 = undefined;
-    for (&tags, 0..) |*tag, i| tag.* = std.fmt.comptimePrint("physics.layer.{d}", .{i});
-    break :blk tags;
-};
+pub const layer_tags = numbered("physics.layer.", model.max_layers);
 /// The search over the layers, and its clear button.
 pub const search_tag = "physics.search";
 pub const search_clear_tag = "physics.search.clear";
-pub const remove_tags: [model.max_layers][]const u8 = blk: {
-    var tags: [model.max_layers][]const u8 = undefined;
-    for (&tags, 0..) |*tag, i| tag.* = std.fmt.comptimePrint("physics.remove.{d}", .{i});
-    break :blk tags;
-};
-pub const pair_tags: [model.max_layers][model.max_layers][]const u8 = blk: {
-    @setEvalBranchQuota(100_000);
+pub const remove_tags = numbered("physics.remove.", model.max_layers);
+pub const pair_tags = blk: {
     var tags: [model.max_layers][model.max_layers][]const u8 = undefined;
-    for (&tags, 0..) |*row, i| for (row, 0..) |*tag, j| {
-        tag.* = std.fmt.comptimePrint("physics.pair.{d}.{d}", .{ i, j });
-    };
+    for (&tags, 0..) |*row, i| row.* = numbered("physics.pair." ++ digits(i) ++ ".", model.max_layers);
     break :blk tags;
 };
 

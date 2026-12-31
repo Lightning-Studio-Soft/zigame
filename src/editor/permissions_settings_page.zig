@@ -33,6 +33,7 @@ pub const turbo_section = @import("permissions_turbo.zig");
 const ops_api = @import("../ops/api.zig");
 const permissions = @import("../project/permissions.zig");
 const Session = @import("../ops/ops.zig").Session;
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 
@@ -68,22 +69,12 @@ pub const max_rows: usize = 12;
 /// Tools read of each list, and so all that is searched.
 pub const max_read: usize = 1024;
 /// Each Always allowed row's Remove button, by row.
-pub const remove_tags = rowTags("permissions.remove");
+pub const remove_tags = numbered("permissions.remove-", max_rows);
 /// Each Always denied row's Remove button, by row.
-pub const remove_denied_tags = rowTags("permissions.remove-denied");
+pub const remove_denied_tags = numbered("permissions.remove-denied-", max_rows);
 /// Suggestions under Add's field: catalog names that match what is typed.
 pub const max_suggestions: usize = 6;
-pub const suggestion_tags = blk: {
-    var tags: [max_suggestions][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("permissions.add.pick-{d}", .{index});
-    break :blk tags;
-};
-
-fn rowTags(comptime prefix: []const u8) [max_rows][]const u8 {
-    var tags: [max_rows][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}-{d}", .{ prefix, index });
-    return tags;
-}
+pub const suggestion_tags = numbered("permissions.add.pick-", max_suggestions);
 
 /// Longest tool name a row keeps (`project/permissions.max_tool_name`).
 const max_tool_bytes: usize = 128;

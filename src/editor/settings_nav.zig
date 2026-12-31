@@ -11,6 +11,7 @@ const chrome = @import("theme_dvui.zig");
 const search_field = @import("search_field.zig");
 const catalog = @import("settings_catalog.zig");
 const rows = @import("settings_rows.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Page = catalog.Page;
 const Setting = catalog.Setting;
@@ -25,11 +26,7 @@ pub const search_clear_tag = "settings.search.clear";
 pub const list_tag = "settings.pages";
 pub const search_open_tag = "settings.search.open";
 /// The search's answers, by row.
-pub const result_tags = blk: {
-    var tags: [catalog.max_found][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("settings.result.{d}", .{index});
-    break :blk tags;
-};
+pub const result_tags = numbered("settings.result.", catalog.max_found);
 
 /// One entry's height: every page fits a sheet of its full height.
 const item_height: f32 = 28;

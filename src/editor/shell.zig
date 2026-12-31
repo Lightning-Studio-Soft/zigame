@@ -447,6 +447,7 @@ test {
     // The window's other state and the bar they share; keeps their tests in the suite.
     _ = @import("welcome.zig");
     _ = @import("title_bar.zig");
+    _ = @import("numbered_tags.zig");
     // The Phase 7 gate as a scenario test (docs/TESTING.md). It drives BOTH panes the way this file lays them out, so it is
     // named here; a plain `@import` never pulls in a file's test block.
     _ = @import("gate7_tests.zig");

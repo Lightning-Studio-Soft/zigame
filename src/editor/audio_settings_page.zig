@@ -10,18 +10,13 @@ const settings_mix = @import("settings_mix.zig");
 const Setting = @import("settings_catalog.zig").Setting;
 const model = @import("../project/audio_settings.zig");
 const Session = @import("../ops/ops.zig").Session;
+const numbered = @import("numbered_tags.zig").numbered;
 const capacity = model.max_buses + 1;
 const fixed_names = [_][]const u8{"master"} ++ model.builtin_names;
 const Name = [model.max_name_bytes + 1]u8;
-const name_tags = tags("audio.name.");
-const gain_tags = tags("audio.gain.");
-const remove_tags = tags("audio.remove.");
-
-fn tags(comptime prefix: []const u8) [capacity][]const u8 {
-    var result: [capacity][]const u8 = undefined;
-    for (0..capacity) |index| result[index] = std.fmt.comptimePrint("{s}{d}", .{ prefix, index });
-    return result;
-}
+const name_tags = numbered("audio.name.", capacity);
+const gain_tags = numbered("audio.gain.", capacity);
+const remove_tags = numbered("audio.remove.", capacity);
 
 pub const Page = struct {
     names: [capacity]Name = @splat(@splat(0)),

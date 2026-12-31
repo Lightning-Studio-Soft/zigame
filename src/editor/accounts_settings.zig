@@ -33,14 +33,15 @@ const Allocator = std.mem.Allocator;
 pub const Provider = agent_api.Provider;
 const Standing = account_look.Standing;
 const log = @import("../util/log.zig").scoped(.agent);
+const numbered = @import("numbered_tags.zig").numbered;
 
 /// The buttons of the first rows, in the page's order, and one Add an agent.
-pub const sign_in_tags = rowTags("accounts.sign-in");
-pub const sign_out_tags = rowTags("accounts.sign-out");
-pub const change_tags = rowTags("accounts.change");
-pub const remove_tags = rowTags("accounts.remove");
-pub const set_up_tags = rowTags("accounts.set-up");
-pub const state_tags = rowTags("accounts.state");
+pub const sign_in_tags = numbered("accounts.sign-in-", 12);
+pub const sign_out_tags = numbered("accounts.sign-out-", 12);
+pub const change_tags = numbered("accounts.change-", 12);
+pub const remove_tags = numbered("accounts.remove-", 12);
+pub const set_up_tags = numbered("accounts.set-up-", 12);
+pub const state_tags = numbered("accounts.state-", 12);
 pub const remove_yes_tag = "accounts.remove-yes";
 pub const remove_no_tag = "accounts.remove-no";
 pub const search_tag = "accounts.search";
@@ -51,12 +52,6 @@ pub const add_tags = blk: {
     for (providers, &tags) |provider, *tag| tag.* = "accounts.add-" ++ @tagName(provider);
     break :blk tags;
 };
-
-fn rowTags(comptime prefix: []const u8) [12][]const u8 {
-    var tags: [12][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}-{d}", .{ prefix, index });
-    return tags;
-}
 
 fn tagAt(tags: *const [12][]const u8, index: usize) ?[]const u8 {
     return if (index < tags.len) tags[index] else null;

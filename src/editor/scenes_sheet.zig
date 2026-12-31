@@ -31,6 +31,7 @@ const components = @import("../components/mod.zig");
 const Session = @import("../ops/ops.zig").Session;
 const scene_files = @import("../project/scene_files.zig");
 const log = @import("../util/log.zig").scoped(.scenes);
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 
@@ -89,12 +90,7 @@ const max_path: usize = 128;
 /// One tag per row for a row's controls: `scenes.open.3`, `scenes.add.3`, …
 /// (a dvui tag must be unique in a frame and outlive it, so they are comptime).
 pub fn rowTag(comptime prefix: []const u8, index: usize) []const u8 {
-    const tags = comptime blk: {
-        @setEvalBranchQuota(1_000_000);
-        var list: [max_rows][]const u8 = undefined;
-        for (0..max_rows) |row| list[row] = prefix ++ std.fmt.comptimePrint("{d}", .{row});
-        break :blk list;
-    };
+    const tags = comptime numbered(prefix, max_rows);
     return tags[index];
 }
 

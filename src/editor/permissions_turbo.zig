@@ -33,6 +33,7 @@ const turbo = @import("../agent/turbo.zig");
 const grouped = turbo.grouped;
 const turbo_report = @import("../agent/turbo_report.zig");
 const turbo_run = @import("../agent/turbo_run.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 
 const Allocator = std.mem.Allocator;
 
@@ -40,7 +41,7 @@ const Allocator = std.mem.Allocator;
 pub const max_rows: usize = 8;
 
 /// The tags a test clicks and looks for.
-pub const on_tags = rowTags("permissions.turbo.on");
+pub const on_tags = numbered("permissions.turbo.on-", max_rows);
 /// Turn off, on the row of the policy that is on (or under the state line
 /// when that policy is no longer in the list).
 pub const off_tag = "permissions.turbo.off";
@@ -49,11 +50,11 @@ pub const state_tag = "permissions.turbo.state";
 /// What the chat said to the last Turn on or Turn off.
 pub const note_tag = "permissions.turbo.note";
 /// A row that cannot be turned on: why (a policy that does not load: `check`'s words).
-pub const blocked_tags = rowTags("permissions.turbo.blocked");
+pub const blocked_tags = numbered("permissions.turbo.blocked-", max_rows);
 /// A row's money limit under Codex.
-pub const money_tags = rowTags("permissions.turbo.money");
+pub const money_tags = numbered("permissions.turbo.money-", max_rows);
 /// A policy's whole block: its name and button, rules, limits and notes.
-pub const policy_tags = rowTags("permissions.turbo.policy");
+pub const policy_tags = numbered("permissions.turbo.policy-", max_rows);
 /// Where the policy files are.
 pub const where_tag = "permissions.turbo.where";
 /// Why Turbo mode cannot go on under a CLI without
@@ -65,12 +66,6 @@ pub const inexact_reason = "says what a call will do in a line of text, not with
 pub const name_tag = "permissions.turbo.name";
 pub const copy_tag = "permissions.turbo.copy";
 pub const copy_note_tag = "permissions.turbo.copy-note";
-
-fn rowTags(comptime prefix: []const u8) [max_rows][]const u8 {
-    var tags: [max_rows][]const u8 = undefined;
-    for (&tags, 0..) |*tag, index| tag.* = std.fmt.comptimePrint("{s}-{d}", .{ prefix, index });
-    return tags;
-}
 
 /// **The chat's Turbo mode as the page shows it**, handed over by the shell
 /// every frame (`chat_turbo.snapshot`). No pointers: it outlives nothing.

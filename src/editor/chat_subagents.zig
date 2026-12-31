@@ -40,6 +40,7 @@ const AgentSession = @import("agent_session.zig").AgentSession;
 const lane_hooks = @import("../lanes/hooks.zig");
 const LaneViews = @import("lane_views.zig").LaneViews;
 const lane_colour = @import("lane_colour.zig");
+const numbered = @import("numbered_tags.zig").numbered;
 const ChatPane = chat_pane.ChatPane;
 const Allocator = std.mem.Allocator;
 const Event = agent_api.Event;
@@ -54,11 +55,7 @@ pub const task_max_len = 80;
 /// Each lane group's **View** link, by the group's place: what a test and
 /// `ui dump` find it by. A link past the last one has no tag: two widgets
 /// with one tag are an error dvui logs and outlines in red every frame.
-pub const view_tags = blk: {
-    var names: [16][]const u8 = undefined;
-    for (&names, 0..) |*name, index| name.* = std.fmt.comptimePrint("chat-lane-view-{d}", .{index});
-    break :blk names;
-};
+pub const view_tags = numbered("chat-lane-view-", 16);
 
 /// How a subagent stands.
 pub const State = enum {
