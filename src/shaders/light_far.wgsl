@@ -368,6 +368,8 @@ fn cs_probe_far_test(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
         texel.x = 2 * texel.x + (texel.y & 1);
     }
     if (any(texel >= vec2<i32>(textureDimensions(probe_far_raw)))) {
+        // Nobody looks there, but the last texel of an odd row may ask it: all of the probes' light stays.
+        textureStore(probe_far_tested, vec2<i32>(id.xy), vec4<u32>(0u, 0xff000000u, 0u, 0u));
         return;
     }
     let raw = textureLoad(probe_far_raw, texel, 0);
