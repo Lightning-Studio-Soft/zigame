@@ -323,7 +323,7 @@ fn grounds(list: *List, renderer: *WorldRenderer, world: *const World) Error!voi
         const state = entry.value_ptr.*;
         try made.add(entry.key_ptr.*, .{ state.rows, state.placed, state.params, state.lists, state.args, state.readbacks[0].buffer, state.readbacks[1].buffer });
         for (&state.motion) |*slot| if (slot.*) |*places| try made.add(entry.key_ptr.*, .{ places.history, places.before });
-        if (state.atlas) |*atlas| try made.add(entry.key_ptr.*, .{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
+        if (state.atlas) |*atlas| try made.add(entry.key_ptr.*, .{ atlas.texture, atlas.albedo_texture, atlas.glow_texture, atlas.outlines });
     }
     try made.finish("the crowd", "the `capacity` of its Crowd");
 }
@@ -640,7 +640,7 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
         crowd.dummy_vat,                                renderer.height_terrains.frames,        &renderer.height_terrains.indices,
         renderer.decal_pipeline.no_surfaces,
     });
-    if (crowd.dummy_atlas) |*atlas| bytes += try list.bytesOf(.{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
+    if (crowd.dummy_atlas) |*atlas| bytes += try list.bytesOf(.{ atlas.texture, atlas.albedo_texture, atlas.glow_texture, atlas.outlines });
     if (pipeline.layered.made) |*made| bytes += try list.bytesOf(.{ made.blank.colors, made.blank.numbers, made.blank_behind, made.params });
     if (pipeline.ground.made) |*made| bytes += try list.bytesOf(.{ made.blank_colors, made.blank_normals, made.blank_masks });
     if (pipeline.surfaced.made) |*made| bytes += try list.bytesOf(.{ made.params, made.wears, &made.blank, made.blank_color });

@@ -516,27 +516,67 @@ before the part 2 fields existed (pinned at 272887b). `followers`, `impostor_dis
 cards. The atlas — 8 cells around the unit × 4 from the side to straight above, 64 texels a
 cell, the unit's own normals and coverage — is baked once from the mesh (or the vertex
 animation's first walk frame) by `shaders/crowd_bake.wgsl`; a card faces the camera exactly
-and blends the four cells around the view, and is lit by the same `shade` as the mesh, so the
-far band of a crowd keeps its colour within a level or two (the impostor test: 72.5/63.6/46.9
-against the meshes' 73.1/64.5/47.7). The card is cut to the unit's box seen that way (the cell
-frames the whole sphere) and tests coverage before it lights. A card unit casts a **quad**,
-into the sun's cascades and into every point light's cube faces and spot's map alike
-(`vs_card_shadow`): turned to the light — the direction depth grows in a cascade's
-orthographic projection, or the eye of a point face's or a spot's perspective one, found
-where its clip x, y and w all vanish — as wide and tall as the unit's box seen from there,
-grown by how much further from a point light it stands than the unit, depth only — no
-fragment stage, so early depth testing stays on. It steps back from the light just past
-every corner of the unit's own card (the camera-facing rectangle `vs_impostor` draws), so a
-card never shadows itself and its shadow still starts at the feet: pushed back a whole half
-size, as it was until 2026-10-02, the quad under a high sun stood below the ground next to
-its unit and shaded nothing but a sliver beyond it (twelve cards under a sun 69° up: 0
-pixels of shadow against the meshes' 140; now 171). (An alpha-tested card in a dense swarm's
-shadow map was all overdraw: about 4.3 ms a million casters; the quad is 1.8 ms for two
-million.) Twelve units seen from 12 m shade, as meshes and as cards: under a low sun 475 and
-461 pixels, under a high one 140 and 171, under a point light 530 and 622, under a spot 541
-and 679 (`crowd/render_tests.zig`). A card's cull radius is wider than its unit's sphere —
-√2 for the sun's cascades, 4 for a point light's reach — because the quad's corners and a
-point light's growth reach past it.
+and blends the four cells around the view, and is lit by the same `shade` as the mesh. Where the
+four disagree on the normal their mean is short, and the light on the card is as much less, but
+for the sky's part (`impostor_normal`): at full length it made a figure's cards a tenth lighter
+than its models. So the far band of a crowd keeps its colour within three levels (the impostor
+test: 71.1/61.6/45.8 against the meshes' 73.1/64.5/48.5; ninety foxes: 137.8 against 139.0). The
+card is cut to the unit's box seen that way (the cell frames the whole sphere) and tests coverage
+before it lights. It is lit where the unit's front is, on the ellipsoid that fills its box
+(`card_place`): the card itself stands in the unit's middle, where the shadows of its neighbours
+are that never reach its front.
+
+**A card's shadow** is the unit's outline, in the sun's cascades and in every point light's cube
+faces and spot's map alike: a quad turned to the light — the direction depth grows in a
+cascade's orthographic projection, or the eye of a point face's or a spot's perspective one,
+found where its clip x, y and w all vanish — as wide and tall as the unit's box seen from
+there, grown by how much further from a point light it stands than the unit, and cut to the
+cell of the atlas nearest the way the light comes (`vs_card_shadow_cut`). It steps back from
+the light just past every corner of the unit's own card, so a card never shadows itself. What
+of it would then be under the ground, most of a long creature's, lies a little above the feet
+instead, moved along the light, so its shape stays (`above_ground`). What a unit shows below that
+height is lit as if it were just above it (`CARD_SHADOW_LIFT`), or its feet would stand in its own
+shadow. A crowd whose mid level is past twice its distance throws the same, and has an atlas for
+it.
+
+**What it can't do:** the shadow is one of eight views around the unit. When the light comes about
+20 degrees off a long animal's length, the nearest is the view from straight behind, so a fox
+throws a thin streak where its model throws a broad body. A low sun shows it most.
+
+**Past 50,000 drawn units** (`cut_shadow_cap`, followers counted) a crowd's cards throw a
+rectangle as large as that outline (`vs_card_shadow`): depth only, no fragment stage, so early
+depth testing stays on. Cut, a dense swarm's shadow map is all overdraw. The rectangle has the
+outline's own area, its middle, and its long side where the figure's is; `shaders/crowd_outline.wgsl`
+measures the three once for each cell of the atlas, right after the bake. So the ground under a
+swarm gets about as much shadow as its figures throw, and at that number nobody sees its shape. With
+a low sun it begins a little away from the feet, as thin legs count for little in its middle.
+A crowd changes over a quarter past the limit and back at the limit, so one whose size goes up
+and down around it keeps its shadows.
+
+What it costs on an Apple M5 at 1920 × 1080, in the sun's maps:
+
+| Drawn units | Whole box, as in 1.0 | As it is now | Cut at every size |
+|---|---|---|---|
+| 20,000 people, cards past 57 m | 9.7 ms | 10.0 ms | |
+| 49,000 people | 9.2 ms | 9.9 ms | |
+| 49,000 people, four to a square metre | 36.3 ms | 37.4 ms | |
+| 200,000 creatures, cards past 120 m | 1.1 ms | 1.4 ms | 3.2 ms |
+| 1,000,000 creatures | 4.8 ms | 6.2 ms | 16.4 ms |
+
+The last column is from another run, where the whole box took 1.2 and 5.5 ms. The whole frame is no
+dearer: 22.4 ms with the whole box and 20.8 ms now for 200,000 creatures, 76 and 73 ms for a million.
+For the people most of it is the near figures' own meshes. Until 1.1 every crowd threw the whole
+box, several times the figure's own shadow: the ground under a crowd turned dark along a line that
+went with the camera, where the cards begin, and a quarter of the cards stood in the boxes of
+their neighbours.
+
+Measured (`crowd/render_tests.zig`): ninety foxes seen from 45° above shade 2.8 % of the ground
+as models, 3.2 % as cards and 3.0 % with a mid level past twice its distance; as a crowd past
+the limit throws them 3.7 % and 3.5 % (whole boxes: 9.1 % and 8.5 %). Twelve cubes seen from
+12 m shade, as meshes and as cards: under a low sun 458 and 499 pixels, under a high one 136 and
+173, under a point light 520 and 499, under a spot 540 and 528. A card's cull radius is wider than
+its unit's sphere — √2 for the sun's cascades, 4 for a point light's reach — because the quad's
+corners and a point light's growth reach past it.
 
 **Vertex animation** (`Crowd.model`, `walk_clip`, `idle_clip`): a skinned glTF's two clips
 baked once (`assets/vat.zig`, through the engine's own `animation/motion.zig` — a baked frame
@@ -660,7 +700,7 @@ has eighteen sections, so such a crowd draws at most 1.86 million instances (`ma
 
 **Its shadow.** A mid-level unit casts its own mesh's shadow while it is within twice
 `lod_distance` (`lod_mesh_shadow_reach`), where a shadow is still a creature on screen; past
-that, its card's quad, exactly as a card does. Inside the million the meshes' shadows were most
+that, its card's, exactly as a card does. Inside the million the meshes' shadows were most
 of the frame: 35.9 ms with them, 14.6 ms with the sun's shadows off, on the same view.
 
 **The switch, measured** (`crowd/render_tests.zig`): a rank of eleven swarmlings, every way
@@ -719,8 +759,8 @@ shows the attack around the 32 attackables nearest the camera, and a follower de
 itself where it stands (the front rank strikes, the press behind it idles); the climb is a pose
 on the pile, not a path — a climbed unit walks straight at its target (the field per height
 band below). Of the mid-distance mesh: the switch is a hard one, measured under half a frame of
-the walk (no cross-fade); the mid level drops the mandibles; and its card's quad shadow past
-twice its distance is a rectangle where the mesh's was a creature; and a free camera close to a
+the walk (no cross-fade); the mid level drops the mandibles; and in a crowd past 50,000 units its
+shadow past twice its distance is a rectangle where the mesh's was a creature; and a free camera close to a
 whole wave-10 mound (every unit within 24–140 m, all mid meshes) runs at 42 fps, not 60 — cards
 nearer, or a lower level past the mid one, would be next. In the simulation: a parallel
 counting sort (the hash's serial half is a third of the step), a field per height band (a

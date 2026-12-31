@@ -3581,12 +3581,13 @@ material's (`shaders/crowd_vs.wgsl` + `pbr.wgsl`, so a unit is lit by the very `
   `crowd_gpu_driven = false` as the reference). A closed primitive's shadow culls back faces (same map, half the triangles).
 - **Impostors**: past `impostor_distance` a unit is a camera-facing card blending the four
   cells of an 8 × 4 atlas (yaw × pitch, 64 texels a cell) baked once from its mesh — normals and
-  coverage, lit at draw time — and it casts a quad into the sun's cascades and every point or
-  spot map alike, turned to the light and stepped back just past its own card so it never
-  shadows itself (`shaders/crowd_shadow.wgsl`).
+  coverage, lit at draw time — and it casts its outline from the same atlas into the sun's
+  cascades and every point or spot map alike, on a quad turned to the light and stepped back
+  just past its own card so it never shadows itself; past 50,000 units the quad is whole
+  (`shaders/crowd_shadow.wgsl`, docs/SCALE.md → "Impostors").
 - **The mid-distance mesh**: between the two, past `lod_distance`, a unit is `lod_model` — a
   lower-poly glTF with the model's rig and clips, drawn from the model's frame numbers at the
-  model's scale; it casts its own mesh's shadow to twice that distance and its card's quad past
+  model's scale; it casts its own mesh's shadow to twice that distance and its card's past
   it (docs/SCALE.md → "A mid-distance mesh").
 - **Attack and climb**: the cull pass picks, per mesh instance, the attack clip in reach of
   what the crowd attacks, the climb clip high on the pile, or the walk and idle, and every pass
