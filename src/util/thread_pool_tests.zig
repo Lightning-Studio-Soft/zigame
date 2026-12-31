@@ -105,35 +105,28 @@ test "thread pool cancel discards pending" {
     var pool = try TestPool.init(blocking_io.io(), std.testing.allocator, 1, 32);
     defer pool.deinit();
 
-    // Fill queue with tasks
-    for (0..10) |i| {
-        _ = pool.submit(@intCast(i), squareTask);
-    }
-
-    // Cancel all
+    // The one worker is held up, so that none of the others is done before the cancel.
+    defer blocked.store(false, .release);
+    try startBlocked(&pool, 100);
+    for (0..9) |i| try expect(pool.submit(@intCast(i), squareTask));
     pool.cancelAll();
+    blocked.store(false, .release);
     drain(&pool);
-
-    // Poll — at most the one that was already in flight when cancel happened
-    // survives; the other nine were dropped from the queue.
-    var count: usize = 0;
-    while (pool.poll()) |_| {
-        count += 1;
-    }
-    try expect(count <= 1);
+    // Nine were dropped from the queue, and what the worker had is from before the cancel.
+    try expect(pool.poll() == null);
 }
 
 test "thread pool pending count" {
     var pool = try TestPool.init(blocking_io.io(), std.testing.allocator, 1, 32);
     defer pool.deinit();
 
-    // One worker, so the queue is the only place three tasks can be. The count
-    // is queued + in flight, and it never reads zero while work is outstanding
-    // — the number a streamer throttles on.
-    _ = pool.submit(1, squareTask);
-    _ = pool.submit(2, squareTask);
-    _ = pool.submit(3, squareTask);
-    try expect(pool.pendingCount() > 0);
+    // Queued and in flight: the number a streamer throttles on.
+    defer blocked.store(false, .release);
+    try startBlocked(&pool, 1);
+    try expect(pool.submit(2, squareTask));
+    try expect(pool.submit(3, squareTask));
+    try expectEqual(@as(u32, 3), pool.pendingCount());
+    blocked.store(false, .release);
 
     drain(&pool);
     try expectEqual(@as(u32, 0), pool.pendingCount());
