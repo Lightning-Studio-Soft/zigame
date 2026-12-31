@@ -22,6 +22,8 @@ const Fake = struct {
     closes: usize = 0,
     gone: bool = false,
     retire_on_poll: bool = false,
+    close_on_poll: bool = false,
+    reads: usize = 0,
     oversized: usize = 0,
 
     fn create(network: *wire.SimNetwork, index: u16) !*Fake {
@@ -48,6 +50,7 @@ const Fake = struct {
         const self: *Fake = @ptrCast(@alignCast(ctx));
         self.polls += 1;
         if (self.retire_on_poll) endpoint.retire(self.handle);
+        if (self.close_on_poll) endpoint.close();
         return !self.gone;
     }
 
@@ -59,6 +62,7 @@ const Fake = struct {
 
     fn receive(ctx: *anyopaque) ?Provider.Incoming {
         const self: *Fake = @ptrCast(@alignCast(ctx));
+        self.reads += 1;
         if (self.oversized > 0) {
             self.oversized -= 1;
             return .{ .from = self.handle, .bytes = &self.buffer };
@@ -132,6 +136,21 @@ test "provider: bounded poll, whole datagrams, fresh handles and close" {
     try expectError(error.Closed, second.endpoint.accept());
     try expectError(error.NoSuchPeer, receiver.send(second.remote(), "closed"));
     try equal(1, second.closes);
+}
+
+test "provider: a close during poll or service loss ends every callback" {
+    const network = try wire.SimNetwork.create(allocator, 2, .{}, 1);
+    defer network.destroy();
+    for ([_]bool{ false, true }) |inside| {
+        const service = try Fake.create(network, 0);
+        defer service.destroy();
+        service.close_on_poll = inside;
+        service.gone = !inside;
+        for (0..3) |_| service.endpoint.transport().poll();
+        try equal(1, service.polls);
+        try equal(1, service.closes);
+        try equal(0, service.reads);
+    }
 }
 
 fn playing(root: []const u8) !*Session {

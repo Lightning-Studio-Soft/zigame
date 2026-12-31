@@ -101,8 +101,9 @@ pub const Provider = struct {
         if (!self.callbacks.poll(self.ctx, self)) return self.close();
         defer self.draining_count = 0;
         for (0..capacity) |_| {
-            if (self.waiting == capacity) break;
+            if (self.closed or self.waiting == capacity) break;
             const message = self.callbacks.receive(self.ctx) orelse break;
+            if (self.closed) break;
             if (message.bytes.len > wire.max_datagram) continue;
             if (!self.active(message.from) and
                 std.mem.indexOfScalar(Handle, self.draining[0..self.draining_count], message.from) == null) continue;
