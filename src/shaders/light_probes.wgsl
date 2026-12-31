@@ -278,21 +278,14 @@ fn probe_left(level: f32, position: vec3<f32>) -> f32 {
 // How far inside the part of a level that surfaces ask a point is: 1 well
 // inside, 0 at its edge and past it.
 fn probe_within(level: f32, position: vec3<f32>) -> f32 {
-    if (PROBE_TOLD && level == 0.0) {
-        // What a probe's ray meets isn't seen from where the camera is: it is lit by the finest ones wherever they stand. By the part that
-        // surfaces ask, probes in a dark corridor learned what those of the next level have from the lit rooms beside it.
-        let inside = env.probe_size.xyz * 0.5 - PROBE_EDGE - abs((position - env.probe_origin.xyz) / env.probe_levels[0].w - PROBE_SHIFT - env.probe_levels[0].xyz - (env.probe_size.xyz - 1.0) * 0.5);
-        return saturate(min(min(inside.x, inside.y), inside.z));
-    }
     if (level > 0.0) {
         return saturate(probe_left(level, position));
     }
     // The finest has ends of its own, on each side one. Where: `moveEnds` in light_probes.zig.
     let inside = min((position - env.probe_ends_low.xyz) * env.probe_rises_low.xyz, (env.probe_ends_high.xyz - position) * env.probe_rises_high.xyz);
     let within = saturate(min(min(inside.x, inside.y), inside.z));
-    // ⚠ Its share grows with the square. One of its probes counts up to nine times as much as one of the next level's: of a share that grew evenly
-    // the first twentieth took over a quarter of the light, and the wall beside a sofa went dark at a stroke once it came in.
-    return within * within;
+    // Its share grows evenly, and so does the light: what it leaves here the next level says as loudly as it does (`ends` in `probe_light`).
+    return within;
 }
 
 // How far a place is past the last level, 0 to 1. The place alone tells it, before anybody asks: where it is past at all the
@@ -1167,7 +1160,10 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
             // How well the surest before it is heard follows from what they count for in all: near enough, and
             // nothing more to hold.
             let surest = max(heard, counted.x / max(1.0 - total.share, 1.0e-4));
-            let claim = PROBE_LEVEL_HEARD.y * surest * saturate(heard * PROBE_LEVEL_HEARD.x / PROBE_LEVEL_HEARD.z);
+            // ⚠ What the finest leaves only because it ends there the next one says as loudly as it does. Its probes count up to nine times as much: of a
+            // share that grew evenly the first twentieth took over a quarter of the light, and the wall beside a sofa went dark at a stroke.
+            let ends = select(0.0, saturate((1.0 - probe_within(0.0, position)) / max(place.z, 1.0e-4)), turn == 1.0);
+            let claim = mix(PROBE_LEVEL_HEARD.y, 1.0, ends) * surest * saturate(heard * PROBE_LEVEL_HEARD.x / PROBE_LEVEL_HEARD.z);
             // Where no level sees anything one still has to be left, and half floats end soon.
             let speaks = max(max(heard, claim), 0.001);
             let part = place.z * known * answers * speaks / max(weights, 1.0e-30);

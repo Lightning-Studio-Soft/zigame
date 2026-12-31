@@ -1564,20 +1564,7 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let rest = max(light - brightest, vec4<f32>(0.0));
     let often = smoothstep(PROBE_FAR_LIT_OFTEN.x, PROBE_FAR_LIT_OFTEN.y, probe_far_bright(rest.rgb) / max(rest.w * probe_far_bright(known.rgb), 1.0e-20));
     let share = mix(PROBE_FAR_FIND, PROBE_FAR_LIT_FIND, select(0.0, often, is_close));
-    // Close to something that glows, who runs knows about ten rays of a wall, and one that met the bright stone beside a torch made a dot of it, 40 of
-    // 255 lighter for a third of a second. So where the others find that much light too, it is held back from the first ray on.
-    // ⚠ Not where they don't, and never below what the probes say is there: a dark wall near a lit garage has all of its light from one ray in a
-    // hundred, and was shown without it. And a find never counts for less than as many usual rays as it had: what has just come into view sends
-    // eight, and where every ray finds the same none of them is lucky. Beside a post the bright ceiling of that garage had a dark smudge.
-    let held = min(all / PROBE_FAR_ENOUGH, 1.0) * (1.0 - alike);
-    let loose = mix(1.0, share, held);
-    let counted = min(all, PROBE_FAR_SELDOM);
-    var brings = loose * counted * usual;
-    if (is_close) {
-        let says = probe_far_bright(own.light.rgb) * (f32(textureLoad(probe_far_tests, cell, 0).y >> 24u) / 255.0);
-        brings = max(max(mix(loose, share, often) * counted, max(brightest.w, 1.0)) * usual, (1.0 - held) * (says * counted - probe_far_bright(others)));
-    }
-    let least = brings / max(probe_far_bright(brightest.rgb), 1.0e-20);
+    let least = mix(1.0, share, min(all / PROBE_FAR_ENOUGH, 1.0) * (1.0 - alike)) * min(all, PROBE_FAR_SELDOM) * usual / max(probe_far_bright(brightest.rgb), 1.0e-20);
     let counts = clamp(least, 1.0 - min(sent, 1.0), 1.0);
     let found = (others + brightest.rgb * counts) / all;
     // By the number of the turn: a still picture comes here several times.

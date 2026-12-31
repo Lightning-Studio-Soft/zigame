@@ -2251,7 +2251,7 @@ test "light_probes: whoever walks, runs, stands and turns as it comes sees no li
                     const others = move + picture == 0 or @abs(eye[0] - from[0]) + @abs(eye[2] - from[2]) > 10;
                     if (others) from = eye;
                     for ([_]usize{ 0, 2 }, &were) |axis, *places| {
-                        const over = @as(f32, @floatFromInt(size[axis])) / 8 * spacing;
+                        const over = @as(f32, @floatFromInt(size[axis])) / 10 * spacing;
                         for (allEnds(&uniforms, eye, axis), [2]f32{ -1, 1 }) |end, sign| {
                             if (probes.looks[axis] * sign > -0.4) nearest = @min(nearest, end);
                             if (rests and picture == @as(usize, @intFromFloat(seconds * rate)) - 1 and probes.looks[axis] * sign >= 0) {

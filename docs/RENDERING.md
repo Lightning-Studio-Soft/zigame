@@ -5002,12 +5002,15 @@ the camera's side of it. It takes the eight probes around the point, each by how
   (`PROBE_LEVEL_HEARD`, `gpu/light_follow_tests.zig`). One that sees next to nothing of the place has no such
   claim, or the day comes under a low stage. So it is in the picture; a ray takes all grids in one sum.
 - **The finest grid takes over at the pace somebody walks.** On each side it has an end of its own (`probe_ends_low`, `probe_ends_high`), and
-  its share grows from there inward, across an eighth of its width. Across less than half as much, half of all that changes had
-  changed within a hand's breadth, and the wall beside a sofa went dark in a third of a second. Up and down it is one step, for a grid is
-  half as high as it is wide, and at `low` a ceiling would have next to nothing of the finest. ⚠ Not wider than it has to be: the next grid
-  is surely right less often, and each place that asks it costs more. How the ends move: `LightProbes.moveEnds`.
-  - ⚠ The share grows with the square, not evenly: one of its probes counts up to nine times as much as one of the next grid's, and of an even
-    share the first twentieth took over a quarter of the light. The wall beside that sofa changed by 25 of 255 within a tenth of a second.
+  its share grows from there inward, across a tenth of its width. Across one step, half of all that changes had changed within a hand's
+  breadth, and the wall beside a sofa went dark in a third of a second. Across an eighth, whoever ran up to a lit door and
+  stopped had its light on the floor only seconds later: at `low` 15 of 255 were missing after a fifth of a second. Up and down it is one step, for a grid is half as high as it is wide, and at `low` a ceiling
+  would have next to nothing of the finest. How the ends move: `LightProbes.moveEnds`.
+  - ⚠ The share grows evenly, and **what the finest leaves there the next grid says as loudly as it does** (`ends` in `probe_light`). One of
+    the finest's probes counts up to nine times as much as one of the next grid's. By that the first twentieth of an even share took over a
+    quarter of the light, and the wall beside that sofa changed by 33 of 255 within a tenth of a second. With a share that grew with the
+    square it was 17 over the same width, and with this it is 14.
+  - ⚠ **It never lies behind who goes where they look** (`mayLag`), nor behind who glides to a stop there: in front of them they see its light come.
   - **They stay where they are in the world**, so a place that has the finer light keeps it. Who comes from nowhere, or to another shot, has
     all that is there, down to the last step: it knows what a door seven metres away does sooner than the next grid, and the gap over a
     cupboard five metres away was 42 of 255 too light with that one's light. When this went back to a narrower part for whoever sets off,
@@ -5027,7 +5030,8 @@ the camera's side of it. It takes the eight probes around the point, each by how
     it may follow only once the end they leave has come in, and on the side they go to the finer light is up to four metres short.
     ⚠ For who stands nothing gives way in the first three seconds (`patience`), and behind their back the ends go out at once: who looked round
     for a second found a bookshelf 41 of 255 lighter, and its shadow took six seconds to come back. Who has just come doesn't wait: after a run
-    that shadow still wasn't there ten seconds later. And only the end comes in there, never all of the finer light with it.
+    that shadow still wasn't there ten seconds later. And only the end comes in there, never all of the finer light with it. It gets as steep
+    as four tenths of a step for that (`steep_end`): with twice as much, half a metre of all of it went and came again.
     ⚠ At rest no end goes out farther than who walks away from there has it: who went backwards, stood and went on came out of the grid behind.
   - ⚠ The grid moves a whole step at once, and only once nobody asks for what it gives up there, unless that lies behind who looks. When it
     moved sooner its end jumped by up to four metres for who went backwards slowly, aside or down on their knees.
@@ -5049,8 +5053,6 @@ the camera's side of it. It takes the eight probes around the point, each by how
     light, is cheaper, but what they find only adds up where all sixteen lie on one surface and none has its light from the picture before: a
     strip of floor before a post was off by 11 of 255, and the wall beside a sofa changed by 9 within a tenth of a second for who sets off
     from it, and not by 2.
-  - ⚠ A probe's own rays have all of it (`PROBE_TOLD`). By the part that surfaces ask, probes in a dark corridor learned from the next
-    grid, which has the light of the lit rooms beside it: for who ran through, its floor was up to 23 of 255 too light.
   - ⚠ The wider grids give way across one step, evenly. Past them rays light a place, and few of those find much of many lamps: a wall
     under ninety of them had dark patches.
   - The tests (`gpu/light_shelf_tests.zig`, `gpu/light_follow_tests.zig`) hold what changes within a tenth of a second, not from one
@@ -5578,9 +5580,6 @@ out, all that light was the sky's, and nearly all of a closed tunnel shone. The 
     walked up to it, 15 of 255 within a tenth of a second.
     ⚠ How much each grid counts in the picture is only estimated here, so the light never goes below what the rays found: a wall two to three
     metres from a torch had a dark strip 16 of 255 deep, also for who stood there.
-    Where nearly every ray finds the flame, a single bright one counts for little, also while only a few are known: at a run it made a bright dot that
-    stayed for a third of a second. ⚠ Not where few of them find any light: a dark wall near a lit garage lives on one ray in a hundred. Nor what
-    a texel that has just come into view finds with its eight rays at once, where all of them find the same: a bright ceiling had a dark smudge beside a post.
   - Where only the wide grids know the place it takes what the two rules say, the larger of both: when one of them alone
     chose, a hall's ceiling had an edge.
   - All the rest of its light the probes do know, so that ray ends at the first thing it meets. ⚠ Only where they stand
