@@ -2998,11 +2998,11 @@ a name that is still there and behaves differently.
 **With the version that made them:** `tools/ci/old_games.sh <zigame>` downloads the released 1.0.0,
 lets `zigame upgrade --try` play each of these games on both, and fails when a picture, a screen, a
 test or a recording differs. A picture that 1.0.0 drew wrong may look different when the script has it on
-its list: with the reason, and how far it may go, so that a dark or a shifted one still fails. It also
-checks that a command on an old project is handed to its own version, that a killed zigame takes the
-older one with it, and that a game's tests pass once it is upgraded. The release's nightly trial runs
-it on Windows and Linux, and on macOS with `MAC_CHECKS`, as only a build made with `-Drelease=true`
-hands a project over.
+its list: with the reason, and how far it may go, so that a dark or a shifted one still fails (one
+as small as a digit can pass). It also checks that a command on an old project is handed to its own
+version, that a killed zigame takes the older one with it, and that a game's tests pass once it is
+upgraded. The release's nightly trial runs it on Windows and Linux, and on macOS with `MAC_CHECKS`, as
+only a build made with `-Drelease=true` hands a project over.
 
 **One game per release holds the whole surface:** `<version>/every_component/` has every component
 and every field of `src/surface/<version>.txt`, each away from its default on some entity, and

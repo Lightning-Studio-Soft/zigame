@@ -46,6 +46,8 @@ tried() {
         everywhere) answer reported false "$(apart looks picture scenes/main.json 0.963 0.302 0.0094)" 2 4 1 ;;
         one_spot) answer reported false "$(apart looks picture scenes/main.json 0.931 0.345 0.0094)" 2 4 1 ;;
         a_little_more) answer reported false "$(apart looks picture scenes/main.json 0.931 0.302 0.0106)" 2 4 1 ;;
+        top_down) answer reported false "$(apart looks picture scenes/main.json 0.1627 0.506 0.000257)" 2 4 1 ;;
+        shadow_gone) answer reported false "$(apart looks picture scenes/main.json 0.1630 0.506 0.000324)" 2 4 1 ;;
         enemy_gone) answer reported false "$(apart looks picture scenes/main.json 0.1651 0.506 0.0011)" 2 4 1 ;;
         other_size) answer reported false '{"severity":"looks","kind":"picture","name":"scenes/main.json","what":"the two pictures are not the same size"}' 2 4 1 ;;
         other_scene) answer reported false "$(apart looks picture scenes/win.json 0.1 0.1 0.001)" 2 4 1 ;;
@@ -134,7 +136,10 @@ check expected 0 "!::notice::" "$listed"
 for wrong in dark everywhere one_spot a_little_more other_size; do
     check "$wrong" 1 "further than expected" "$listed"
 done
-check enemy_gone 1 "further than expected" top_down_2d
+for game in top_down_2d top_down_2d_paused; do
+    check top_down 0 "expected: an orthographic camera lights the ground evenly" "$game"
+    for wrong in shadow_gone enemy_gone; do check "$wrong" 1 "further than expected" "$game"; done
+done
 for wrong in other_scene a_screen breaks_too plays_too one_more later; do
     check "$wrong" 1 "$listed: this zigame changes the game" "$listed"
 done
