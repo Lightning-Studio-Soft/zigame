@@ -12,6 +12,7 @@ const fixtures = @import("../assets/fixtures.zig");
 const cooked = @import("../assets/cooked.zig");
 const mip_chain = @import("../assets/mip_chain.zig");
 const texture_mod = @import("../assets/texture.zig");
+const color_vision = @import("../runtime/color_vision.zig");
 const report = @import("../harness/memory_report.zig");
 const components = @import("../components/mod.zig");
 const download_check = @import("../project/download_check.zig");
@@ -408,8 +409,10 @@ test "what a soft sun's shadows in blocks are made with is in the list too" {
     _ = try find(list.held.items, .picture, "the sun's shadows in blocks");
 }
 
-test "the 3D models on a screen, and what draws them, are in the list too" {
+test "the 3D models on a screen, what draws them and a player's own colours are in the list too" {
     const device = try headless.sharedDevice();
+    var window: ColorTarget = try .create(device.device, width, height);
+    defer window.deinit();
     // A video driver that has no HUD draws no screens either.
     const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
     overlay.destroy();
@@ -429,8 +432,15 @@ test "the 3D models on a screen, and what draws them, are in the list too" {
     }
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+    const screens = scene.renderer.overlay.?;
+    var list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
     try expectAll(before, headless.census(device.instance), &list);
+    // As a window does with each of its frames once the player has chosen it.
+    screens.changeColors(window.view, width, height, &color_vision.correction(.deutan, 0.8));
+    list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+    try expectAll(before, headless.census(device.instance), &list);
+    const colors = try find(list.held.items, .picture, "the picture in the player's own colours");
+    try testing.expectEqual(width * height * 4 + wgpu.wgpuBufferGetSize(screens.colors.?.uniforms), colors.room.card);
     _ = try find(list.held.items, .picture, "the 3D models on the screens");
     _ = try find(list.held.items, .picture, "what draws the 3D models on the screens");
     // The model itself is the game's own, and there once.

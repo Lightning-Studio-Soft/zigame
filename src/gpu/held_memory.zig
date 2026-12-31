@@ -18,6 +18,7 @@ const frame_report = @import("../harness/frame_report.zig");
 const report = @import("../harness/memory_report.zig");
 const forward = @import("forward_pipeline.zig");
 const kept_gather = @import("kept_gather.zig");
+const light_picture = @import("light_picture.zig");
 const path_tracer = @import("path_tracer.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const passes = @import("passes.zig");
@@ -353,15 +354,9 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
         photos += try list.bytesOf(photo.material);
     };
     try list.usedBy("the photos the player took", photos);
-    if (renderer.light_picture) |*made| {
-        try list.use("the picture of the light that has bounced", .{ made.drawer.camera, made.camera, made.far_part, made.far_nothing, made.keep_view });
-        for (&made.held) |*held| try list.use("the picture of the light that has bounced", .{ held.depth, held.faces, held.coarse, held.parts, held.parts_before, held.had, held.gathered, held.air, held.toon, held.few, held.few_groups, held.asks, held.asks_groups });
-        for (&made.held) |*held| try list.use("the light of what is far away", .{ held.far, held.far_groups, held.far_sums });
-        for (&made.known) |*known| {
-            for (&known.kept) |*kept| if (kept.*) |*held| try list.use("the light of what is far away", .{ held.known, held.lit, held.tests, held.made });
-            try list.use("the light of what is far away", .{ known.view, known.view_again });
-        }
-    }
+    if (renderer.light_picture) |*made| try lightPicture(list, made);
+    // A light that is still being made has the numbers of its picture already.
+    if (renderer.bounced.behind.coming) |coming| try lightPicture(list, &coming.picture);
     const screen: ?screen_pass.Surface = if (renderer.upscaler) |*made| made.screen else null;
     if (renderer.frame_size.resized()) try list.use("the scene at its own resolution", .{ post.hdr, pipeline.depth_texture, screen });
     // What was not counted above.
@@ -545,6 +540,17 @@ fn sky(list: *List, renderer: *WorldRenderer) Error!void {
     try list.usedBy("reflection probes", bytes);
 }
 
+/// The textures and numbers of a picture that light bounces in.
+fn lightPicture(list: *List, made: *light_picture.LightPicture) Error!void {
+    try list.use("the picture of the light that has bounced", .{ made.drawer.camera, made.camera, made.far_part, made.far_nothing, made.keep_view });
+    for (&made.held) |*held| try list.use("the picture of the light that has bounced", .{ held.depth, held.faces, held.coarse, held.parts, held.parts_before, held.had, held.gathered, held.air, held.toon, held.few, held.few_groups, held.asks, held.asks_groups });
+    for (&made.held) |*held| try list.use("the light of what is far away", .{ held.far, held.far_groups, held.far_sums });
+    for (&made.known) |*known| {
+        for (&known.kept) |*kept| if (kept.*) |*held| try list.use("the light of what is far away", .{ held.known, held.lit, held.tests, held.made });
+        try list.use("the light of what is far away", .{ known.view, known.view_again });
+    }
+}
+
 /// What an Environment's `bounced_light` keeps (`bounced_light.zig`): the light
 /// the probes know, in a window and in what is drawn beside it, and all that
 /// rays can meet. And what a path-traced picture was made in.
@@ -673,6 +679,7 @@ pub fn screens(list: *List, overlay: *HudOverlay) Error!void {
         rest += try list.bytesOf(@as(wgpu.WGPUTexture, @ptrFromInt(address.*)));
     }
     try list.usedBy("letters and shapes on the screens", rest);
+    if (overlay.colors) |*pass| try list.use("the picture in the player's own colours", .{ pass.uniforms, &pass.changed });
     try models(list, &overlay.models);
 }
 
