@@ -21,6 +21,7 @@
 //! every entry into Lua goes through `protectedCall` with a traceback message
 //! handler, so a script error is recorded as data and never reaches the engine.
 const std = @import("std");
+const steam = @import("../native/steam.zig");
 const zlua = @import("zlua");
 const core = @import("../core.zig");
 const bindings = @import("bindings.zig");
@@ -315,6 +316,8 @@ pub const ScriptRuntime = struct {
     /// `zigame.net.*` (docs/NETWORKING.md -> "Lua API"): live session queries,
     /// custom messages, and in-game host/join/leave.
     net_hook: ?NetHook = null,
+    /// The standalone runner owns this information for the life of its window.
+    steam_info: if (steam.enabled) ?*const steam.Info else void = if (steam.enabled) null else {},
     /// Viewport size and hardware cursor control (`zigame.camera.*`, `zigame.input.set_cursor_*`).
     viewport_hook: ?ViewportHook = null,
     /// Prefab spawning and scene ownership (`zigame.world.spawn_prefab`, `spawn`, `set_parent`).

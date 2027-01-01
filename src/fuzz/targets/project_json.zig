@@ -157,6 +157,11 @@ fn runProjectJson(allocator: Allocator, input: []const u8) anyerror!void {
         return err;
     };
     defer parsed.deinit();
+    {
+        var scratch = std.heap.ArenaAllocator.init(allocator);
+        defer scratch.deinit();
+        _ = @import("../../project/steam_settings.zig").read(scratch.allocator(), input) catch |err| if (err == error.OutOfMemory) return err;
+    }
     if (problem) |found| {
         std.debug.print("\nfuzz oracle: project.json: diagnose says {s}\n", .{found.message});
         return common.oracleRefused("project.json: diagnose refused a manifest parse accepts", input, error.Accepted);
