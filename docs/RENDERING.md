@@ -5759,6 +5759,15 @@ is the same as if every texel asked**, and four things see to that:
 - **Texels count for each other by how far apart their places are** (`PROBE_FAR_REACH`), not by how near they are in the
   picture. Down a tunnel or on a floor seen from low down one texel is metres from the next, and with all of the block the
   tunnel had one light from its mouth to its end.
+  ⚠ But seen from indoors a place that has just come into view asks farther around until it has rays enough of its own
+  (`PROBE_FAR_LACKS`), six times as far, or three times close to something that glows, for about a second. Far down a corridor
+  one row of the floor was farther from the next than that reach: each showed the few rays of its own or, where they said too
+  little, the probes' light from the lit rooms beside it. Round a corner the corridor came into view with stripes and white
+  spots, for a quarter of a second. Not in a still picture, which has rays enough at once, and not seen from outdoors: a lit
+  garage was a little darker behind every post. Not for longer than that second either: beside a torch light is forgotten so
+  fast while one moves that rays are few all the time, and the walls there were too dark for good. Nor where a light has just
+  leapt: few rays are left there too, but of a place that is in view, and the light behind a door that opened was spread over
+  the dark beside it and came up later.
 - **Where one lit window or garage lights a place the probes are believed longer** (`PROBE_FAR_LIT_ENOUGH`). One ray in
   a hundred finds that light, and until one has, all are too dark alike: what a post had just uncovered of a wall at night
   was a dark patch. So rays that find less than the probes have need eight times as many to say so. The probes tell where
@@ -5766,6 +5775,13 @@ is the same as if every texel asked**, and four things see to that:
   good enough for it. ⚠ Not by day: there light comes from everywhere and a few rays are right, and what came into view
   while one turned had too much of the light of the sunny street, which the probes gave it. Nor where rays find a
   tenth of it and less (`PROBE_FAR_LIT_LESS`): the side of a post that turns away from the garage is dark.
+  ⚠ Nor beyond what the same surface has beside it (`probe_far_beside_it`), by the nearest place in its row that knows its light,
+  also on the other side of what stands before it. The probes have the garage's light behind its back wall too, and the strip of
+  that dark wall a post had just uncovered was as light as the garage for a picture, and had light dabs for eight more. It can only
+  get darker by that, and only until rays of its own find more. So the one beside it has to know more than it does, four times as many
+  rays: a strip of a house in the light of a garage was black as long as others that had just come into view hadn't found that
+  garage yet. And it is a metre off at most, where the same probes are wrong in the same way: the fronts of all houses in a street
+  are one plane.
 - **While one runs, rays go on by themselves in such a place** (`probe_far_runs`, `PROBE_FAR_ITSELF`), and a find counts in
   full. The probes ahead are new then and take seconds to have all of that light, so what rays had from them at the third
   thing was too little, and a wall behind a tree was too dark. Not for who walks or stands: the wall across from a garage
