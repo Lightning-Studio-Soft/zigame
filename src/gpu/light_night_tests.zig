@@ -2059,6 +2059,70 @@ test "light_night: what a post uncovers of the dark wall behind a lit garage is 
     try testing.expect(good);
 }
 
+test "light_night: round the corner of a lit room the dark corridor comes into view without the light of the rooms beside it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Rays told its light, a few for each row of the floor, and where they hadn't yet the probes did, which stand in the lit rooms: for a tenth of
+    // a second it was full of stripes and white spots, 167 or 168 squares in these four pictures.
+    const way = struct {
+        /// Out of the room, and in 24 pictures round the corner of its door.
+        fn from(number: usize) world_renderer.EntityCamera {
+            const before = 58;
+            const turns = 24;
+            const at: f32 = @floatFromInt(number);
+            const reach = turns * 0.05 / (std.math.pi / 2.0);
+            const along = std.math.clamp((at - before) / turns, 0, 1) * std.math.pi / 2.0;
+            const x = if (number <= before) -3.2 + 0.05 * at else -0.3 + 0.4 * reach * @sin(along);
+            const z = -2 - reach * (1 - @cos(along));
+            const looks = std.math.pi / 2.0 - along;
+            var view: world_renderer.EntityCamera = .lookingAt(math.vec3(x, 1.65, z), math.vec3(x + 64 * @sin(looks), 1.5, z - 64 * @cos(looks)));
+            view.fov_y = math.toRadians(60);
+            view.far = 200;
+            return view;
+        }
+    };
+    const begins = 40;
+    const watched = [_]usize{ 70, 71, 72, 73 };
+    const stands: Night = try inWindow(try .corridor(.low));
+    defer stands.live.deinit();
+    stands.live.from = way.from(watched[0]);
+    try stands.live.frames(300);
+    var right: [watched.len][]u8 = @splat(&.{});
+    defer for (right) |picture| allocator.free(picture);
+    for (watched, &right) |number, *picture| {
+        stands.live.from = way.from(number);
+        try stands.live.frames(120);
+        picture.* = try stands.live.shown();
+    }
+    var good = true;
+    for ([_]u16{ 0, 83, 166 }) |turned| {
+        const corridor: Night = try inWindow(try .corridor(.low));
+        defer corridor.live.deinit();
+        const live = corridor.live;
+        live.renderer.bounced.turned = turned;
+        live.from = way.from(begins);
+        try live.frames(400);
+        var light: usize = 0;
+        for (begins + 1..watched[watched.len - 1] + 1) |number| {
+            live.from = way.from(number);
+            try live.frames(1);
+            const index = std.mem.indexOfScalar(usize, &watched, number) orelse continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            var here: usize = 0;
+            for (0..window[1] / 8) |row| for (0..window[0] / 8) |column| {
+                const has, const should = .{ lightIn(picture, window[0], .{ column * 8, column * 8 + 8 }, .{ row * 8, row * 8 + 8 }), lightIn(right[index], window[0], .{ column * 8, column * 8 + 8 }, .{ row * 8, row * 8 + 8 }) };
+                here += @intFromBool(should <= 60 and has - should > 30);
+            };
+            lab.say("round the corner into a dark corridor, picture {d}, turned {d}: {d} dark squares are too light\n", .{ number, turned, here });
+            light += here;
+        }
+        if (light <= 100) continue;
+        std.debug.print("round the corner into a dark corridor, turned {d}: {d} dark squares are more than 30 of 255 too light in four pictures, 100 may\n", .{ turned, light });
+        good = false;
+    }
+    try testing.expect(good);
+}
+
 test "light_night: what a post uncovers of a wall that a garage lights is as light at once as where somebody stands" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // What has just come into view is no lighter than the same surface right beside it. Said by others that were new as well it left a lit strip of a

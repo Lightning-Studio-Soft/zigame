@@ -5759,6 +5759,15 @@ is the same as if every texel asked**, and four things see to that:
 - **Texels count for each other by how far apart their places are** (`PROBE_FAR_REACH`), not by how near they are in the
   picture. Down a tunnel or on a floor seen from low down one texel is metres from the next, and with all of the block the
   tunnel had one light from its mouth to its end.
+  ⚠ But seen from indoors a place that has just come into view asks farther around until it has rays enough of its own
+  (`PROBE_FAR_LACKS`), six times as far, or three times close to something that glows, for about a second. Far down a corridor
+  one row of the floor was farther from the next than that reach: each showed the few rays of its own or, where they said too
+  little, the probes' light from the lit rooms beside it. Round a corner the corridor came into view with stripes and white
+  spots, for a quarter of a second. Not in a still picture, which has rays enough at once, and not seen from outdoors: a lit
+  garage was a little darker behind every post. Not for longer than that second either: beside a torch light is forgotten so
+  fast while one moves that rays are few all the time, and the walls there were too dark for good. Nor where a light has just
+  leapt: few rays are left there too, but of a place that is in view, and the light behind a door that opened was spread over
+  the dark beside it and came up later.
 - **Where one lit window or garage lights a place the probes are believed longer** (`PROBE_FAR_LIT_ENOUGH`). One ray in
   a hundred finds that light, and until one has, all are too dark alike: what a post had just uncovered of a wall at night
   was a dark patch. So rays that find less than the probes have need eight times as many to say so. The probes tell where
