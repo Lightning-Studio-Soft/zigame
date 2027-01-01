@@ -183,6 +183,58 @@ if setup fails. A second close does nothing.
 `net_status` prints `provider:42` for a local handle. It is neither an account number
 nor an address another process can use. No handle travels in the channel header.
 
+### Optional Steam runtime
+
+Desktop downloads and source builds include the Steam loader by default.
+Only a trusted game with a Steam App ID running in its own window can start
+Steam. Without that setting the player never looks for the runtime. To omit
+the loader from a source build, pass `-Dsteam=false`. The browser always
+runs without it. Desktop support covers startup, callbacks and the local
+player's identity. Invites and relayed matches are separate features.
+
+1. The game maker accepts Valve's [SDK access agreement](https://partner.steamgames.com/documentation/sdk_access_agreement)
+   and downloads the [Steamworks SDK](https://partner.steamgames.com/doc/sdk).
+   Keep it outside the engine. Check your own distribution terms and the
+   [licences of your dependencies](https://partner.steamgames.com/doc/sdk/uploading/distributing_opensource).
+2. Supply only the matching runtime from `redistributable_bin` with your game.
+   Use `steam_api64.dll` (32-bit Windows uses `steam_api.dll`), `libsteam_api.so`
+   or `libsteam_api.dylib`. The loader needs InitFlat and User 023, Friends 018
+   and either Utils 011 (SDK 1.65) or Utils 010 (SDKs 1.63 and 1.64).
+   It looks for those exports, newest first, before starting and checks the
+   App ID afterwards. No SDK file is in zigame or downloaded by the build.
+3. Add `"steam": {"app_id": 12345, "directory": "runtime"}` to `project.json`.
+   Use your own App ID and put the library in that folder inside the project.
+   Use forward slashes. `zigame build` copies that folder with the project.
+   If you omit `directory`, put the library beside the executable after
+   each build, before signing the game. Changing a signed Mac app breaks
+   its signature. The player never searches system directories for Steam.
+4. Run a trusted game in its own window. Prefer launching through Steam.
+   The player starts Steam before creating the graphics device so the
+   [overlay](https://partner.steamgames.com/doc/features/overlay) can attach. For
+   a direct launch the player supplies missing SteamAppId and SteamGameId
+   environment values during initialization. Valve also describes a development
+   fallback, [steam_appid.txt](https://partner.steamgames.com/doc/sdk/api).
+   Never ship that file.
+
+The window runs callbacks once per frame and shuts down Steam on exit. After
+initialization is attempted the library stays loaded until the process exits.
+A missing or incompatible runtime gives one log line and the game continues
+offline. Scripts can read the startup result
+without trying to connect. Every build provides the same query, including
+the browser. Keep account data out of the simulation and logs.
+
+```lua
+local steam = zigame.steam.player()
+if steam.ready then
+    -- steam.name and steam.id (a decimal string) belong to this player.
+else
+    -- steam.reason explains why this session is offline.
+end
+```
+
+Run `tools/zig build test:core -Dtest-filter=steam_tests` to test the loader
+with a fake library. Tests, `zigame check` and headless runs never start Steam.
+
 ## Channels
 
 `channel.Channel` is one peer link. Every packet carries a 24-byte header — magic `ZGNT`,

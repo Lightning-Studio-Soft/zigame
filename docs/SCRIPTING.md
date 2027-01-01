@@ -2016,6 +2016,16 @@ character: both halves of a split screen draw the same.
 | `zigame.tilemap.world_to_cell(entity, {x, y, z})` | `{col, row}` under a world point, or `nil` |
 | `zigame.tilemap.cell_to_world(entity, col, row)` | the world position of a cell, or `nil` |
 
+## Steam player
+
+Desktop builds include the [Steam loader](NETWORKING.md#optional-steam-runtime)
+by default. Only a trusted game with a Steam App ID can start it. The query
+works in every build. In the browser the reason is `Steam is not available in a browser`.
+
+| Call | Result |
+| --- | --- |
+| `zigame.steam.player()` | The local player as `{ready = true, id = "...", name = "..."}`, or `{ready = false, reason = "..."}` when offline. Keep the decimal ID as a string. |
+
 ## Playing over the network
 
 Two players on one network connection, and what a script may ask; the models, the rows that host

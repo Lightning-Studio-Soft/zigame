@@ -22,6 +22,7 @@ tools/zig build                 # engine lib + zig-out/bin/zigame (+ game-templa
 tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release   # the zigame to play a game in or hand to a person:
                                 # a Debug editor's UI costs 6-8x and its played game reads as laggy
 tools/zig build zigame -Doptimize=ReleaseFast --prefix zig-out-release   # zigame alone, without game-template: half the time and memory
+tools/zig build zigame -Dsteam=false -Doptimize=ReleaseFast  # omit the desktop Steam loader (docs/NETWORKING.md)
 tools/zig build run -- <args>   # run zigame; no args = the editor when the cwd is a project
 tools/zig build test            # unit tests — core only, no C deps, fast (CI)
 tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also builds the browser

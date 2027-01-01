@@ -475,6 +475,12 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     pushReadOnlyProxy(lua);
     lua.setField(-2, "crowd");
 
+    // The same query works offline, including in a browser.
+    lua.newTable();
+    setFn(lua, "player", luaSteamPlayer);
+    pushReadOnlyProxy(lua);
+    lua.setField(-2, "steam");
+
     // Live multiplayer session queries, custom messages/RPCs, and in-game host/join/leave.
     lua.newTable();
     setFn(lua, "is_networked", luaNetIsNetworked);
@@ -5661,6 +5667,36 @@ fn luaNetState(lua: *Lua) i32 {
 fn luaNetNote(lua: *Lua) i32 {
     const note = netInfoOf(ScriptRuntime.fromState(lua)).note;
     if (note.len == 0) lua.pushNil() else _ = lua.pushString(note);
+    return 1;
+}
+
+fn luaSteamPlayer(lua: *Lua) i32 {
+    if (comptime !@import("../project/steam_settings.zig").enabled) {
+        lua.createTable(0, 2);
+        lua.pushBoolean(false);
+        lua.setField(-2, "ready");
+        _ = lua.pushString(if (@import("builtin").cpu.arch.isWasm()) "Steam is not available in a browser" else "This build has no Steam runtime support");
+        lua.setField(-2, "reason");
+        return 1;
+    }
+    const info = ScriptRuntime.fromState(lua).steam_info;
+    lua.createTable(0, 4);
+    lua.pushBoolean(info != null and info.?.reason == null);
+    lua.setField(-2, "ready");
+    if (info) |current| {
+        if (current.reason) |reason| {
+            _ = lua.pushString(reason);
+            lua.setField(-2, "reason");
+        } else {
+            _ = lua.pushString(current.id[0..current.id_len]);
+            lua.setField(-2, "id");
+            _ = lua.pushString(current.name[0..current.name_len]);
+            lua.setField(-2, "name");
+        }
+    } else {
+        _ = lua.pushString("Steam is inactive in this session");
+        lua.setField(-2, "reason");
+    }
     return 1;
 }
 

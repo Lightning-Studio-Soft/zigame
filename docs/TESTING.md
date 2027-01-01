@@ -3502,10 +3502,11 @@ was in.
 **The checks of each system.** `linux checks` builds zigame and runs **`zigame test`** for every
 template and example, the Phase 13 gate and a determinism check that replays the platformer twice and
 diffs the per-frame digests (`tools/ci/harness.sh`). It builds `zigame-server` too (`zig build server`),
-which fails when one of its commands reaches graphics code. Two compile checks stand in for the systems a
-pull request does not run on: `zig build check -Dtarget=x86_64-windows-gnu`, zigame's code for
-Windows as far as the compiler's errors go, and `zig build mac-check`, the core tier's tests compiled
-and linked for macOS. At night it adds `zig build test:rest` and the benches (`tools/ci/bench.sh`: the
+which fails when one of its commands reaches graphics code. On Linux `zig build check -Dsteam=false`
+also checks a build without the Steam loader. Two compile checks cover other systems.
+`zig build check -Dtarget=x86_64-windows-gnu` checks the Windows player with the loader included.
+`zig build mac-check` compiles and links the core tier's tests for macOS.
+At night it adds `zig build test:rest` and the benches (`tools/ci/bench.sh`: the
 counts and the report's shape gate, three timed samples are printed, then the same for the scale
 scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and `windows checks` and
 `macos checks` do the same there. `CI` being set turns frame budgets into measurements.

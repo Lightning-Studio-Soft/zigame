@@ -172,7 +172,7 @@ pub fn scanAs(allocator: Allocator, io: std.Io, root: []const u8, person: ?[]con
     try builder.antigravitySettings();
     try builder.nativeCode();
     try builder.projectTools();
-    try builder.packages();
+    try builder.manifestItems();
 
     std.mem.sort(Item, builder.items.items, {}, byKind);
     report.items = builder.items.items;
@@ -755,12 +755,24 @@ const Builder = struct {
         }
     }
 
-    fn packages(self: *Builder) Allocator.Error!void {
+    fn manifestItems(self: *Builder) Allocator.Error!void {
         const file = "project.json";
         const bytes = self.dir.readFileAlloc(self.io, file, self.arena, .limited(max_file_bytes)) catch return;
         const today = @import("manifest.zig").today(self.arena, bytes) catch bytes;
         const value = std.json.parseFromSliceLeaky(std.json.Value, self.arena, today, .{}) catch return;
         if (value != .object) return;
+        const steam = @import("steam_settings.zig");
+        if (comptime steam.enabled) {
+            if (steam.settings(self.arena, value) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => null,
+            }) |config| {
+                const path = config.path orelse steam.file_name;
+                const hash = if (config.path) |rel| hashFile(self.io, self.dir, rel) else @as([32]u8, @splat(0));
+                const hex = std.fmt.bytesToHex(hash, .lower);
+                try self.add(.native_code, file, "Steam for app {d} loads {s} when the game runs", .{ config.app_id, shorten(path) }, try self.keyOf("steam:{d}:{s}:{s}", .{ config.app_id, path, &hex }));
+            }
+        }
         const list = value.object.get("packages") orelse return;
         if (list != .array) return;
         for (list.array.items) |entry| {

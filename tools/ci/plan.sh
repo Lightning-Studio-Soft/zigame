@@ -86,6 +86,7 @@ src/editor/pane_test_harness_scan_tests.zig
 src/gpu/picture_rule_scan_tests.zig
 src/gpu/shared_device_scan_tests.zig
 src/gpu/submit_scan_tests.zig
+src/native/steam_scan_tests.zig
 src/runtime/frame_steps_story_tests.zig
 src/test_reachability_tests.zig
 src/util/blocking_io_tests.zig

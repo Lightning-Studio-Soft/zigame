@@ -426,3 +426,34 @@ test "a headless run takes a step a turn, whatever speed the game asks for: a ga
         try std.testing.expectApproxEqAbs(30, @as(f64, @floatFromInt(summary.steps)), 1);
     }
 }
+
+test "a headless run of a trusted game leaves Steam alone even with an App ID and library" {
+    const steam = @import("../native/steam.zig");
+    if (comptime !steam.enabled) return error.SkipZigTest;
+    steam.Probe.attempts = 0;
+    defer steam.Probe.attempts = 0;
+    var game = try Game.init();
+    defer game.deinit();
+    sdl_keys.poll_gamepads = false;
+    defer sdl_keys.poll_gamepads = true;
+    const relative = "runtime/" ++ @import("../project/steam_settings.zig").file_name;
+    try game.session.project.setManifestKey(allocator, "steam", "{\"app_id\":12345,\"directory\":\"runtime\"}");
+    try game.session.project.writeFile(relative, @embedFile("steam_fixture"));
+    try expect(game.session.trusted);
+    _ = try standalone.runSession(game.session, .{ .allocator = allocator, .io = std.testing.io, .project_dir = game.root, .headless = true, .seconds = 0.2 });
+    try std.testing.expectEqual(0, steam.Probe.attempts);
+    try expect(!game.session.interactive_play);
+
+    // The normal entry records an attempt without opening even a working fixture.
+    game.session.interactive_play = true;
+    var client = steam.Client{};
+    defer {
+        client.stop(game.session);
+        if (client.lib) |*lib| lib.close();
+    }
+    client.start(game.session);
+    try std.testing.expectEqual(1, steam.Probe.attempts);
+    try expect(client.lib == null);
+    client.startFixture(game.session);
+    try expect(client.info.reason == null);
+}
