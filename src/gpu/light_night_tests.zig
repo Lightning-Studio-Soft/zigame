@@ -19,6 +19,9 @@ const probes_tests = @import("light_probes_tests.zig");
 const lab = support.lab;
 const light_probes = @import("light_probes.zig");
 const shelf = @import("light_shelf_tests.zig");
+const pipeline_share = @import("pipeline_share.zig");
+const submit = @import("submit.zig");
+const trace_pass = @import("trace_pass.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -1872,3 +1875,112 @@ const Closed = struct {
         return sum;
     }
 };
+
+/// What the rays of each texel that asks have found, as the last picture left it: the light, and in the fourth lane with how many rays and how
+/// long ago (`probe_far_said` in light_far_view.wgsl). The caller owns it.
+fn findsOf(live: *Live, sides: *[2]u32) ![][4]f32 {
+    const device = try headless.sharedDevice();
+    const known = &live.renderer.light_picture.?.known[0];
+    const kept = known.kept[known.turn].?;
+    sides.* = kept.sides;
+    const layout = trace_pass.bindGroupLayout(device.device, "night_finds", &.{
+        trace_pass.textureEntry(0, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_UnfilterableFloat),
+        compute.storageBufferEntry(1, false),
+    });
+    defer pipeline_share.releaseBindGroupLayout(layout);
+    const reader = trace_pass.pipeline(device.device, "night_finds",
+        \\@group(0) @binding(0) var finds: texture_2d<f32>;
+        \\@group(0) @binding(1) var<storage, read_write> told: array<vec4<f32>>;
+        \\@compute @workgroup_size(8, 8)
+        \\fn cs_finds(@builtin(global_invocation_id) id: vec3<u32>) {
+        \\    let sides = textureDimensions(finds);
+        \\    if (all(id.xy < sides)) { told[id.y * sides.x + id.x] = textureLoad(finds, id.xy, 0); }
+        \\}
+    , "cs_finds", &.{layout}, &.{});
+    defer pipeline_share.releaseComputePipeline(reader);
+    const count: usize = kept.sides[0] * kept.sides[1];
+    const told = compute.createStorageBuffer(device.device, "night_finds", count * 16);
+    defer trace_pass.dropBuffer(told);
+    const group = trace_pass.bindGroup(device.device, "night_finds", layout, &.{ trace_pass.viewEntry(0, kept.made.view), trace_pass.bufferEntry(1, told, 0, count * 16) });
+    defer wgpu.wgpuBindGroupRelease(group);
+    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = trace_pass.text("night_finds") });
+    const pass = trace_pass.begin(encoder, "night_finds");
+    wgpu.wgpuComputePassEncoderSetPipeline(pass, reader);
+    wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+    wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, (kept.sides[0] + 7) / 8, (kept.sides[1] + 7) / 8, 1);
+    trace_pass.end(pass);
+    submit.submitEncoder(device.queue, encoder, "night_finds");
+    return support.readBuffer(allocator, [4]f32, device, told, count);
+}
+
+test "light_night: what a ray has found goes on in one texel alone while somebody runs" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Two beside each other had the same finds, to the last bit: 481 pairs of 27,992 at `low`, and a lucky find counted twice by that. What is left is
+    // no copy: two rays that end on one wall in the moonlight bring the same, a few pairs in all these pictures.
+    for ([_]Quality{ .low, .medium, .high }) |quality| {
+        const street: Night = try .street(quality);
+        defer street.live.deinit();
+        const live = street.live;
+        live.from = Night.from(-3);
+        try live.frames(40);
+        var have: usize = 0;
+        var shared: usize = 0;
+        for (1..25) |number| {
+            live.from = Night.from(street.place(-3, number));
+            try live.frames(1);
+            var sides: [2]u32 = undefined;
+            const finds = try findsOf(live, &sides);
+            defer allocator.free(finds);
+            for (finds, 0..) |find, at| {
+                // With 33 it is no find of a ray, but what the probes say (`PROBE_FAR_PROBES`).
+                const rays = @floor(find[3] / 32);
+                if (rays < 1 or rays > 32 or find[0] + find[1] + find[2] <= 0) continue;
+                have += 1;
+                const column = at % sides[0];
+                const below = at + sides[0];
+                if (column + 1 < sides[0] and std.meta.eql(find, finds[at + 1])) shared += 1;
+                if (below >= finds.len) continue;
+                for (finds[below - @intFromBool(column > 0) .. below + 1 + @intFromBool(column + 1 < sides[0])]) |other| shared += @intFromBool(std.meta.eql(find, other));
+            }
+        }
+        lab.say("finds that two texels have while somebody runs, {t}: {d} of {d}\n", .{ quality, shared, have });
+        errdefer std.debug.print("finds that two texels have while somebody runs, {t}: {d} of {d}\n", .{ quality, shared, have });
+        try testing.expect(have > 5000);
+        try testing.expect(shared * 1000 < have);
+    }
+}
+
+test "light_night: the outer wall of a lit garage stays dark all the time somebody runs towards it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // One ray in very many gets into the gap between the lamp of the garage across the street and its ceiling. Counted twice it made the strip
+    // under the eaves as light as the garage's inside for a tenth of a second: 191 and 146 from the first two of these starts. For who stands
+    // there the wall has 16 and a post before it 33, and no start without such a find had more than 36.
+    // Which starts have such a find hangs on every ray before it, so after another change to the rays these three may be dark with the fault
+    // there as well. What guards against it is the count of shared finds above; this is how it looks.
+    var good = true;
+    for (0..3) |later| {
+        const street: Night = try .street(.low);
+        defer street.live.deinit();
+        const live = street.live;
+        live.renderer.bounced.turned = @intCast(83 * later);
+        live.from = Night.from(-3);
+        // ⚠ Not a picture more or less: which ray goes where follows from how many there were.
+        if (later > 0) try live.frames(later);
+        try live.frames(400);
+        for (1..61) |number| {
+            live.from = Night.from(street.place(-3, number));
+            try live.frames(1);
+            if (number < 30) continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            for ([_][3]f32{ .{ -6.9, 2.95, -26 }, .{ -6.4, 2.95, -26 }, .{ -6.9, 2.4, -26 }, .{ -6.4, 2.4, -26 }, .{ -6.9, 1.6, -26 }, .{ -6.4, 1.6, -26 } }) |spot| {
+                const light = Night.patchOf(live.from, picture, spot);
+                if (number % 10 == 0 or light >= 50) lab.say("the garage's wall at {d:.1} {d:.1}, start {d}, picture {d}: {d:.1}\n", .{ spot[0], spot[1], later, number, light });
+                if (light < 50) continue;
+                std.debug.print("the garage's wall at {d:.1} {d:.1}, start {d}, picture {d}: {d:.1} of 255\n", .{ spot[0], spot[1], later, number, light });
+                good = false;
+            }
+        }
+    }
+    try testing.expect(good);
+}

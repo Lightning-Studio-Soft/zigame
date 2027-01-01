@@ -5734,6 +5734,16 @@ is the same as if every texel asked**, and four things see to that:
   some pictures. A post's edge that comes into view lies on the same surface as the post, so what counts is how many texels
   of that surface have rays in this very picture. The gathering knows that, and the light's signs tell it how much would be
   left without the two (`probe_far_with_left`).
+- ⚠ **A find counts once** (`probe_far_goes_on`). A lucky one is held down only as long as it is one: where few rays are known yet,
+  a second one is believed (`PROBE_FAR_PAIR`). One ray in very many gets into the gap between a lamp and its ceiling across the street,
+  and twice over that made the dark outer wall of a lit garage as light as its inside, for a tenth of a second while one ran. Who comes
+  nearer has more texels on a surface than before, and two of them go back to one, in two ways:
+  - A texel that doesn't ask keeps what its rays found for those around it, and takes that from the nearest texel of the picture before.
+    Two beside each other took the same, up to one texel in eight. So it goes on in the one alone in whose part of the picture its place
+    lies now.
+  - A ray that comes late has the number of the texel that showed the place then, so two send the same one, in one picture or some
+    pictures apart. So only its first way goes by that number, which spreads those of eight by eight texels evenly. All after that goes by
+    the number of the texel it is now, and while somebody moves by the picture as well. Where nobody moves the two are the same.
 - ⚠ **Each texel counts for the rays it had itself**, which `cs_probe_far` puts beside its light. What has just come into
   view sends eight and one that is known a single one. Where the gathering took its own number for all of them, one ray that
   had found nothing counted for eight, and a twig in the light went black for a picture or two.
