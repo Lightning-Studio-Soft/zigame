@@ -5766,6 +5766,13 @@ is the same as if every texel asked**, and four things see to that:
   good enough for it. ⚠ Not by day: there light comes from everywhere and a few rays are right, and what came into view
   while one turned had too much of the light of the sunny street, which the probes gave it. Nor where rays find a
   tenth of it and less (`PROBE_FAR_LIT_LESS`): the side of a post that turns away from the garage is dark.
+  ⚠ Nor beyond what the same surface has beside it (`probe_far_beside_it`), by the nearest place in its row that knows its light,
+  also on the other side of what stands before it. The probes have the garage's light behind its back wall too, and the strip of
+  that dark wall a post had just uncovered was as light as the garage for a picture, and had light dabs for eight more. It can only
+  get darker by that, and only until rays of its own find more. So the one beside it has to know more than it does, four times as many
+  rays: a strip of a house in the light of a garage was black as long as others that had just come into view hadn't found that
+  garage yet. And it is a metre off at most, where the same probes are wrong in the same way: the fronts of all houses in a street
+  are one plane.
 - **While one runs, rays go on by themselves in such a place** (`probe_far_runs`, `PROBE_FAR_ITSELF`), and a find counts in
   full. The probes ahead are new then and take seconds to have all of that light, so what rays had from them at the third
   thing was too little, and a wall behind a tree was too dark. Not for who walks or stands: the wall across from a garage

@@ -1984,3 +1984,122 @@ test "light_night: the outer wall of a lit garage stays dark all the time somebo
     }
     try testing.expect(good);
 }
+
+/// A place at night in a window as large as most have it. What is far away is a few texels wide in a small one, and nothing of this is seen there.
+const window = [2]u32{ 1920, 1080 };
+
+fn inWindow(night: Night) !Night {
+    errdefer night.live.deinit();
+    const device = try headless.sharedDevice();
+    const target = try world_renderer.ColorTarget.create(device.device, window[0], window[1]);
+    night.live.target.deinit();
+    night.live.target = target;
+    return night;
+}
+
+/// How light a part of such a picture is on average, of 255: from the first two of these columns and rows to before the others.
+fn lightIn(picture: []const u8, across: usize, columns: [2]usize, rows: [2]usize) f64 {
+    var light: f64 = 0;
+    for (rows[0]..rows[1]) |row| for (picture[(row * across + columns[0]) * 4 .. (row * across + columns[1]) * 4], 0..) |lane, at| {
+        if (at % 4 != 3) light += @floatFromInt(lane);
+    };
+    return light / @as(f64, @floatFromInt((columns[1] - columns[0]) * (rows[1] - rows[0]) * 3));
+}
+
+test "light_night: what a post uncovers of the dark wall behind a lit garage is dark at once" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // The probes have the garage's light on the other side of its back wall too. Believed until enough rays said something else, they had the strip
+    // beside the post as light as the garage for a picture, and then light dabs on it for eight more: 83 to 116 of 255 over what is there.
+    const watched = [_]usize{ 55, 56, 57, 58 };
+    const stands: Night = try inWindow(try .street(.low));
+    defer stands.live.deinit();
+    stands.live.from = Night.from(stands.place(-3, watched[0]));
+    try stands.live.frames(300);
+    var right: [watched.len][]u8 = @splat(&.{});
+    defer for (right) |picture| allocator.free(picture);
+    for (watched, &right) |number, *picture| {
+        stands.live.from = Night.from(stands.place(-3, number));
+        try stands.live.frames(120);
+        picture.* = try stands.live.shown();
+    }
+    var good = true;
+    for ([_]u16{ 0, 83, 166 }) |turned| {
+        const street: Night = try inWindow(try .street(.low));
+        defer street.live.deinit();
+        const live = street.live;
+        live.renderer.bounced.turned = turned;
+        live.from = Night.from(-3);
+        try live.frames(400);
+        for (1..watched[watched.len - 1] + 1) |number| {
+            live.from = Night.from(street.place(-3, number));
+            try live.frames(1);
+            const index = std.mem.indexOfScalar(usize, &watched, number) orelse continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            // From the corner of the house before it to the post, in the picture's columns: it gets wider by four pixels in each.
+            const scale = window[1] / 2 / @tan(math.toRadians(25.0));
+            const at = -street.place(-3, number);
+            const strip = [2]usize{ @ceil(window[0] / 2 + scale * 6 / (26 - at)), @floor(window[0] / 2 + scale * 2.97 / (18.03 - at)) };
+            var most: f64 = -255;
+            var where: usize = 0;
+            for (0..50) |step| {
+                const rows = [2]usize{ 240 + step * 8, 248 + step * 8 };
+                const over = lightIn(picture, window[0], strip, rows) - lightIn(right[index], window[0], strip, rows);
+                if (over > most) where = rows[0];
+                most = @max(most, over);
+            }
+            const said = "the dark wall beside a post, columns {d} to {d}, picture {d}, turned {d}: {d:.0} of 255 too light at row {d}\n";
+            const values = .{ strip[0], strip[1], number, turned, most, where };
+            lab.say(said, values);
+            if (most < 50) continue;
+            std.debug.print(said, values);
+            good = false;
+        }
+    }
+    try testing.expect(good);
+}
+
+test "light_night: what a post uncovers of a wall that a garage lights is as light at once as where somebody stands" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // What has just come into view is no lighter than the same surface right beside it. Said by others that were new as well it left a lit strip of a
+    // house black, half as light as it should be. And with its rays shared farther around the edge of a garage's lit floor was too dark by a quarter.
+    const Spot = struct { number: usize, columns: [2]usize, rows: [2]usize, most: f64 };
+    const spots = [_]Spot{ .{ .number = 36, .columns = .{ 128, 132 }, .rows = .{ 56, 72 }, .most = 17 }, .{ .number = 60, .columns = .{ 172, 176 }, .rows = .{ 80, 84 }, .most = 32 } };
+    const stands: Night = try .street(.low);
+    defer stands.live.deinit();
+    stands.live.from = Night.from(stands.place(2, spots[0].number));
+    try stands.live.frames(300);
+    var right: [spots.len]f64 = undefined;
+    for (spots, &right) |spot, *light| {
+        stands.live.from = Night.from(stands.place(2, spot.number));
+        try stands.live.frames(120);
+        const picture = try stands.live.shown();
+        defer allocator.free(picture);
+        light.* = lightIn(picture, width, spot.columns, spot.rows);
+    }
+    var good = true;
+    for ([_]u16{ 0, 1, 83, 166 }) |turned| {
+        const street: Night = try .street(.low);
+        defer street.live.deinit();
+        const live = street.live;
+        live.renderer.bounced.turned = turned;
+        live.from = Night.from(2);
+        try live.frames(400);
+        for (1..spots[spots.len - 1].number + 1) |number| {
+            live.from = Night.from(street.place(2, number));
+            try live.frames(1);
+            for (spots, right) |spot, light| {
+                if (spot.number != number) continue;
+                const picture = try live.shown();
+                defer allocator.free(picture);
+                const has = lightIn(picture, width, spot.columns, spot.rows);
+                const said = "what a post uncovers of something lit, picture {d}, turned {d}: {d:.0} of 255, and {d:.0} where somebody stands\n";
+                lab.say(said, .{ number, turned, has, light });
+                if (light - has <= spot.most) continue;
+                std.debug.print(said, .{ number, turned, has, light });
+                good = false;
+            }
+        }
+    }
+    try testing.expect(good);
+}
