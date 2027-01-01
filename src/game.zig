@@ -270,6 +270,8 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     // the project's Session (`Session.advance`), so a new project never
     // inherits a partial step.
     defer if (project) |live| live.destroy();
+    // The window goes at once, not when a busy card has answered at last.
+    defer if (gpu_device.waitsForCard()) window.hide();
     var sheet: ?Welcome = null;
     defer if (sheet) |*live| {
         live.settings.endQuestions();

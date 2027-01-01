@@ -15,7 +15,7 @@ const log = @import("../util/log.zig").scoped(.gpu);
 /// What a failed `wgpuSurfaceGetCurrentTexture` status means, in words.
 pub fn acquireStatusName(status: u32) []const u8 {
     return switch (status) {
-        wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout => "timeout: no image came back in time, as for a window the compositor is not showing",
+        wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout => "timeout: no image came back in time, as from a graphics card that is busy or for a window the compositor is not showing",
         wgpu.WGPUSurfaceGetCurrentTextureStatus_Outdated => "outdated: the surface no longer matches its configuration",
         wgpu.WGPUSurfaceGetCurrentTextureStatus_Lost => "lost: the surface is gone",
         wgpu.WGPUSurfaceGetCurrentTextureStatus_Error => "error",
@@ -199,6 +199,10 @@ pub const GpuDevice = struct {
     /// one before (`frame_gate`): `resize` at the same size is then nothing
     /// to do, though every host calls it after a frame with no image.
     unseen: bool = false,
+    /// How many frames in a row took no image because none came back in time: the
+    /// graphics card is busy (`waitsForCard`). Always 0 on macOS, where it has
+    /// other reasons.
+    timeouts: u32 = 0,
 
     /// Initialize the full wgpu device stack from an SDL3 window, for the
     /// editor (vsync, dvui's formats).
@@ -361,12 +365,30 @@ pub const GpuDevice = struct {
     /// Resize the surface (call on window resize).
     pub fn resize(self: *GpuDevice, width: u32, height: u32) void {
         if (width == 0 or height == 0) return;
-        if (self.unseen and width == self.width and height == self.height) return;
+        if (width == self.width and height == self.height and (self.unseen or self.waitsForCard())) return;
+        self.timeouts = 0;
         self.width = width;
         self.height = height;
         self.surface_config.width = width;
         self.surface_config.height = height;
         wgpu.wgpuSurfaceConfigure(self.surface, &self.surface_config);
+    }
+
+    /// How many frames a busy card is asked for an image before the surface is
+    /// taken for the cause: half a minute to a minute, as each waits a second,
+    /// or twice that: for our own earlier work, then for the image.
+    pub const patience: u32 = 30;
+
+    /// Whether the last frame took no image because the graphics card is busy.
+    /// `resize` at the same size is then nothing to do: ⚠ setting the surface up
+    /// anew waits for the card with no limit, and the window stood still for as
+    /// long as the card was busy. Asked again, each frame waits for a second or
+    /// two at most, and the window answers in between. A surface that gives nothing
+    /// for that many frames although the card has done all we gave it is set up
+    /// anew.
+    pub fn waitsForCard(self: *const GpuDevice) bool {
+        if (self.timeouts == 0) return false;
+        return self.timeouts <= patience or wgpu.wgpuDevicePoll(self.device, @intFromBool(false), null) == 0;
     }
 
     /// Get the current surface texture for rendering. **The texture is a
@@ -391,17 +413,23 @@ pub const GpuDevice = struct {
         {
             if (surface_texture.texture) |texture| wgpu.wgpuTextureRelease(texture);
             const status: u32 = @intCast(surface_texture.status);
-            if (status == wgpu.WGPUSurfaceGetCurrentTextureStatus_Occluded) {
-                self.occluded_retry_ns = nowNs() + std.time.ns_per_s;
-            }
-            self.noteNoTexture(status);
+            self.gaveNone(status);
             return null;
         }
         if (self.last_acquire_failure != 0) log.info("the window's surface gives textures again", .{});
         self.last_acquire_failure = 0;
         self.occluded_retry_ns = 0;
+        self.timeouts = 0;
         self.acquired = surface_texture.texture;
         return surface_texture;
+    }
+
+    /// The surface answered `status` in place of an image.
+    pub fn gaveNone(self: *GpuDevice, status: u32) void {
+        if (status == wgpu.WGPUSurfaceGetCurrentTextureStatus_Occluded) self.occluded_retry_ns = nowNs() + std.time.ns_per_s;
+        const late = status == wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout and !@import("builtin").os.tag.isDarwin();
+        self.timeouts = if (late) self.timeouts +| 1 else 0;
+        self.noteNoTexture(status);
     }
 
     /// **macOS: never ask a window nobody can see for a texture.** wgpu-native's

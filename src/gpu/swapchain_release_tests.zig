@@ -60,6 +60,27 @@ test "a frame that never presents gives its image back when the next one is take
     try guard.expectFlat("ten abandoned frames and one presented");
 }
 
+test "a surface at its own size is left alone while the graphics card is busy, and set up anew once an idle card gives it nothing for `patience` frames" {
+    if (comptime @import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
+    sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
+    defer sdl3.quit(.{ .video = true });
+    const handle = sdl3.video.Window.init("zigame busy card test", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
+    defer handle.deinit();
+    var window = window_sdl3.Window{ .handle = handle };
+    var gpu = device_mod.GpuDevice.init(&window) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    const patience = device_mod.GpuDevice.patience;
+    // `resize` forgets the frames without an image when it sets the surface up, and only then.
+    gpu.timeouts = patience;
+    gpu.resize(gpu.width, gpu.height);
+    try std.testing.expectEqual(patience, gpu.timeouts);
+    gpu.resize(gpu.width + 1, gpu.height);
+    try std.testing.expectEqual(0, gpu.timeouts);
+    gpu.timeouts = patience + 1;
+    gpu.resize(gpu.width, gpu.height);
+    try std.testing.expectEqual(0, gpu.timeouts);
+}
+
 test "macOS: a window nobody can see is never asked for a texture, so wgpu-native's per-acquire leak never starts" {
     // wgpu-native's Metal backend leaves one texture object alive for every
     // `Occluded` acquire (an Apple M5, 2026-11-11: +30 over 30 frames of this

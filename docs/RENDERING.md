@@ -132,6 +132,17 @@ each one never released for the life of the process. Every pass ends in
 leaked one of each every frame until 2026-09-26, and `headless.CensusGuard` now counts command
 buffers (docs/TESTING.md).
 
+**A graphics card that is busy is asked again, not given up** (`GpuDevice.waitsForCard`). With a render or another game
+beside it a card can take seconds to give the window its next picture. wgpu waits a second for it and then says `Timeout`
+(zwgpu's `native/README.md`: until our own build of wgpu-native it counted the card as lost, and zigame ended). That frame
+is skipped, the loop goes round to its events, and the next one asks again. ⚠ `resize` at the same size does nothing
+meanwhile, though every host calls it after a frame with no picture: it sets the surface up anew, which waits for the card
+with no limit, and the window stood still and answered nobody. A new size still sets it up at once, so a window whose edge
+is dragged meanwhile does stand still. So does the same size after 30 such frames (half a minute to a minute), if the card
+has done all we gave it by then. A window that is closed meanwhile goes off the screen at once (`standalone.endsLater`),
+and the program ends by itself when the card has answered. ⚠ One that never answers again leaves that program running,
+unseen, until somebody ends it. On macOS none of this applies.
+
 **Its size is the window's own pixels** (`Window.framebufferSize` → `framebufferFor`:
 `SDL_GetWindowSizeInPixels`, on every desktop), which is what the dvui-ds backend draws into
 (`pixelSize`); a display scale is dvui's to apply (`contentScale`), never the swapchain's. On
