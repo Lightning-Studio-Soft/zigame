@@ -10,6 +10,7 @@ const replay_engine = @import("replay_engine.zig");
 const harness = @import("../harness/harness.zig");
 const events = @import("../harness/events.zig");
 const play = @import("upgrade_ops_play.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const engine_start = @import("../package/engine_store_start.zig");
 const store_testing = @import("../package/engine_store_testing.zig");
 const Game = @import("save_on_load_tests.zig").Game;
@@ -40,12 +41,11 @@ pub const Old = struct {
     /// What its environment says of the project's trust and of who plays.
     trust: ?[]const u8 = null,
     plays_itself: ?[]const u8 = null,
-    /// It plays until this is true, or it is stopped; at most `longest_ms`.
+    /// It plays until this is true, or it is stopped, which closing the session does too. However long that takes: a test on a slow machine
+    /// counts frames meanwhile.
     hold: ?*std.atomic.Value(bool) = null,
     playing: std.atomic.Value(bool) = .init(false),
     stopped: std.atomic.Value(bool) = .init(false),
-
-    const longest_ms = 3000;
 
     fn runner(self: *Old) play.Runner {
         return .{ .context = self, .runFn = run };
@@ -58,8 +58,9 @@ pub const Old = struct {
         _ = self.calls.fetchAdd(1, .acq_rel);
         if (self.hold) |go_on| {
             self.playing.store(true, .release);
-            var waited: usize = 0;
-            while (!go_on.load(.acquire) and waited < longest_ms) : (waited += 1) {
+            var patience: Patience = .start(io, "the old version to be let go");
+            while (!go_on.load(.acquire)) {
+                _ = patience.due();
                 if (stop) |flag| if (flag.load(.acquire)) {
                     self.stopped.store(true, .release);
                     return .{ .ok = false, .problem = "stopped" };
