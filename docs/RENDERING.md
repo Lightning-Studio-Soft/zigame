@@ -5380,8 +5380,9 @@ light_few_shows              the last of those once more for the few that have t
   with it bring it or end it. By the code `clear` is never 0 where a probe has a weight, so that says who lost it, and
   such a texel goes on that list. Since the shader asks that, the M5 has lost none: the list is the net for the next
   change. In `gpu/light_night_tests.zig` a Mac draws a room at rest a thousand times beside other work and holds every
-  picture to the last bit. That sees any number lost in the passes of such a picture, also another one. It doesn't see the
-  far rays, the probes' learning, toon, air, or other Apple chips.
+  picture to the last bit. It has to run alone there (`-Dtest-filter=at_rest`), or it can miss one. That sees any number
+  lost in the passes of such a picture, also another one. It doesn't see the far rays, the probes' learning, toon, air, or
+  other Apple chips.
 - **What is far away has light of its own** (`light_far`, `shaders/light_far.wgsl`), below.
 - **What stands close by is in the mirror first** (`probe_open_mirror`). Six looks along the reflection, up
   to 1.5 m, say how much of the narrow cone is free, and the texels of a surface share what they find. The

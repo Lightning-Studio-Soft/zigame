@@ -624,7 +624,7 @@ const Company = struct {
     }
 };
 
-test "light_night: a room where nothing moves is the same picture to the last bit, hundreds of times over" {
+test "light_night: at_rest: a room where nothing moves is the same picture to the last bit, hundreds of times over" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     const device = try headless.sharedDevice();
     const place: Night = try .room(.high);
@@ -647,8 +647,10 @@ test "light_night: a room where nothing moves is the same picture to the last bi
         usual = @max(usual, try askedOnceMore(counted));
     }
     // ⚠ While other programs use the card an Apple M5 lost a number for thirty-two texels at once (`clear` in light_probes.wgsl), in about one picture of two
-    // hundred, and up to four dark dots stood in the room for it. Alone it lost none in a thousand pictures, so the card gets company here. So many
-    // pictures miss it less than once in a thousand times: 6 to 11 such groups were lost in each of nine runs. Nobody has seen it on another card.
+    // hundred, and up to four dark dots stood in the room for it. Alone it lost none in a thousand pictures, so the card gets company here: 6 to 11
+    // such groups were lost in each of nine runs, and so many pictures miss it less than once in a thousand times. But only if nothing else draws: beside
+    // two more tests they were 5 at most in 1500 pictures, and one run of six lost none. So a Mac has to run this one alone as well
+    // (`-Dtest-filter=at_rest`). Nobody has seen it on another card.
     var company: Company = try .begin();
     defer company.deinit();
     const pictures: usize = if (builtin.os.tag == .macos) 1000 else 60;
