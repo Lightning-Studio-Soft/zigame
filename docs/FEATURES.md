@@ -835,7 +835,7 @@ A project of another engine does not open here. Its models, pictures, sounds and
 
 ### Something is wrong with zigame itself
 
-No window, or a black picture: often the graphics driver is too old, so install the newest one (on Linux, one with Vulkan). No sound: a game is silent until it plays, and Settings → Audio has its volumes. Windows warns about the download, as it is not signed: choose More info, then Run anyway; a PC with Smart App Control on refuses it. A Mac calls it damaged: download it again. Worse after an update: Settings → Updates goes back, and no update touches a project. Ctrl+\` opens the log; started in a terminal, zigame writes it there. The rest goes to https://github.com/Lightning-Studio-Soft/zigame/issues. [Read more](PACKAGING.md#the-editors-downloads)
+No window, or a black picture: often the graphics driver is too old, so install the newest one (on Linux, one with Vulkan). No sound: a game is silent until it plays, and Settings → Audio has its volumes. Windows may warn about a new download: choose More info, then Run anyway; a PC with Smart App Control on refuses an unsigned one. A Mac calls it damaged: download it again. Worse after an update: Settings → Updates goes back, and no update touches a project. Ctrl+\` opens the log; started in a terminal, zigame writes it there. The rest goes to https://github.com/Lightning-Studio-Soft/zigame/issues. [Read more](PACKAGING.md#the-editors-downloads)
 
 ### Report a fault, or ask a person
 

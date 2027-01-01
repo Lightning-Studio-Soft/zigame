@@ -39,7 +39,7 @@ test "setup_report: an agent's name says what it costs, when that was looked up,
     defer computer.deinit();
     const said = try next(&computer, .claude);
     defer testing.allocator.free(said);
-    try expectSaid(said, &.{ "Anthropic", "$20 a month", "Looked up on 23 December 2026", "https://claude.com/pricing", "No administrator is needed", "zigame agent-setup claude install" });
+    try expectSaid(said, &.{ "Anthropic", "$20 a month", "Looked up on 31 December 2026", "https://claude.com/pricing", "No administrator is needed", "zigame agent-setup claude install" });
 }
 
 test "setup_report: an agent asked for by name is what the answer is about, whatever else is there" {
