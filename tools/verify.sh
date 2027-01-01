@@ -6,7 +6,7 @@
 # line per step, and on a failure the failing test names and the build summary — read the log for
 # the rest. Exit 0 only when every step passed.
 #
-#   (default)  fmt, web-check, web-test, mac-check, test, test:all   (~40 min on a test machine)
+#   (default)  fmt, web-check, web-test, mac-check, test, test:all, on a Mac at-rest   (~40 min on a test machine)
 #   --core     fmt, web-check, test                                    (core tier only, ~10 min)
 #
 # Run it in the background and wait for it; never poll it.
@@ -55,6 +55,10 @@ fi
 step test tools/zig build test
 if [ "$core_only" -eq 0 ]; then
     step test-all tools/zig build test:all
+    # Beside other tests that draw, a Mac can miss the number its card loses (src/gpu/light_night_tests.zig): so that one runs alone too.
+    if [ "$(uname -s)" = Darwin ]; then
+        step at-rest tools/zig build test:engine -Dtest-filter=at_rest -Dtest-jobs=1
+    fi
 fi
 
 if [ "$failed" -eq 0 ]; then echo "verify: all passed (logs in $log_dir)"; else echo "verify: FAILED (logs in $log_dir)"; fi

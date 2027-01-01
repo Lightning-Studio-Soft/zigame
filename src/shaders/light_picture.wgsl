@@ -908,6 +908,27 @@ fn probe_far_on(at: vec2<i32>, place: vec3<f32>, faces: vec3<f32>) -> bool {
     return line > 0.0 && probe_far_along(dot(probe_open_place(vec2<f32>(probe_far_texel(at) * probe_texel_pixels()), line) - place, faces), length(place)) > 0.0;
 }
 
+// Where the one at `cell` of the picture before showed its surface `line` away, from the eye of then.
+fn probe_far_was(cell: vec2<i32>, line: f32) -> vec3<f32> {
+    let screen = probe_far_view.before.screen;
+    let texel = select(cell.x, 2 * cell.x + (cell.y & 1), screen.z > 0.5);
+    let at = (vec2<f32>(f32(texel), f32(cell.y)) * probe_far_view.before.depths.z + 0.5) / screen.xy;
+    let ray = probe_far_view.before.ray_middle.xyz + probe_far_view.before.ray_across.xyz * (at.x * 2.0 - 1.0) + probe_far_view.before.ray_up.xyz * (1.0 - at.y * 2.0);
+    return select(ray / line, ray + probe_far_view.before.forward.xyz * line, probe_far_view.before.eye.w > 0.5);
+}
+
+// Whether `texel` is the one that goes on with what the one at `cell` of the picture before found: that is the texel whose part of the picture
+// shows its place now, by the measure `probe_far_knew` has the nearest one by. ⚠ Who comes nearer has more texels on a surface than before, and two
+// beside each other took over the same finds. A lucky one is held down as long as it is one (`cs_probe_far_gather`): as two it made the dark wall
+// of a lit garage flash up for a tenth of a second.
+fn probe_far_goes_on(cell: vec2<i32>, texel: vec2<i32>) -> bool {
+    let there = probe_far_was(cell, textureLoad(probe_far_known_before, cell, 0).x) - probe_far_view.moved.xyz;
+    let seen = contact.view_proj * vec4<f32>(there, 1.0);
+    let off = ((seen.xy / max(seen.w, 1.0e-6) * vec2<f32>(0.5, -0.5) + 0.5) * contact.screen.xy - 0.5) / contact.depths.z - vec2<f32>(texel);
+    let half = select(vec2<f32>(0.5), vec2<f32>(1.0, (2.0 - abs(off.x)) / 3.0), probe_every_other());
+    return seen.w > 0.0 && all(off >= -half) && all(off < half);
+}
+
 // One of a row in the picture before, and how much it counts there: nothing where it is of something else.
 struct ProbeFarBefore {
     cell: vec2<i32>,
@@ -924,10 +945,7 @@ fn probe_far_before(x: f32, row: i32, side: i32, there: vec3<f32>, faces: vec3<f
         let line = textureLoad(probe_far_known_before, cell, 0).x;
         // In a row with the floor behind a door is the foot of the wall beside it, a few centimetres above its plane.
         if (line > 0.0 && probe_far_alike(textureLoad(probe_far_tests_before, cell, 0).y, faces)) {
-            let texel = select(cell.x, 2 * cell.x + (row & 1), screen.z > 0.5);
-            let at = (vec2<f32>(f32(texel), f32(row)) * probe_far_view.before.depths.z + 0.5) / screen.xy;
-            let ray = probe_far_view.before.ray_middle.xyz + probe_far_view.before.ray_across.xyz * (at.x * 2.0 - 1.0) + probe_far_view.before.ray_up.xyz * (1.0 - at.y * 2.0);
-            let was = select(ray / line, ray + probe_far_view.before.forward.xyz * line, probe_far_view.before.eye.w > 0.5);
+            let was = probe_far_was(cell, line);
             before.counts = saturate(1.0 - abs(across - f32(cell.x))) * probe_far_along(dot(was - there, faces), length(there));
         }
     }
@@ -1239,7 +1257,10 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
         let said = u32(made.w);
         since = said % PROBE_FAR_AGES + 1u;
         by_probes = said / PROBE_FAR_AGES == u32(PROBE_FAR_PROBES.y);
-        textureStore(probe_made_far, cell, vec4<f32>(made.rgb, probe_far_later(said)));
+        // Where nobody moves it is its own, and nothing found goes nowhere.
+        let stays = all(knew.nearest == cell) && dot(seen.xy - vec2<f32>(texel), seen.xy - vec2<f32>(texel)) < 1.0e-4;
+        let goes_on = said < PROBE_FAR_AGES || by_probes || stays || probe_far_goes_on(knew.nearest, texel);
+        textureStore(probe_made_far, cell, vec4<f32>(made.rgb, probe_far_later(select(said % PROBE_FAR_AGES, said, goes_on))));
     }
     let wide = probe_far_say(select(tells, probe_far_share(contact.eye.xyz + place).x, near_glow > 0.0), length(place), knew.weights <= 0.0);
     // Nothing nearer than the wide grids is past the last one: there it is how unlike the light of the probes around it is, of what a lamp lights.

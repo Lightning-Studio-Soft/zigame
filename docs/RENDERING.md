@@ -5373,6 +5373,16 @@ light_few_shows              the last of those once more for the few that have t
   texel went: `gpu/light_picture_tests.zig` holds both ways side by side, and a list that is full. Of a hundred thousand
   cubes to the horizon 44 of 100 texels ask on at `low`. ⚠ A look added to `probe_light` belongs behind
   `!PROBE_PLAIN` if few texels need it, and has to set that mark in the plain pass.
+- **One that lost its light is asked again as well.** While other programs use the card an Apple M5 loses a number of
+  `light_asks` now and then, for the 32 texels it works out in step: how well a level finds the place (`clear`) was 0, and
+  they were black for a picture, up to four dark dots in a room where nothing moved. Alone it lost none in 1000 pictures.
+  ⚠ It goes by the shape of the compiled shader and not by what its lines mean: some changes that have nothing to do
+  with it bring it or end it. By the code `clear` is never 0 where a probe has a weight, so that says who lost it, and
+  such a texel goes on that list. Since the shader asks that, the M5 has lost none: the list is the net for the next
+  change. In `gpu/light_night_tests.zig` a Mac draws a room at rest a thousand times beside other work and holds every
+  picture to the last bit. It has to run alone there (`-Dtest-filter=at_rest`), or it can miss one. That sees any number
+  lost in the passes of such a picture, also another one. It doesn't see the far rays, the probes' learning, toon, air, or
+  other Apple chips.
 - **What is far away has light of its own** (`light_far`, `shaders/light_far.wgsl`), below.
 - **What stands close by is in the mirror first** (`probe_open_mirror`). Six looks along the reflection, up
   to 1.5 m, say how much of the narrow cone is free, and the texels of a surface share what they find. The
@@ -5724,6 +5734,16 @@ is the same as if every texel asked**, and four things see to that:
   some pictures. A post's edge that comes into view lies on the same surface as the post, so what counts is how many texels
   of that surface have rays in this very picture. The gathering knows that, and the light's signs tell it how much would be
   left without the two (`probe_far_with_left`).
+- ⚠ **A find counts once** (`probe_far_goes_on`). A lucky one is held down only as long as it is one: where few rays are known yet,
+  a second one is believed (`PROBE_FAR_PAIR`). One ray in very many gets into the gap between a lamp and its ceiling across the street,
+  and twice over that made the dark outer wall of a lit garage as light as its inside, for a tenth of a second while one ran. Who comes
+  nearer has more texels on a surface than before, and two of them go back to one, in two ways:
+  - A texel that doesn't ask keeps what its rays found for those around it, and takes that from the nearest texel of the picture before.
+    Two beside each other took the same, up to one texel in eight. So it goes on in the one alone in whose part of the picture its place
+    lies now.
+  - A ray that comes late has the number of the texel that showed the place then, so two send the same one, in one picture or some
+    pictures apart. So only its first way goes by that number, which spreads those of eight by eight texels evenly. All after that goes by
+    the number of the texel it is now, and while somebody moves by the picture as well. Where nobody moves the two are the same.
 - ⚠ **Each texel counts for the rays it had itself**, which `cs_probe_far` puts beside its light. What has just come into
   view sends eight and one that is known a single one. Where the gathering took its own number for all of them, one ray that
   had found nothing counted for eight, and a twig in the light went black for a picture or two.

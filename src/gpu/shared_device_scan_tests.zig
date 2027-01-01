@@ -18,7 +18,8 @@
 //! **What is allowed, and why it is a list rather than a hole.** Two tests own a
 //! device on purpose — the ones whose SUBJECT is ownership (`HeadlessDevice`
 //! taken and given back, `Harness.owns_device`), because nothing else in the
-//! suite would notice if either stopped releasing. Each is one entry in
+//! suite would notice if either stopped releasing. A third draws beside another
+//! program's work, which takes a queue of its own. Each is one entry in
 //! `allowed` with a reason, and the count is EXACT: a second owning site in that
 //! file is a regression, and a vanished one is a fix the list has to record, or
 //! the hole can be reopened for free.
@@ -100,6 +101,13 @@ const allowed = [_]Exception{
         .why = "the OWNING PATH is the subject: production takes it (`SessionRenderer.init` " ++
             "behind `zigame screenshot` and `zigame mcp`), and nothing else in the suite would " ++
             "notice if `HeadlessDevice.deinit` stopped releasing. One per binary is the budget.",
+    },
+    .{
+        .file = "light_night_tests.zig",
+        .kind = .headless_device,
+        .count = 1,
+        .why = "another program on the same card is the subject: an Apple M5 lost a number only beside one, " ++
+            "and only a device of its own has a queue of its own. It is given back before the test ends.",
     },
     .{
         .file = "pane_test_harness_tests.zig",

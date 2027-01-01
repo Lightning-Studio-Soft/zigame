@@ -658,6 +658,11 @@ fn cs_probe_far(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     // and held against that everything went over the picture at rest too, sixteen times as far as it was aside.
     let seen = probe_far_seen(probe_far_place(vec2<i32>(texel), line) + probe_far_view.moved.xyz);
     let went = pack2x16float(select(vec2<f32>(0.0), seen.xy - vec2<f32>(texel), seen.z > 0.0 && all(abs(seen.xy - vec2<f32>(texel)) < vec2<f32>(64.0)) && !whole));
+    // All that follows the first way of a ray goes by the texel it is now, and while somebody moves by this picture. ⚠ Who comes nearer has more
+    // texels on a surface than before, so two of them go back to one, and sent the same ray in one picture or some pictures apart. Both got into
+    // the gap over a lamp, and a lucky find is held down only as long as it is one (`cs_probe_far_gather`). With a chance of its own for each, not
+    // spread over a square as these are, a dark corridor was less steady by a twentieth.
+    let moves = dot(unpack2x16float(went), unpack2x16float(went)) > 1.0e-4;
     // How many rays it sends for each turn, for how many turns, how long ago the last one was and how far they lie apart: in one number,
     // for all of this waits while its rays are on their way, and how many texels a graphics card has side by side goes by that.
     let since_turn = probe_far_since_turn(cell, first, head.z, head.w);
@@ -685,8 +690,10 @@ fn cs_probe_far(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
         let number = (ray % each) * 64u + probe_far_number(had);
         let chances = fract(vec2<f32>((f32(number) + 0.5) / f32(each * 64u), f32(number) * 0.6180339887) + turned);
         let which = fract(f32(number) * vec2<f32>(0.7548776662, 0.5698402910) + turned.yx);
-        let known_from = select(bounces, PROBE_FAR_KNOWN_FROM, probe_far_drawn(number, 126u, turned).x < open);
-        let found = min(probe_far_path(begins, normal, which, chances, stride, number, turned, bounces, known_from, is_close), vec3<f32>(1000.0));
+        let after = (ray % each) * 64u + probe_far_number(cell);
+        let after_turned = probe_far_turned(due.y - ray / each + select(0u, probe_far_view.now.x * 64u, moves), cell);
+        let known_from = select(bounces, PROBE_FAR_KNOWN_FROM, probe_far_drawn(after, 126u, after_turned).x < open);
+        let found = min(probe_far_path(begins, normal, which, chances, stride, after, after_turned, bounces, known_from, is_close), vec3<f32>(1000.0));
         light += found;
         if (dot(found, eyes) > dot(most, eyes)) {
             second = most;

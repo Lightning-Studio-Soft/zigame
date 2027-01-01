@@ -100,7 +100,7 @@ tools/graph plan [--tier core|engine|all] [--shards N] [--weights f] [--budget S
                                 # exit 1, naming it, on a test file no filter finds
 tools/zig fmt build.zig src/ game/ tools/ && tools/zig fmt --check build.zig src/ game/ tools/
 tools/verify.sh [--core]        # the local verification before a push: fmt, web-check, web-test, mac-check, test, test:all,
-                                # one line per step, logs in .zig-cache/verify/; --core runs fmt, web-check and test only
+                                # one line per step, logs in .zig-cache/verify/; on a Mac also the room at rest, alone; --core runs fmt, web-check and test only
 tools/mac/in_session.sh start <name> <log> <command…> | stop <name>   # macOS: run a command inside the logged-in person's graphical session from SSH (a one-shot
                                                # LaunchAgent), where a window can be drawn — docs/TESTING.md
 tools/mac/window_shot.sh <zigame pid> <out.png> [<bar.png>]            # macOS: a picture of that zigame window, cut from a screen capture on the Mac

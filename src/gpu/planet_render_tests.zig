@@ -195,22 +195,26 @@ test "behaviour ground_made_anew: ground whose seed a script changes looks and h
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         defer allocator.free(root);
         var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = false });
-        project.deinit();
+        {
+            // Before it is opened: a file the watcher reports while the game plays is somebody's edit,
+            // and an edit makes the ground anew in every game.
+            defer project.deinit();
+            if (engine) |version| try project.setManifestKey(allocator, "engine", version);
+            if (block) |said| try project.setManifestKey(allocator, behaviour.key, said);
+            try project.writeFile("scripts/season.lua",
+                \\function on_update(self, dt)
+                \\  self.state.ticks = (self.state.ticks or 0) + 1
+                \\  if self.state.ticks == 30 then self:set("TerrainVolume", { seed = 9 }) end
+                \\end
+            );
+            // One chunk of one material: nothing hangs on the order in which several are built, or
+            // on a material that only one of the two grounds has.
+            try project.writeFile("assets/plain.gen.json",
+                \\{"surface": "hills", "materials": ["#3f7a34"], "nodes": [{"name": "hills", "kind": "fbm", "frequency": 0.06, "octaves": 3}]}
+            );
+        }
         const session = try Session.open(allocator, std.testing.io, root);
         defer session.deinit();
-        if (engine) |version| try session.project.setManifestKey(allocator, "engine", version);
-        if (block) |said| try session.project.setManifestKey(allocator, behaviour.key, said);
-        try session.project.writeFile("scripts/season.lua",
-            \\function on_update(self, dt)
-            \\  self.state.ticks = (self.state.ticks or 0) + 1
-            \\  if self.state.ticks == 30 then self:set("TerrainVolume", { seed = 9 }) end
-            \\end
-        );
-        // One chunk of one material: nothing hangs on the order in which several are built, or
-        // on a material that only one of the two grounds has.
-        try session.project.writeFile("assets/plain.gen.json",
-            \\{"surface": "hills", "materials": ["#3f7a34"], "nodes": [{"name": "hills", "kind": "fbm", "frequency": 0.06, "octaves": 3}]}
-        );
         try session.loadDefaultScene();
         const ops = session.ops();
         const ground = try ops.spawn(.{ .name = "Ground", .components_json = "{\"Transform\":{},\"TerrainVolume\":{\"size\":[32,16,32],\"resolution\":32,\"detail\":0,\"max_height\":6,\"graph\":\"assets/plain.gen.json\"},\"Script\":{\"path\":\"scripts/season.lua\"}}" });

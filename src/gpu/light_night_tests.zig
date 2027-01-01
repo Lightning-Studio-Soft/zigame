@@ -2,7 +2,11 @@
 //! for the most part, and one of them that met a lit room lights no post and no patch of the dark ground
 //! (docs/RENDERING.md → "How the probes learn").
 const std = @import("std");
+const builtin = @import("builtin");
+const wgpu = @import("wgpu");
+const compute = @import("compute.zig");
 const headless = @import("headless.zig");
+const light_picture = @import("light_picture.zig");
 const support = @import("trace_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
@@ -15,6 +19,9 @@ const probes_tests = @import("light_probes_tests.zig");
 const lab = support.lab;
 const light_probes = @import("light_probes.zig");
 const shelf = @import("light_shelf_tests.zig");
+const pipeline_share = @import("pipeline_share.zig");
+const submit = @import("submit.zig");
+const trace_pass = @import("trace_pass.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -436,10 +443,16 @@ const Night = struct {
 
     /// The most a square of 8 pixels on the ground up to ten metres before the runner is lighter than it should be, and how
     /// many of 4 pixels in the whole picture are darker by more than 15. Farther off the light comes from coarser grids.
+    ///
+    /// Where the still picture and the one of who stands there differ there isn't one right light, and as much as they do is allowed on top:
+    /// the edge of the light that bounces out of a garage lies a pixel or two elsewhere in a still picture, for who runs and for who stands. At a
+    /// square where it lies that alone is up to 17 of 255, and at 1920 by 1080 nobody sees it. So this lets more through
+    /// at such an edge: at 7 to 11 of the 517 squares more than 8 of 255, and at half of them 0.3 or less.
     fn apart(picture: []const u8, right: []const u8, stood: []const u8) Off {
         var off: Off = .{};
         for (0..height / 4 - 1) |row| for (0..width / 4 - 1) |column| {
-            const lighter = square(picture, column, row, 8) - @max(square(right, column, row, 8), square(stood, column, row, 8));
+            const should = @max(square(right, column, row, 8), square(stood, column, row, 8)) + between(right, stood, column, row, 8);
+            const lighter = square(picture, column, row, 8) - should;
             if (row * 4 >= height * 5 / 8 and lighter > off.lighter) off = .{ .lighter = lighter, .darker = off.darker, .column = column * 4, .row = row * 4 };
             if (square(picture, column, row, 4) - square(right, column, row, 4) < -15) off.darker += 1;
         };
@@ -450,6 +463,16 @@ const Night = struct {
         var sum: f64 = 0;
         for (row * 4..row * 4 + side) |down| for (column * 4..column * 4 + side) |across| {
             for (picture[(down * width + across) * 4 ..][0..3]) |lane| sum += @floatFromInt(lane);
+        };
+        return sum / @as(f64, @floatFromInt(side * side * 3));
+    }
+
+    /// How far two pictures are from each other in a square, pixel by pixel.
+    fn between(one: []const u8, other: []const u8, column: usize, row: usize, side: usize) f64 {
+        var sum: f64 = 0;
+        for (row * 4..row * 4 + side) |down| for (column * 4..column * 4 + side) |across| {
+            const at = (down * width + across) * 4;
+            for (one[at..][0..3], other[at..][0..3]) |here, there| sum += @floatFromInt(@max(here, there) - @min(here, there));
         };
         return sum / @as(f64, @floatFromInt(side * side * 3));
     }
@@ -567,6 +590,115 @@ test "light_night: where nothing moves the light doesn't either, in a hall by to
         }
     }
     try testing.expect(good);
+}
+
+fn askedOnceMore(counted: wgpu.WGPUBuffer) !u32 {
+    const lists = try support.readBuffer(allocator, u32, try headless.sharedDevice(), counted, 2);
+    defer allocator.free(lists);
+    return lists[1];
+}
+
+/// Something else for the card to do, on a device of its own, as another program would have it. Few long dispatches brought the loss hardly ever, many short ones do.
+const Company = struct {
+    device: headless.HeadlessDevice,
+    turns: compute.ComputePipeline,
+    sums: wgpu.WGPUBuffer,
+    group: wgpu.WGPUBindGroup,
+
+    const groups = 1024;
+    const dispatches = 400;
+
+    fn begin() !Company {
+        var device = try headless.HeadlessDevice.init();
+        errdefer device.deinit();
+        var turns: compute.ComputePipeline = .init(device.device, "company",
+            \\@group(0) @binding(0) var<storage, read_write> sums: array<u32>;
+            \\@compute @workgroup_size(64)
+            \\fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+            \\    var sum = id.x;
+            \\    for (var turn = 0u; turn < 50u; turn += 1u) {
+            \\        sum = sum * 1664525u + 1013904223u;
+            \\    }
+            \\    sums[id.x] = sum;
+            \\}
+        , "main", &.{compute.storageBufferEntry(0, false)});
+        errdefer turns.deinit();
+        const sums = compute.createStorageBuffer(device.device, "company", groups * 64 * 4) orelse return error.OutOfMemory;
+        return .{ .device = device, .turns = turns, .sums = sums, .group = turns.createBindGroup(&.{compute.bufferBindGroupEntry(0, sums, groups * 64 * 4)}) };
+    }
+
+    fn work(self: *const Company) void {
+        for (0..dispatches) |_| compute.ComputePass.dispatch(self.device.device, self.device.queue, &self.turns, self.group, groups, 1, 1);
+    }
+
+    fn ends(self: *const Company) void {
+        _ = wgpu.wgpuDevicePoll(self.device.device, 1, null);
+    }
+
+    fn deinit(self: *Company) void {
+        wgpu.wgpuBindGroupRelease(self.group);
+        wgpu.wgpuBufferRelease(self.sums);
+        self.turns.deinit();
+        self.device.deinit();
+    }
+};
+
+test "light_night: at_rest: a room where nothing moves is the same picture to the last bit, hundreds of times over" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    const place: Night = try .room(.high);
+    defer place.live.deinit();
+    const live = place.live;
+    const wide, const high = .{ 1920, 1080 };
+    live.target.deinit();
+    live.target = try .create(device.device, wide, high);
+    try live.frames(600);
+    const calm = try live.shown();
+    defer allocator.free(calm);
+    // How many texels ask once more with all looks, in each of the four pictures after which they all have asked.
+    const counted = compute.createStorageBuffer(device.device, "light_counted", light_picture.counted_bytes) orelse return error.OutOfMemory;
+    defer wgpu.wgpuBufferRelease(counted);
+    live.renderer.light_picture.?.counted = counted;
+    defer live.renderer.light_picture.?.counted = null;
+    var usual: u32 = 0;
+    for (0..4) |_| {
+        try live.frames(1);
+        usual = @max(usual, try askedOnceMore(counted));
+    }
+    // ⚠ While other programs use the card an Apple M5 lost a number for thirty-two texels at once (`clear` in light_probes.wgsl), in about one picture of two
+    // hundred, and up to four dark dots stood in the room for it. Alone it lost none in a thousand pictures, so the card gets company here: 6 to 11
+    // such groups were lost in each of nine runs, and so many pictures miss it less than once in a thousand times. But only if nothing else draws: beside
+    // two more tests they were 5 at most in 1500 pictures, and one run of six lost none. So a Mac has to run this one alone as well
+    // (`-Dtest-filter=at_rest`). Nobody has seen it on another card.
+    var company: Company = try .begin();
+    defer company.deinit();
+    const pictures: usize = if (builtin.os.tag == .macos) 1000 else 60;
+    var odd: usize = 0;
+    var most: u8 = 0;
+    var caught: usize = 0;
+    for (0..pictures) |number| {
+        company.work();
+        try live.frames(1);
+        caught += @intFromBool(try askedOnceMore(counted) > usual);
+        const picture = try live.shown();
+        defer allocator.free(picture);
+        company.ends();
+        if (std.mem.eql(u8, picture, calm)) continue;
+        odd += 1;
+        var at: usize = 0;
+        var by: u8 = 0;
+        for (picture, calm, 0..) |is, was, lane| {
+            const off = @max(is, was) - @min(is, was);
+            if (off <= by) continue;
+            by = off;
+            at = lane / 4;
+        }
+        most = @max(most, by);
+        if (odd <= 4) std.debug.print("a room at rest: picture {d} is {d} off at {d}, {d}\n", .{ number, by, at % wide, at / wide });
+    }
+    // Told in every run there: a number above none says that a card loses it again, and that the texels which did were asked once more.
+    if (builtin.os.tag == .macos or odd > 0) std.debug.print("a room at rest: {d} of {d} pictures aren't the same, by {d} at most, and in {d} a place that had lost its light asked once more\n", .{ odd, pictures, most, caught });
+    try testing.expectEqual(0, odd);
 }
 
 test "light_night: moves_on: who stands in a dark corridor sees nothing jump when the finest probes move on" {
@@ -1743,3 +1875,112 @@ const Closed = struct {
         return sum;
     }
 };
+
+/// What the rays of each texel that asks have found, as the last picture left it: the light, and in the fourth lane with how many rays and how
+/// long ago (`probe_far_said` in light_far_view.wgsl). The caller owns it.
+fn findsOf(live: *Live, sides: *[2]u32) ![][4]f32 {
+    const device = try headless.sharedDevice();
+    const known = &live.renderer.light_picture.?.known[0];
+    const kept = known.kept[known.turn].?;
+    sides.* = kept.sides;
+    const layout = trace_pass.bindGroupLayout(device.device, "night_finds", &.{
+        trace_pass.textureEntry(0, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_UnfilterableFloat),
+        compute.storageBufferEntry(1, false),
+    });
+    defer pipeline_share.releaseBindGroupLayout(layout);
+    const reader = trace_pass.pipeline(device.device, "night_finds",
+        \\@group(0) @binding(0) var finds: texture_2d<f32>;
+        \\@group(0) @binding(1) var<storage, read_write> told: array<vec4<f32>>;
+        \\@compute @workgroup_size(8, 8)
+        \\fn cs_finds(@builtin(global_invocation_id) id: vec3<u32>) {
+        \\    let sides = textureDimensions(finds);
+        \\    if (all(id.xy < sides)) { told[id.y * sides.x + id.x] = textureLoad(finds, id.xy, 0); }
+        \\}
+    , "cs_finds", &.{layout}, &.{});
+    defer pipeline_share.releaseComputePipeline(reader);
+    const count: usize = kept.sides[0] * kept.sides[1];
+    const told = compute.createStorageBuffer(device.device, "night_finds", count * 16);
+    defer trace_pass.dropBuffer(told);
+    const group = trace_pass.bindGroup(device.device, "night_finds", layout, &.{ trace_pass.viewEntry(0, kept.made.view), trace_pass.bufferEntry(1, told, 0, count * 16) });
+    defer wgpu.wgpuBindGroupRelease(group);
+    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = trace_pass.text("night_finds") });
+    const pass = trace_pass.begin(encoder, "night_finds");
+    wgpu.wgpuComputePassEncoderSetPipeline(pass, reader);
+    wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+    wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, (kept.sides[0] + 7) / 8, (kept.sides[1] + 7) / 8, 1);
+    trace_pass.end(pass);
+    submit.submitEncoder(device.queue, encoder, "night_finds");
+    return support.readBuffer(allocator, [4]f32, device, told, count);
+}
+
+test "light_night: what a ray has found goes on in one texel alone while somebody runs" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Two beside each other had the same finds, to the last bit: 481 pairs of 27,992 at `low`, and a lucky find counted twice by that. What is left is
+    // no copy: two rays that end on one wall in the moonlight bring the same, a few pairs in all these pictures.
+    for ([_]Quality{ .low, .medium, .high }) |quality| {
+        const street: Night = try .street(quality);
+        defer street.live.deinit();
+        const live = street.live;
+        live.from = Night.from(-3);
+        try live.frames(40);
+        var have: usize = 0;
+        var shared: usize = 0;
+        for (1..25) |number| {
+            live.from = Night.from(street.place(-3, number));
+            try live.frames(1);
+            var sides: [2]u32 = undefined;
+            const finds = try findsOf(live, &sides);
+            defer allocator.free(finds);
+            for (finds, 0..) |find, at| {
+                // With 33 it is no find of a ray, but what the probes say (`PROBE_FAR_PROBES`).
+                const rays = @floor(find[3] / 32);
+                if (rays < 1 or rays > 32 or find[0] + find[1] + find[2] <= 0) continue;
+                have += 1;
+                const column = at % sides[0];
+                const below = at + sides[0];
+                if (column + 1 < sides[0] and std.meta.eql(find, finds[at + 1])) shared += 1;
+                if (below >= finds.len) continue;
+                for (finds[below - @intFromBool(column > 0) .. below + 1 + @intFromBool(column + 1 < sides[0])]) |other| shared += @intFromBool(std.meta.eql(find, other));
+            }
+        }
+        lab.say("finds that two texels have while somebody runs, {t}: {d} of {d}\n", .{ quality, shared, have });
+        errdefer std.debug.print("finds that two texels have while somebody runs, {t}: {d} of {d}\n", .{ quality, shared, have });
+        try testing.expect(have > 5000);
+        try testing.expect(shared * 1000 < have);
+    }
+}
+
+test "light_night: the outer wall of a lit garage stays dark all the time somebody runs towards it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // One ray in very many gets into the gap between the lamp of the garage across the street and its ceiling. Counted twice it made the strip
+    // under the eaves as light as the garage's inside for a tenth of a second: 191 and 146 from the first two of these starts. For who stands
+    // there the wall has 16 and a post before it 33, and no start without such a find had more than 36.
+    // Which starts have such a find hangs on every ray before it, so after another change to the rays these three may be dark with the fault
+    // there as well. What guards against it is the count of shared finds above; this is how it looks.
+    var good = true;
+    for (0..3) |later| {
+        const street: Night = try .street(.low);
+        defer street.live.deinit();
+        const live = street.live;
+        live.renderer.bounced.turned = @intCast(83 * later);
+        live.from = Night.from(-3);
+        // ⚠ Not a picture more or less: which ray goes where follows from how many there were.
+        if (later > 0) try live.frames(later);
+        try live.frames(400);
+        for (1..61) |number| {
+            live.from = Night.from(street.place(-3, number));
+            try live.frames(1);
+            if (number < 30) continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            for ([_][3]f32{ .{ -6.9, 2.95, -26 }, .{ -6.4, 2.95, -26 }, .{ -6.9, 2.4, -26 }, .{ -6.4, 2.4, -26 }, .{ -6.9, 1.6, -26 }, .{ -6.4, 1.6, -26 } }) |spot| {
+                const light = Night.patchOf(live.from, picture, spot);
+                if (number % 10 == 0 or light >= 50) lab.say("the garage's wall at {d:.1} {d:.1}, start {d}, picture {d}: {d:.1}\n", .{ spot[0], spot[1], later, number, light });
+                if (light < 50) continue;
+                std.debug.print("the garage's wall at {d:.1} {d:.1}, start {d}, picture {d}: {d:.1} of 255\n", .{ spot[0], spot[1], later, number, light });
+                good = false;
+            }
+        }
+    }
+    try testing.expect(good);
+}

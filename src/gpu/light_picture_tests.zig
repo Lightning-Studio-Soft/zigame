@@ -1211,6 +1211,65 @@ test "light_picture: asked plainly first, and again where that can't tell, the l
     }
 }
 
+test "light_picture: where a graphics card loses how well a place is seen, the place asks once more and isn't black" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    // An Apple M5 loses it now and then, and no other card was seen to. So here it is lost in slats all across the room, once all of a level's
+    // looks have made it what it is.
+    const asked = "        if (PROBE_PLAIN && (probe_asks_on";
+    try testing.expectEqual(1, std.mem.count(u8, light_picture.source, asked));
+    const loses = try std.mem.replaceOwned(u8, allocator, light_picture.source, asked, "        if (fract(position.x * 2.0) < 0.2) {\n            clear = 0.0;\n        }\n" ++ asked);
+    defer allocator.free(loses);
+    const counted = compute.createStorageBuffer(device.device, "light_counted", light_picture.counted_bytes) orelse return error.OutOfMemory;
+    defer wgpu.wgpuBufferRelease(counted);
+    const sides = [2]u32{ 1280, 720 };
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(3.4, 1.5, 3.3), math.vec3(0, 1, 1.4));
+    for ([_]components.EnvironmentBouncedLight{ .low, .high }) |quality| {
+        var renderer = WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        var world = World.init(allocator);
+        defer world.deinit();
+        try roomWithDoor(&world);
+        const sky = try world.createEntity();
+        try world.setComponent(sky, components.Environment, .{ .sky = .gradient, .bounced_light = quality });
+        // The first picture lets the light settle, and has the pipelines made.
+        allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), sides[0], sides[1], 0, null));
+        const light = &renderer.light_picture.?;
+        light.counted = counted;
+        const asks: light_picture.Step = if (quality == .low) .asks_apart else .asks;
+        const made = light.pipelines.get(asks).?;
+        const losing = light.askPipelineOf(loses, true, quality == .low);
+        defer pipeline_share.releaseComputePipeline(losing);
+        defer light.pipelines.set(asks, made);
+        var pictures: [2][]u8 = undefined;
+        var drawn: usize = 0;
+        defer for (pictures[0..drawn]) |picture| allocator.free(picture);
+        var again: [2]u32 = undefined;
+        for (&pictures, &again, [_]wgpu.WGPUComputePipeline{ made, losing }) |*picture, *times, with| {
+            light.pipelines.set(asks, with);
+            picture.* = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), sides[0], sides[1], 0, null);
+            drawn += 1;
+            const lists = try support.readBuffer(allocator, u32, device, counted, 2);
+            defer allocator.free(lists);
+            times.* = lists[1];
+        }
+        try lab.showPictures("lost", sides[0], sides[1], &pictures);
+        var off: usize = 0;
+        var most: u8 = 0;
+        for (pictures[0], pictures[1]) |whole, lost| {
+            most = @max(most, @max(whole, lost) - @min(whole, lost));
+            off += @intFromBool(whole != lost);
+        }
+        const texels = light.held[0].room.?.texels();
+        const all = texels[0] * texels[1];
+        errdefer std.debug.print("{t}: {d} bytes differ, by {d} at most; of {d} texels {d} asked once more, and {d} where nothing is lost\n", .{ quality, off, most, all, again[1], again[0] });
+        // Or nothing was lost, and this says nothing.
+        try testing.expect(again[1] > again[0] + all / 20);
+        // Two programs may round the last bit another way, here and there.
+        try testing.expect(most <= 1 and off <= all / 100);
+    }
+}
+
 test "light_picture: the plain looks tell the light of nearly every place in a room, whatever compiles them" {
     // No card is needed for it: Direct3D 12's FXC had dropped the branch that leads to the plain looks, in Windows' software driver as well. All of the
     // texels were asked with all looks from the beginning, and the picture was right.
