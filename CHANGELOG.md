@@ -17,38 +17,50 @@ no digit in its first seven characters needs more of them).
 The repository starts at 1.0.0, one commit tagged `v1.0.0`, so the 1.0.0 section names no
 commits; the next release lists the commits since that tag.
 
-<!-- changelog: skip d4ccf6c 619b8b1 511e44d4f c33b0de09 1fdb31e0e a85f19be8 07a007b73 a22a1aa19 -->
+<!-- changelog: skip d4ccf6c 619b8b1 511e44d4f c33b0de09 1fdb31e0e a85f19be8 07a007b73 a22a1aa19 ec55ec342 ac1212c6c 3c6110a21 ccd50a0cf 284a46567 1f4328ae6 4e5ef7572 3caccf079 -->
 
 ## [Unreleased]
 
-With everything of 1.0.3, whose fixes are not said again here. What a game made with 1.0 notices once
-you upgrade it is at the end of **Changed**.
+1.1.0 has everything of its three release candidates and of 1.0.3, whose sections follow; it is not said
+again here. What a game made with 1.0 notices once you upgrade it is at the end of **Changed**.
 
 ### Added
 
 #### The editor and the agent
 
-- **A first start without a form, and your agent set up in the chat:** **Make my first game** opens an empty world at once. An agent that works is used; without one a card asks which account you have, recommends an agent with its price, installs it with its maker's own installer and signs you in, and it says what to do when something goes wrong. Git comes the same way, and a line says what a request uses: your plan, or money if you pay by use. `zigame agent-setup` and `zigame doctor` do it in a terminal. <!-- 9e02d90d9 244d0dd51 -->
+- **A first start without a form:** **Make my first game** opens an empty world at once, and an agent that works is used. Without one, a card in the chat asks which account you have, recommends an agent with its price, installs it and signs you in. Git comes the same way, and `zigame agent-setup` and `zigame doctor` do it in a terminal. <!-- 9e02d90d9 244d0dd51 -->
 - **More ways to sign in, and more than one account:** a code on another device, an API key, a gateway, Amazon Bedrock or Google Cloud, as far as the agent takes each. Keep several accounts of one agent, each with its own program, variables and models (Settings → Coding agents); secrets stay out of logs and games. <!-- 244d0dd51 -->
 - **Antigravity CLI is the fourth coding agent:** a free Google account is enough, within a weekly limit. Pick it on the setup card or in the model picker (`--agent antigravity` in a terminal). It starts only in a project you trust. <!-- 0c64b6d9f -->
-- **A tour that shows what zigame can do:** a few bubbles at your first launch, once your agent has answered, then four short chapters: `/tour making`, `playing`, `agent` and `sharing`. Each step opens the real sheet or settings page and points at the real control. Nothing starts by itself. <!-- f113d2a1a -->
-- **What zigame can do, in one list:** `/features`, or the help button in the status strip, has every feature by area with a search, what it needs, and whether this computer has that. **Show me** points at it in the window, **Try it** puts a sentence for it in the chat box, and the agent's answers link to the same places. <!-- f113d2a1a -->
-- **Tips, each once:** one line over the chat box when zigame can do more for what you are doing, such as a model from your own picture with Tripo. Settings → Appearance → **Tips** turns them off. <!-- f113d2a1a -->
-- **What is new, after an update:** a card in the chat names the best of it, once. <!-- f113d2a1a -->
-- **Settings for what is new:** Rendering has the size the scene is drawn at, a frame rate to hold and how finely air, clouds and rain are worked out. A new page, Performance, says how long a picture may take, how much memory the game may hold and what its download may weigh, and leads to **Why is it slow?**. A new page, Network, has how often input is sent, how much a player is sent and told of, and **Fair hits**. <!-- eed75b3ea -->
-- **Every long list has a search:** a list or menu of the editor with more than ten entries has a field to type in, which also knows other words for a thing ("lamp" finds Light). A game's history searches its newest 50 checkpoints and says when there are older ones. <!-- eed75b3ea -->
+- **A tour that shows what zigame can do:** a few bubbles at your first launch, then four short chapters: `/tour making`, `playing`, `agent` and `sharing`. Each step opens the real place and points at the real control. <!-- f113d2a1a -->
+- **What zigame can do, in one list:** `/features`, or the help button in the status strip, has every feature with a search, what it needs, and whether this computer has that. **Show me** points at it in the window, **Try it** puts a sentence for it in the chat box. `/help` and the agent answer questions from the same list, also when something doesn't work. <!-- f113d2a1a -->
+- **Tips, each once:** one line over the chat box when zigame can do more for what you are doing, such as a model from your own picture with Tripo. Settings → Appearance → **Tips** turns them off. After an update, a card names the best of what is new. <!-- f113d2a1a -->
+- **Settings for what is new:** Rendering has the size the scene is drawn at, a frame rate to hold and how finely air, clouds and rain are worked out. Two new pages, Performance and Network, hold what a picture, the memory and the download may cost, and how a match sends. <!-- eed75b3ea -->
+- **Every long list has a search:** a list or menu of the editor with more than ten entries has a field to type in. It knows other words for a thing ("lamp" finds Light) and doesn't mind capitals and accents. <!-- eed75b3ea bc2d1cc36 -->
 - **Blender models while the agent goes on:** up to eight are made at once, and a grey box can stand where each one will be. <!-- 85dc70db8 -->
 - **The agent can delete a file nothing uses** (`remove_file`), and one Undo brings it back. <!-- 85dc70db8 -->
 - **Rows from a script:** Lua reads and writes the rows a component holds, such as screens, reactions and variables. <!-- 85dc70db8 -->
 - **A history for a project made without Git:** **Start one** in the history, or `zigame start-history`. <!-- 65f131640 -->
 
-#### Game screens and languages
+#### Graphics and effects
 
-- **Lists, grids and tables** on a game's screens (`List`): they scroll, sort and filter, and show a script's table or a data file. <!-- 9c178d557 -->
-- **Fields to type in** (`TextField`): with selection and undo, Japanese, Hebrew and Arabic too, and a keyboard on the screen for a controller. <!-- 9c178d557 -->
-- **More parts for screens:** tabs, sliders, drop-downs, cooldown rings, tips that compare, right-click menus, a 3D model in a panel, drag and drop with rules (`Draggable`, `DropSlot`), windows the player moves and sizes (`Window`) and movement written as data (`Motion`). <!-- 9c178d557 -->
-- **A game in several languages:** `strings.de.json` beside `strings.json`. `zigame screen <dir> check` looks at every screen in every size and language and says what to fix. <!-- 9c178d557 -->
-- **A label stays whole** at the picture's edge with `keep_inside`. <!-- 85dc70db8 -->
+- **Bounced light:** `bounced_light` on the `Environment` (`low`, `medium`, `high`). Sun, lamps, sky and glowing materials light a surface by way of others, so a red wall colours the white one beside it. Nothing is placed or baked: it follows what moves, opens or goes on. It is off until you turn it on: then rooms get darker, because the light they had was never there, and a frame takes some milliseconds longer. `zigame screenshot --path-traced` draws the exact picture to hold it against. <!-- e0e7c1410 0eec8997b 6d1177305 beca3fe19 04119df71 55d5f9ac0 728e7ca5e b3dd21994 c86b25a8b 3597a9438 a6f06f4cd d0b4b2c49 90a121c18 28f9bee86 3c3b2847b 82b34bf3f 3409c556b c863cd277 73063ca88 db53f0505 47baf90f3 8b2411a94 -->
+- **Water one sees into:** `Water.clarity` gives depth, bent light, foam at the shore, wet sand and a view from below. Boats ride its waves (`Buoyancy.follow_water`), there are tides and currents, and whoever wades makes rings and splashes. `Water.shader` gives it a look or waves of your own. Water from before looks the same. <!-- a5e2f3f78 b99ab1481 3370c4364 6d1dcf3c3 e0712e709 -->
+- **Fur on a mesh that scripts can change:** put `Fur` on a `MeshRenderer`, still or skinned, and hair grows on it, long or a few millimetres short. It moves with the wind, and `zigame.fur` changes its length, direction and colour while the game runs, also through a pattern from a picture. `check_creature` marks holes, loose skin and bald spots of a model. <!-- 3b75de970 358486e80 a1f049cf7 fb053345d 531acf3f8 2a300b449 f55b60ef6 4a1793034 fb02cdf43 -->
+- **Light in the air and a full sky:** shafts of sun through a window, cones under lamps and mist in one place (`air` on the Environment, `FogVolume`), and a sky with dawn, dusk, moon and stars (`atmosphere_model: full`). Off until you turn them on. <!-- 320b8fc4b 055445df9 710746ec5 -->
+- **Clouds and weather:** clouds that drift and throw shadows; rain, snow, fog, sandstorms and storms with thunder (`Weather`, `/weather storm --in 10`). The ground gets wet or white, a roof keeps dry what is under it, and the wind moves cloth, smoke, grass and trees. Weather is saved, replayed and the same for everybody in a match. <!-- 0e304b510 -->
+- **Lamps that come on at dusk** (`NightLight`), and the events `dawn` and `dusk` for scripts and reactions. <!-- 0e304b510 -->
+- **Effects: fire, smoke, magic, weather and hits.** One file holds sprites, smoke and fire that flow, beams, trails, lights, sounds, shakes and marks. Forty are ready, and `zigame effect <dir> make "a small blue campfire without smoke"` makes another. Add one with **Effect** in the add palette, or play it from a script, a reaction, an animation, a cue or a film. A browser draws them more simply. <!-- 5c6155b31 e029d7b63 -->
+- **Shadows from many lamps, and under small things:** up to 64 lamps and spots throw one at once (`shadow_lights` on the Environment), and contact shadows show where things touch (`contact_shadows`; 0.3 suits a room). Both are off until you set them. <!-- c7e06e3dc -->
+- **Surfaces with depth and wear:** stones that stand up from a flat mesh, grain up close and no visible repeat far off; dirt, moss, snow, water and bare edges on one object or a whole place (`SurfaceWear`); and decals that take the light (`Decal`, **Lit**). <!-- 614de45f3 -->
+- **More from your own shaders:** `PostProcess.shader` draws an effect of yours over the finished picture, such as ink lines or mist. A material's shader can mirror the screen (`fn mirror`, with `PostProcess.ssr` on), so a wet street shows what stands there, and it is drawn on a `Terrain` and on both sides of a `double_sided` surface too. <!-- 7190dbeb1 94068c9c9 467c455b9 -->
+- **Photos a player takes:** `zigame.photo.take()` saves a picture of the game, up to 4096 pixels a side, in the player's Pictures folder under the game's name, and `zigame.photo.open_folder()` shows it. The events `photo_ready` and `photo` tell the script when. <!-- 8e4453cc3 6e20b499f 442b4e1ed -->
+- **A picture quality that fits the computer:** `rendering.resolution.quality` in `project.json` takes `standard`, `balanced`, `low`, `minimum` or `auto`. `auto` measures the graphics card and steps down only as far as the frame rate needs. Players find Auto at the end of the render scale slider. <!-- 555d7c25e 8f4e920e9 -->
+- **Draw fewer pixels and get the full picture back:** `rendering.resolution` (also in Settings → Rendering) draws the scene at 0.33 to 2 times the window's sides. `temporal` rebuilds the picture from the frames before, `spatial` enlarges one, and `frame_rate` finds the size that holds that rate. Screens and text keep every pixel. A light scene can get slower by it. <!-- 4edbfe654 -->
+
+#### Worlds
+
+- **Thousands of copies of a model:** a `ModelScatter` draws a glTF model at every place of a file, and a rule of a `TerrainScatter` can name a model. Place copies with a click (**Place by hand**), `zigame copies` or `edit_copies`; with `solid`, bodies, rays and `NavAgent`s meet them. <!-- 467c455b9 9eec012f3 -->
+- **Caves in a landscape, and rock to climb:** a voxel volume set into a height map without a seam (`cuts_terrain`), characters that climb voxel rock, and grown rocks and trees that stop a body (`solid` on a `TerrainScatter` rule). Rollback matches can dig. <!-- be9d775ff -->
 
 #### Stories and characters
 
@@ -56,22 +68,15 @@ you upgrade it is at the end of **Changed**.
 - **Conversations and quests:** answers that lead on, with a camera that cuts between the speakers (`Talk`), and steps that count what happens in the game, with a tracker on screen (`Quests`). Like films, they follow the game's theme, its languages and the player's options, and online everybody is in the same one. The example `afterimage` shows all three. <!-- 820065f4c -->
 - **Characters that fall, lie there and get up:** put a `Ragdoll` on a skinned character. A body is fitted to its model, a push rocks it, an arm or a tail can hang loose, and a ray says which bone it met. Online everybody sees the same fall. <!-- 38dd02266 -->
 - **Poses and borrowed moves:** turn single bones, or keep a pose and fade to it (`PosedBones`); let a tail or a tentacle of up to 24 bones reach for a place (`LimbIk`); play another model's clips (`borrow_clips`, `zigame asset <dir> borrow`). <!-- 38dd02266 -->
-- **Every shape of a face:** a model keeps all the shapes (morph targets) of its file, GLB or FBX, where zigame used to keep the first 64 of each part. `BlendShapes` wears up to 255 of them by name, and a script sets a whole face in one call: `zigame.animation.set_shapes(self, { Smile = 0.4, JawOpen = 0.1 })`. The graphics card moves large faces, so many characters can talk at once. <!-- 4cd30330b -->
-- **Characters that find their own way:** give a `NavAgent` a place, a patrol or somebody to follow. It goes round walls, up stairs and ladders, over gaps and through doors, and says when it arrived or is stuck. Nobody marks the ground: it is read from what is solid, and again after digging. Scripts ask with `zigame.nav`, and `nav_report` says why one can't get there. <!-- 2fd697db9 -->
+- **Every shape of a face:** a model keeps all the shapes (morph targets) of its file, GLB or FBX. `BlendShapes` wears up to 255 of them by name, and a script sets a whole face in one call: `zigame.animation.set_shapes(self, { Smile = 0.4, JawOpen = 0.1 })`. <!-- 4cd30330b -->
+- **Characters that find their own way:** give a `NavAgent` a place, a patrol or somebody to follow. It goes round walls, up stairs and ladders, over gaps and through doors, and says when it arrived or is stuck. Nobody marks the ground: it is read from what is solid, and again after digging. Scripts ask with `zigame.nav`, and `nav_report` says why one can't get there. <!-- 2fd697db9 6ac08d044 a79ff10b5 4f5b8931c -->
 
-#### Graphics and effects
+#### Game screens and languages
 
-- **Effects: fire, smoke, magic, weather and hits.** One file holds sprites, smoke and fire that flow, beams, trails, lights, sounds, shakes and marks. Forty are ready, and `zigame effect <dir> make "a small blue campfire without smoke"` makes another. Add one with **Effect** in the add palette, or play it from a script, a reaction, an animation event (`effect:dust`), a cue or a film. They stand in the scene's light, shadows, fog and wind, follow the player's choices for shaking and flashes, and keep to a quarter of the frame's time, or to Settings → Performance → **What effects may take**. A browser draws them more simply. <!-- 5c6155b31 e029d7b63 -->
-- **Light in the air and a full sky:** shafts of sun through a window, cones under lamps and mist in one place (`air` on the Environment, `FogVolume`), and a sky with dawn, dusk, moon and stars (`atmosphere_model: full`). Off until you turn them on. <!-- 320b8fc4b -->
-- **Clouds and weather:** clouds that drift and throw shadows; rain, snow, fog, sandstorms and storms with thunder (`Weather`, `/weather storm --in 10`). The ground gets wet or white, a roof keeps dry what is under it, and the wind moves cloth, smoke, grass and trees. Weather is saved, replayed and the same for everybody in a match. <!-- 0e304b510 -->
-- **Lamps that come on at dusk** (`NightLight`), and the events `dawn` and `dusk` for scripts and reactions. <!-- 0e304b510 -->
-- **Shadows from many lamps, and under small things:** up to 64 lamps and spots throw one at once (`shadow_lights` on the Environment), and contact shadows show where things touch (`contact_shadows`; 0.3 suits a room). Both are off until you set them. <!-- c7e06e3dc -->
-- **Surfaces with depth and wear:** stones that stand up from a flat mesh, grain up close and no visible repeat far off; dirt, moss, snow, water and bare edges on one object or a whole place (`SurfaceWear`); and decals that take the light (`Decal`, **Lit**). `zigame check` names pictures that cost more than they show. <!-- 614de45f3 -->
-- **Draw fewer pixels and get the full picture back:** `rendering.resolution` (also in Settings → Rendering) draws the scene at 0.33 to 2 times the window's sides. `temporal` rebuilds the picture from the frames before, `spatial` enlarges one, and `frame_rate` lets the game's own window find the size that holds that rate. Screens and text keep every pixel. Rebuilding costs about 2.5 ms at 4K, so a light scene gets slower. <!-- 4edbfe654 -->
-
-#### Worlds
-
-- **Caves in a landscape, and rock to climb:** a voxel volume set into a height map without a seam (`cuts_terrain`), characters that climb voxel rock, and grown rocks and trees that stop a body (`solid` on a `TerrainScatter` rule). Rollback matches can dig. <!-- be9d775ff -->
+- **Lists, grids and tables** on a game's screens (`List`): they scroll, sort and filter, and show a script's table or a data file. <!-- 9c178d557 -->
+- **Fields to type in** (`TextField`): with selection and undo, Japanese, Hebrew and Arabic too, and a keyboard on the screen for a controller. <!-- 9c178d557 -->
+- **More parts for screens:** tabs, sliders, drop-downs, cooldown rings, tips that compare, right-click menus, a 3D model in a panel, drag and drop with rules (`Draggable`, `DropSlot`), windows the player moves and sizes (`Window`) and movement written as data (`Motion`). A label stays whole at the picture's edge with `keep_inside`. <!-- 9c178d557 85dc70db8 -->
+- **A game in several languages:** `strings.de.json` beside `strings.json`. `zigame screen <dir> check` looks at every screen in every size and language and says what to fix. <!-- 9c178d557 -->
 
 #### Controls and accessibility
 
@@ -84,25 +89,27 @@ you upgrade it is at the end of **Changed**.
 - **What a player does starts at once:** a spell, a shot, a lever or a coin shows on their own screen right away, and the host confirms it or takes it back. Coins, switches and guns do it by themselves, scripts with `zigame.net.act`. <!-- 4138061e5 -->
 - **Cues:** one name plays an effect, a sound and an animation once on every screen (`zigame.cue`). <!-- 4138061e5 -->
 - **You say who is told:** by team, owner, room, distance or what can be seen, and how much a second. `zigame net told` shows which player hears of what. <!-- 4138061e5 -->
-- **Fair hits:** with `net.fair_hits` on, the host judges every shot and blow where that player saw the others. `zigame net simulate --shots N` tries it. <!-- 4138061e5 -->
+- **Fair hits:** with `net.fair_hits` on, the host judges every shot and blow where that player saw the others (a script's own ray or overlap with `as_seen_by`). `zigame net simulate --shots N` tries it. <!-- 4138061e5 -->
 - **Rollback matches can have physics** and change levels. <!-- 4138061e5 -->
+- **Players through an outside service:** a game written in Zig can host and join over a connection service of its own choice, beside UDP and WebSocket (`net.Provider`; docs/NETWORKING.md has the steps). <!-- 569575c58 -->
+- **A desktop game can know its Steam player:** `zigame.steam.player()` gives a script their name and ID when the game runs in its own window with Steam, and says why when it does not; the game plays on either way. You put your App ID in `project.json` and Valve's own library with your game: zigame brings none of Valve's files. Invites and matches over Steam are not part of it (docs/NETWORKING.md has the steps). <!-- 00e9e9923 -->
 
 #### Speed, saves and upgrades
 
-- **Why is it slow?** `F3`, `zigame perf <dir>` or the agent's `get_perf` names what costs most, down to a script's line, and the next step. The pages **10 min**, **Memory** and **Views** show which frames stuttered, what holds the memory and where on the picture the cost is. A game can set budgets for a frame, its memory and its download, and `zigame check` warns of a download over its budget. <!-- de7466421 -->
-- **An upgraded game behaves as it did** until you say otherwise: `zigame behaviour <dir>`, or Settings → Project details, lists what the newer zigame does otherwise, with a switch for each. A file from a newer zigame is refused, never written over; an online match says which copy is older; and a recording plays on the zigame that made it. <!-- fc750114e 4fc8e0657 -->
+- **Why is it slow?** `F3`, `zigame perf <dir>` or the agent's `get_perf` names what costs most, down to a script's line, and the next step. The pages **10 min**, **Memory** and **Views** show which frames stuttered, what holds the memory and where on the picture the cost is. A game can set budgets for a frame, its memory and its download. <!-- de7466421 5456c1490 7c533c74e 1f69e1fed -->
+- **An upgraded game behaves as it did** until you say otherwise: `zigame behaviour <dir>`, or Settings → Project details, has a switch for each thing the newer zigame does otherwise. Your own shaders go on drawing, whatever the new version calls its functions, and a recording plays on the zigame that made it. On Linux and on a Mac, a project that stays on 1.0.0 opens in 1.0.1, the same version built for every 64-bit PC and every Mac with Apple silicon. <!-- fc750114e 4fc8e0657 4021f7dd8 5759bc017 -->
 - **Players' saves stay readable:** `zigame saves <dir> keep <slot>` keeps one as a sample, and `zigame saves <dir> check` says whether it still loads whole. <!-- fc750114e -->
 
 ### Changed
 
+- **zigame has its own licence now, the zigame License 1.0, in place of MIT.** Nothing changes for your games: zigame stays free, you may read and change it, and what you make and sell with it is yours. New is what needs our written permission: its code in another engine or in another tool for making games, its code in a game built with another engine, and selling zigame itself or offering it as an engine of your own. What was published before (up to 1.0.3 and 1.1.0-rc.3) stays under MIT. <!-- 57cfe7b4e -->
+
 #### The editor and the agent
 
-- **What each agent needs, as its maker has it today:** the setup screen, `/help` and the agent say that Codex works with a free ChatGPT account, within small limits, that Claude Code needs a paid plan or an API key, and that Google closed Gemini CLI to personal accounts in June 2026: it needs a paid Gemini API key or a company's licence, and the chat says where the key goes. <!-- f113d2a1a -->
-- **What a feature needs, said before you rely on it:** `/help`, `zigame features` and the agent say which features need an agent or git, that there is no Undo without git, which Blender they found and for which system a certificate is; an ffmpeg that does not start no longer counts as here. <!-- f113d2a1a -->
-- **Answers to more questions:** `/help`, `zigame features` and the agent now say what to do when zigame itself does not start, shows a black picture or is refused by Windows or a Mac, how to remove it and what stays, whether it is safe for children, how a class hands its games in, whether a game is 3D or 2D, what an agent is, how big a game is to download, and how to get a hero who walks and jumps. "Can I make a game like …" gets an answer too, whatever name follows, and "It does not work" is answered with how to find out what is wrong. `/help` guesses less: a real word ("stream", "plane", "crouch") is no longer read as another one. <!-- f113d2a1a -->
-- **The setup screen in plain words:** it says what an agent is, and that it asks in the chat before it does what you have not allowed. <!-- f113d2a1a -->
-- **A mistyped command line** is answered with what is wrong and how that command is written; before the whole help came after it, hundreds of lines, and the reason had scrolled away. <!-- f113d2a1a -->
-- **Small windows:** most sheets are as tall as what is in them, their lists scroll and their buttons stay in sight. Settings, the sound sheet and the publish sheet keep all their settings and buttons, a page of Settings opened at one setting shows it, and a narrow column no longer breaks a word in the middle. <!-- f113d2a1a ca093e245 65f131640 -->
+- **Gemini CLI needs a paid key:** Google closed it to personal accounts in June 2026. It still works with a paid Gemini API key or a company's licence, and the chat says where the key goes. The setup screen says in plain words what each agent costs today. <!-- f113d2a1a -->
+- **A mistyped command line** is answered with what is wrong and how that command is written; before the whole help came after it, and the reason had scrolled away. <!-- f113d2a1a -->
+- **Small windows:** most sheets are as tall as what is in them, their lists scroll, and every button and setting stays in sight, down to the smallest window. A narrow column no longer breaks a word in the middle. <!-- f113d2a1a ca093e245 65f131640 eed75b3ea bc2d1cc36 -->
+- **A money limit in Turbo mode says when it can't work:** Codex and Antigravity CLI don't tell zigame what a run costs. The chat says so before the run, and what ends it instead. A policy with only `max_cost_usd` no longer turns on there: add `max_minutes`, `max_turns` or `max_tokens`. <!-- 2c9690ce6 -->
 - **The delete key of a Mac** deletes the selection in the picture; before it took fn as well. <!-- f113d2a1a -->
 - **The agent's tools:** `blender_stage` answers "started" at once (`"wait": true` waits for the model, as before), and the short answer of `get_perf` leaves out older warnings and cheap passes and says how many (`detail` has all). <!-- 85dc70db8 de7466421 -->
 - **"Write" on your list of allowed calls** means the project's files, by where a path leads, for Gemini CLI too. <!-- 0c64b6d9f -->
@@ -110,104 +117,106 @@ you upgrade it is at the end of **Changed**.
 
 #### Graphics and speed
 
-- **Big scenes cost much less:** what did not change is not worked out again, what something else hides is not drawn, and characters nobody sees are not posed. A street of 100,000 still things took 44 ms of processor time a frame and takes 2.5. It costs 1 to 1.4 KB more memory for each object drawn. <!-- 951d9ed43 -->
-- **Shadows are drawn again only where something changed:** in a town of 100,000 things with the camera still, the graphics card's time for a frame fell from 184 to 8.5 ms. `shadow_memory` on the Environment (128 MB by default) limits the extra memory. <!-- c7e06e3dc -->
-- **Textures load what the picture needs**, within 2 GB of graphics memory (`rendering.textures.budget_mb`, Settings → Rendering), so a large level shows sooner. A picture file that gives two sizes is refused. <!-- 614de45f3 -->
+- **Big scenes cost much less:** what did not change is not worked out again, what something else hides is not drawn, and characters nobody sees are not posed. It costs a little more memory for each object. <!-- 951d9ed43 -->
+- **Shadows cost less:** they are drawn again only where something changed, and a sun with a soft edge (`shadow_softness`) takes a fraction of the time it did. `shadow_memory` on the Environment (128 MB by default) limits the extra memory. <!-- c7e06e3dc 8bc6d61a5 -->
+- **Textures load what the picture needs**, within 2 GB of graphics memory (`rendering.textures.budget_mb`, Settings → Rendering), so a large level shows sooner. Compressed ones come a little closer to their picture. A picture file that gives two sizes is refused. <!-- 614de45f3 19ede9350 -->
 - **Voxel ground is solid wherever something moves**, at its finest, wherever the camera looks, and is built on several threads. A new `Planet` or `TerrainVolume` is drawn as one surface where detail levels meet (`seamless`), about twice the work while the camera moves; old scenes keep theirs. <!-- be9d775ff -->
-- **On a Windows PC without a Vulkan driver** (Direct3D 12) a game makes only what its first scene shows before the first picture, and the rest behind the frames. The price: something new in the first seconds can halt the picture for some seconds. The window, the editor's too, goes on answering Windows meanwhile, and a match keeps that player for up to a minute. <!-- 51c7d67db -->
+- **On a Windows PC without a Vulkan driver** (Direct3D 12) a game makes only what its first scene shows before the first picture, and the rest behind the frames. The price: something new in the first seconds can halt the picture for some seconds. The window goes on answering Windows meanwhile, and a match keeps that player for up to a minute. <!-- 51c7d67db -->
 
-#### Multiplayer
+#### Multiplayer, publishing and platforms
 
-- **Joining a match by its address:** `zigame net host` prints what the others type, this machine's own address and the port, and `zigame net join` refuses an address without its port and says which one it is; before it failed and did not say why. <!-- f113d2a1a -->
-- **Online with 1.1 only:** zigame 1.0 and the release candidates of 1.1 speak an older network protocol than this. The two refuse each other and say who has to update. <!-- 4138061e5 -->
-- **A dig on a client:** `zigame.planet.dig` answers 0 there, and the hole comes a moment later. <!-- e78e68e9c -->
-
-#### Publishing and platforms
-
-- **A game nobody signed, as Windows treats it today:** the publish sheet says that every new version of it starts again from nothing, and that a Windows 11 PC with Smart App Control on refuses it, while a signed one runs. A browser that cannot run a web game names the ones that can, Safari 26 among them. <!-- f113d2a1a -->
+- **Joining a match by its address:** `zigame net host` prints what the others type, and `zigame net join` refuses an address without its port and says which one it is; before it failed and did not say why. <!-- f113d2a1a -->
+- **zigame's Windows downloads are signed**, the programs and the installer, by Lightning Studio LLC. A game you package carries no signature of ours; yours works as before. <!-- 0bcef9537 -->
+- **The publish sheet explains what Windows does with a game nobody signed:** it warns anew at every new version, and a Windows 11 PC with Smart App Control on refuses it, while a signed one runs. A browser that cannot run a web game names the ones that can. <!-- f113d2a1a -->
 
 #### A game made with 1.0, after you upgrade it
 
-Where a game would notice a change, it keeps the old way until you turn the new one on with
-`zigame behaviour <dir> on <name>`. A new project has them all on.
+These changes have no switch. `zigame upgrade <dir> --try` plays a copy of your game first and shows you the
+pictures that changed:
 
-- **Saves:** `strict_save_keys` (a saved entity goes back only onto one with the same `Persist` key), `keep_new_variables` (an old save keeps the variables the game has gained since), `saves_follow_origin` (in a very large world a save comes back where it was made).
-- **Scripts:** `hear_script_variables` (reactions hear what a script writes), `slow_motion_in_window` (`zigame.time.set_scale` slows the game's own window too), `day_events` (`dawn` and `dusk` are sent), `overlaps_find_all` (`overlap_sphere` and `overlap_box` look further than the first 256 bodies).
-- **Online:** `online_menus` (menus answer while a match waits), `host_runs_every_scene` (later scenes run at the host alone, so call `zigame.net.leave()` before you load your menu), `clients_act_at_once` (shots, switches and coins answer at once), `screens_leave_matches_alone` (a button changes no value of the game in lockstep or rollback).
-- **Screens:** `screens_draw_as_written` (pictures fill their box, a theme keeps all its styles, Hebrew and Arabic read from right to left), `speak_translations` (a player who chose no language reads their computer's, if the game has it).
-- **Very large worlds and ground:** `scenes_follow_origin`, `sky_follows_origin`, `spin_follows_origin` (scenes, the sky and spinning things stay right when the world's centre moves), `ground_made_anew` (ground whose seed or size a script changes is new at once).
-- **Mouse, feet and effects:** `even_mouse_look` (the mouse turns the view as far on every screen), `plant_every_leg` (`FootIk` on mirrored legs), `animations_play_effects` (an animation event `effect:<name>` plays it), `wear_every_shape` (a clip, the model's own file and `Morph` reach the shapes past the 64th).
+- **Online, everybody needs the new version:** a copy built with 1.0, or with a release candidate of 1.1, and one built with 1.1 refuse each other, and the 1.1 copy says who has to update. <!-- 4138061e5 -->
+- **A published game that updates itself:** a copy built with 1.0.0 or 1.0.1 plays the first start after the update with its old engine. When the new version uses something that engine does not know, that start says "cannot start: its first scene could not be read", and the next one plays.
+- **A build leaves more files out:** private keys, sign-in files and older builds of the game. It names each one; if your game needs one, name it under `publish.include` in `project.json`. <!-- 6b840ba4f -->
+- **A game with an orthographic camera looks a little different:** shiny ground is lit evenly from edge to edge, highlights moved to where they belong, and fog no longer lies in rings. <!-- 0e8d35188 59780d16d -->
+- **Shadows that were missing are there:** the sun's from things far out of view, a spot light's from a thing just out of view, and the outline and morph of a thing just past the picture's edge. A single point on a shadow's edge can differ too. <!-- 951d9ed43 c7e06e3dc -->
+- **A crowd's far figures have other shadows,** where it has an `impostor_distance` or a `lod_distance`: each throws its own outline, where a rectangle several times as large lay on the ground, and the far figures are as light as the ones near by. So the ground under a crowd is lighter. A crowd of more than 50,000 drawn units keeps rectangles, now as large as its figures. <!-- 0e5c4801e -->
+- **Corners far away look a little lighter:** `PostProcess.ssao` fades out in the distance, where it covered hills with dark specks and lines. <!-- 8bc790638 -->
+- **Faces from a few models change:** where a model's file gives no positions for a shape (morph target, shape key), 1.0 left that shape out, and each one after it answered to the name of the one before: a smile could close an eye. Every shape answers to its own name now; if your game worked around it, use the right one. Models exported from Blender are not affected. <!-- 4cd30330b -->
+- **Voxel ground:** on a `Planet` or a `TerrainVolume`, what falls lands elsewhere than before, and a 1.0 recording over such ground does not play back. On a client of an online match `zigame.planet.dig` answers 0, and the hole comes a moment later. <!-- be9d775ff e78e68e9c -->
+- **Very full piles stand.** With more than about four thousand pairs of bodies touching at once, things used to fall through the floor. <!-- 38dd02266 -->
+- **`zigame check` may find tests of yours that fail.** 1.0 counted a play test that asks about a picture (`t.expect_pixels`, `t.expect_golden`) as passed without looking at it. Now `check` looks where there is a graphics card, and where there is none such a test counts as skipped. `zigame check <dir> --no-pictures` leaves the pictures out. <!-- b6f13f34a -->
+- **In a Zig game or native code,** a component pointer kept from one frame to the next and written through changes nothing on screen: ask for the component again each frame. A shader of your own that reads `sun_shadow_map` itself keeps the slower way of drawing shadows. <!-- 951d9ed43 c7e06e3dc -->
 
-These have no switch:
+Every other change that a game would notice has a switch, and your game keeps the old way until you turn it
+on, in Settings → Project details or with `zigame behaviour <dir> on <name>`. A new project has them all on.
 
-- A few models get their own faces back. Where a model's file gives no positions for a shape (morph target, shape key), 1.0 left that shape out, and each one after it answered to the name, weight and animation of the one before: a smile could close an eye. Every shape answers to its own now. If your game worked around this with another shape's name or number, use the right one. Models exported from Blender are not affected.
-- On a `Planet` or a `TerrainVolume`, what falls lands elsewhere than before, and a 1.0 recording over such ground does not play back.
-- Landscapes with ground materials are lit from the right side now, so they look different.
-- A single point on a shadow's edge can differ by a texel. A game's own shader that reads `sun_shadow_map` itself keeps the slower way of drawing shadows.
-- Very full piles now stand. Past about four thousand pairs of bodies touching at once, the step used to fail and things fell through the floor.
-- A Zig game or native code that keeps a component pointer from one frame to the next and writes through it changes nothing on screen: ask for the component again each frame.
-- `zigame check` may find tests of yours that fail. 1.0 counted a play test that asks about a picture (`t.expect_pixels`, `t.expect_golden`) as passed without looking at it. Now `check` looks where there is a graphics card, as `zigame test` always did, and where there is none such a test counts as skipped. `zigame check <dir> --no-pictures` leaves the pictures out.
-- Published games with updates: a copy built with 1.0.0 or 1.0.1 plays the first start after an update with its old engine. When the new version uses something that engine does not know, that start says "cannot start: its first scene could not be read", and the next one plays.
+- **Light and shadow:** `shadows_meet_casters` (a shadow begins at the foot of what throws it, no sun comes through thin walls, and a soft sun's edge is as wide as that sun makes it), `glass_lets_light_in` (clear glass throws no shadow), `shaders_on_every_surface` (your own shader is drawn on a `Terrain` and on the backs of `double_sided` surfaces). <!-- c33234e01 878abc6b0 467c455b9 -->
+- **Solid things and cloth:** `thin_boxes_are_solid` (a door, a shelf or a tile thinner than 10 cm stops what meets it in 3D; it had no body), `cloth_settles` (clothes over each other stay on in a fast turn and come to rest), `overlaps_find_all` (`overlap_sphere` and `overlap_box` look further than the first 256 bodies). <!-- 29f148c52 2baeb3bbd 38dd02266 -->
+- **Mouse, time and sound:** `even_mouse_look` (the mouse turns the view as far on every screen), `slow_motion_in_window` (`zigame.time.set_scale` slows the game's own window too), `sounds_end_once` (a `Music` with looping off is played once). <!-- 45c59fb10 5ac65f941 bc2d1cc36 -->
+- **Characters:** `plant_every_leg` (`FootIk` on mirrored legs), `wear_every_shape` (a clip, the model's own file and `Morph` reach the shapes past the 64th), `animations_play_effects` (an animation event `effect:<name>` plays it). <!-- 38dd02266 4cd30330b 5c6155b31 -->
+- **Scripts:** `hear_script_variables` (reactions and `zigame.on` hear what a script writes), `day_events` (`dawn` and `dusk` are sent). <!-- 5963ca776 0e304b510 -->
+- **Screens:** `screens_draw_as_written` (pictures fill their box, a theme keeps all its styles, Hebrew and Arabic read from right to left), `speak_translations` (a player who chose no language reads their computer's, if the game has it). <!-- 9c178d557 -->
+- **Online:** `online_menus` (menus answer while a match waits, was refused or is over), `host_runs_every_scene` (later scenes run at the host alone, so call `zigame.net.leave()` before you load your menu), `clients_act_at_once` (shots, switches and coins answer at once), `screens_leave_matches_alone` (a button changes no value of the game in lockstep or rollback). <!-- fc750114e 4138061e5 9c178d557 -->
+- **Saves:** `strict_save_keys` (a saved entity goes back only onto one with the same `Persist` key), `keep_new_variables` (an old save keeps the variables the game has gained since), `saves_follow_origin` (in a very large world a save comes back where it was made). <!-- fc750114e 45c59fb10 -->
+- **Very large worlds and ground:** `scenes_follow_origin`, `sky_follows_origin`, `spin_follows_origin` (scenes, the sky and spinning things stay right when the world's centre moves), `ground_made_anew` (ground whose seed or size a script changes is new at once), `rules_grow_models` (a growth rule that names a 3D model grows it). <!-- 45c59fb10 e78e68e9c 467c455b9 -->
 
 ### Fixed
 
+What would change a finished game has a switch and stands in the list above.
+
 #### The editor and the agent
 
+- Rolling back, switching to a fork, Undo and Discard lose no file that no checkpoint holds, and updating a package keeps what you added in its folder. Such files are put aside, and `/history` shows them and brings them back. <!-- 6f7ffb55a -->
+- In the editor, a checkpoint waits two minutes at most for git, which may be asking for a signing password or running a hook; before it could wait for ever. <!-- 6b840ba4f -->
 - A message that was not sent, because there is no agent yet or it stopped, stays in the chat box, and the chat says why. <!-- f113d2a1a -->
-- A long search after `/input`, `/assets` or `/history` no longer stops the editor when its field ends inside a letter, such as é. <!-- f113d2a1a -->
-- A `project.json` that was broken counts again as soon as it is mended, with the very words it had before too, and a page of Settings that was opened meanwhile no longer goes on saying that it could not be read. <!-- eed75b3ea -->
-- Giving an action another key keeps what somebody wrote into it by hand and zigame does not know. <!-- eed75b3ea -->
-- In the smallest window the Audio page of Settings shows how loud each bus is: the number and the meter had no room beside the slider. <!-- eed75b3ea -->
-- The line you type in under the log stays at its foot; before, it and Watch were gone once the log had seven lines. <!-- ca093e245 -->
-- The agent is no longer told to fix an error that was logged before its chat was open. <!-- 951d9ed43 -->
-- A new chat says from its first frame that zigame looks for your coding agent, and the example prompts no longer move or flash up. <!-- ec55ec342 -->
-- **Stop** ends what an agent was only just starting, on a Mac too. <!-- 244d0dd51 -->
-- A `run_lua` that fails halfway leaves nothing behind, in a running game too. <!-- 85dc70db8 -->
-- A warning under a reaction is shown whole, and a level's reaction that writes a variable of the start scene is no longer called wrong. <!-- e029d7b63 -->
-- zigames open at once keep each other's settings, recent projects and trust. <!-- 65f131640 -->
+- zigames open at once keep each other's settings, recent projects and trust. <!-- 65f131640 d40902179 -->
 - The editor and a match's host close at once. On Windows, a program that says too much, an agent that hangs when asked for its version or a Blender export that hangs no longer holds zigame up. <!-- 65f131640 5759bc017 -->
-- On Windows, ending zigame also ends the older zigame it had handed your project to. <!-- fc750114e -->
-- A play test whose picture nobody looked at no longer counts as passed. `zigame check` looks at the pictures itself. Where nothing can draw them the test is skipped, and `check`, `zigame test` and `run_tests` say so.
-- `play_look` counts an event once, and refuses a sheet of pictures over 512 MB, saying which size fits. <!-- 45c59fb10 e78e68e9c -->
+- **Stop** ends what an agent was only just starting, on a Mac too. <!-- 244d0dd51 -->
+- The agent is no longer told to fix an error that was logged before its chat was open. <!-- 951d9ed43 -->
+- A `run_lua` that fails halfway leaves nothing behind, in a running game too, and what a project's own tool changes is always saved. <!-- 85dc70db8 4b6205bbd -->
+- A `project.json` that was broken counts again as soon as it is mended. A page of Settings writes only what you changed on it, and giving an action another key keeps what somebody wrote into it by hand. <!-- eed75b3ea bc2d1cc36 -->
+- The line you type in under the log stays at its foot; before, it and Watch were gone once the log had seven lines. <!-- ca093e245 -->
+- A warning under a reaction is shown whole, and a level's reaction that writes a variable of the start scene is no longer called wrong. <!-- e029d7b63 -->
+- A long search after `/input`, `/assets` or `/history` no longer stops the editor when its field ends inside a letter, such as é. <!-- f113d2a1a -->
+- When zigame crashes on a Mac, the report names what called the function it happened in. <!-- dad747c7c -->
 
 #### Games, saves and screens
 
-- A 1.0.0 project opens on every Mac and Linux PC: 1.0.0's own program starts only on some, and 1.0.1, the same version built for all, runs the project on the others. <!-- 4021f7dd8 5759bc017 4fc8e0657 -->
-- A variable that a script or the drawer writes is heard by reactions and `zigame.on`, and a run stopped with Ctrl+C keeps its events. <!-- 5963ca776 -->
+- A game that could not be loaded again is not saved: the script hears `false` and why, and the save before stays. A full disk or a crash while saving leaves the old save too, and a save that is refused leaves the world as it was. <!-- 83fcc3623 45c59fb10 -->
 - After **Stop**, no pause menu stays over the picture, and Play runs. <!-- 45c59fb10 -->
 - A clip that plays backwards, or has looped for over an hour, is right online and after a load. <!-- 45c59fb10 -->
-- A save that is refused leaves the world as it was, and on a slow computer the mouse no longer loses part of a turn. <!-- 45c59fb10 -->
+- On a slow computer the mouse no longer loses part of a turn. <!-- 45c59fb10 -->
 - A script can set the fields that another script's file declares. <!-- 45c59fb10 -->
-- A picture over 8,192 pixels on a side is shown, smaller; a file nested thousands deep is refused in words; a body whose scale is no number is left out instead of ending the game. <!-- 45c59fb10 -->
 - Words that wrap beside something in a row keep their last line. <!-- 820065f4c -->
-- `overlap_sphere` and `overlap_box` find every body, and `FootIk` plants the foot of a mirrored leg. <!-- 38dd02266 -->
+- A run stopped with Ctrl+C keeps its list of events. <!-- 5963ca776 -->
+- A picture over 8,192 pixels on a side is shown, smaller; a file nested thousands deep is refused in words; a body whose scale is no number is left out instead of ending the game. <!-- 45c59fb10 -->
 
 #### Graphics and ground
 
-- Shadows that were missing are there: the sun's from things far out of view, a spot light's from a thing just out of view, and the outline and morph of a thing just past the picture's edge. <!-- 951d9ed43 -->
-- A thin text outline is as strong as in 1.0.0; 1.1.0-rc.1 to rc.3 drew it without its corners. <!-- fc750114e -->
-- The bumps of a landscape's ground materials are lit from the right side, and several digs in a row no longer load the scene again, stop Play and lose unsaved work. <!-- be9d775ff -->
-- A crowd that a script takes away and makes again is drawn, a morphing mesh keeps its painted colours and outline, and behind a title that pauses the game a script's ray finds a height map. <!-- e78e68e9c -->
-- A mesh that two skins wear is whole on both, and snow and moss that go with a thing lie on its model after that loads again. <!-- 4cd30330b -->
+- When the graphics card has no memory left for a part of a picture, zigame goes on and draws it in the next frame; 1.0 ended. A screenshot, a film or a player's photo is taken again, or is an error that says what to do, never a black picture. <!-- e13c10b37 -->
+- Several digs in a row no longer load the scene again, stop Play and lose unsaved work. <!-- be9d775ff -->
+- Before Play and in a screenshot, a crowd on hills stands on the ground, not inside it. <!-- 80dd449de -->
+- A crowd that a script takes away and makes again is drawn, a morphing mesh keeps its painted colours and outline, and a mesh that two skins wear is whole on both. <!-- e78e68e9c 4cd30330b -->
 - A model file of a few hundred bytes can no longer keep zigame busy for hours. <!-- 4cd30330b -->
-- In a very large world, spinning things go on spinning, and ground whose seed a script changes is new to see and to stand on. <!-- e78e68e9c -->
+- For games written in Zig: a `VolumetricChunkManager` with a full queue leaves no hole in its landscape. <!-- fd5307925 -->
 
 #### Multiplayer
 
-- Menus answer while a match the game opened waits, was refused or is over. <!-- fc750114e -->
+- On a client, a character whose clip walks it (`root_motion`) stays over its place; it ran ahead and jumped back each round. <!-- b60a52c77 -->
 - A script's dig no longer ends an online match, and holes in a second planet or cave reach the other players, also after the level starts again. <!-- 85dc70db8 e78e68e9c -->
 - In a rollback match, a sound that a wrong guess stopped, paused or turned down is heard again, and one that begins right after `stop_all` or with the next level is not cut off. <!-- ee0b82216 -->
 
 #### Publishing and platforms
 
+- A signed Mac game loads its own native code: `zigame build` signs the libraries in the app and gives it the permission to load them. <!-- 5db642e1b -->
 - zigame installed where you may not write builds games. A build that stops halfway leaves nothing behind, and a finished folder stays when signing or publishing fails after it. <!-- 45c59fb10 -->
 - A game closed during a download fetches its update at the next start, an update that can't finish leaves a whole game and all of the player's files, and double-clicking a game twice starts it. The first update of a game made with an older zigame still follows the old rules. <!-- 65f131640 -->
 - A web game with a mistake in a shader of its own is no longer a black page: that material is magenta, and the console names the file and line. A shader saved with a byte order mark compiles. <!-- e78e68e9c -->
-- A game's own shader keeps drawing when zigame gains a function with the name of one of its helpers, and `zigame check` names such a name. <!-- 4fc8e0657 -->
 
 ### Security
 
-- **Keys stay out of your history too:** no checkpoint takes a new `.env` along (`.env.example` and its like go in), and a history that begins leaves the coding agents' settings out. A history made before may hold a key: `zigame check` names the checkpoint. Replace a key that went out with it. That a build leaves these files behind came with 1.0.3, below. <!-- 65f131640 0c64b6d9f -->
+- **Keys stay out of your builds and your history:** a build leaves out `.env` files under other names, private keys and older builds that may hold one. No checkpoint takes a new `.env` along, Discard and Undo never write over one, and a new history leaves the coding agents' settings out. A history made before may hold a key: `zigame check` finds a `.env` or your update key there while that file is still in the project's folder, but no deleted file and no other key. Replace a key that others could read there, such as one in a `.env`. Don't replace the update key: the copies players have take no update signed with another, so keep a history that holds it to yourself. <!-- 65f131640 0c64b6d9f 6b840ba4f -->
+- **A project's own words can't slip into a command:** names, paths and versions from a project's files stay one quoted word in a command that zigame suggests, in every common shell. Names with spaces work there too. <!-- 4b7d86dee -->
 
 ## [1.1.0-rc.3] - 2026-12-22
 
