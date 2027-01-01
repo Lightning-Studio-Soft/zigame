@@ -2,7 +2,11 @@
 //! for the most part, and one of them that met a lit room lights no post and no patch of the dark ground
 //! (docs/RENDERING.md → "How the probes learn").
 const std = @import("std");
+const builtin = @import("builtin");
+const wgpu = @import("wgpu");
+const compute = @import("compute.zig");
 const headless = @import("headless.zig");
+const light_picture = @import("light_picture.zig");
 const support = @import("trace_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
@@ -567,6 +571,113 @@ test "light_night: where nothing moves the light doesn't either, in a hall by to
         }
     }
     try testing.expect(good);
+}
+
+fn askedOnceMore(counted: wgpu.WGPUBuffer) !u32 {
+    const lists = try support.readBuffer(allocator, u32, try headless.sharedDevice(), counted, 2);
+    defer allocator.free(lists);
+    return lists[1];
+}
+
+/// Something else for the card to do, on a device of its own, as another program would have it. Few long dispatches brought the loss hardly ever, many short ones do.
+const Company = struct {
+    device: headless.HeadlessDevice,
+    turns: compute.ComputePipeline,
+    sums: wgpu.WGPUBuffer,
+    group: wgpu.WGPUBindGroup,
+
+    const groups = 1024;
+    const dispatches = 400;
+
+    fn begin() !Company {
+        var device = try headless.HeadlessDevice.init();
+        errdefer device.deinit();
+        var turns: compute.ComputePipeline = .init(device.device, "company",
+            \\@group(0) @binding(0) var<storage, read_write> sums: array<u32>;
+            \\@compute @workgroup_size(64)
+            \\fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+            \\    var sum = id.x;
+            \\    for (var turn = 0u; turn < 50u; turn += 1u) {
+            \\        sum = sum * 1664525u + 1013904223u;
+            \\    }
+            \\    sums[id.x] = sum;
+            \\}
+        , "main", &.{compute.storageBufferEntry(0, false)});
+        errdefer turns.deinit();
+        const sums = compute.createStorageBuffer(device.device, "company", groups * 64 * 4) orelse return error.OutOfMemory;
+        return .{ .device = device, .turns = turns, .sums = sums, .group = turns.createBindGroup(&.{compute.bufferBindGroupEntry(0, sums, groups * 64 * 4)}) };
+    }
+
+    fn work(self: *const Company) void {
+        for (0..dispatches) |_| compute.ComputePass.dispatch(self.device.device, self.device.queue, &self.turns, self.group, groups, 1, 1);
+    }
+
+    fn ends(self: *const Company) void {
+        _ = wgpu.wgpuDevicePoll(self.device.device, 1, null);
+    }
+
+    fn deinit(self: *Company) void {
+        wgpu.wgpuBindGroupRelease(self.group);
+        wgpu.wgpuBufferRelease(self.sums);
+        self.turns.deinit();
+        self.device.deinit();
+    }
+};
+
+test "light_night: a room where nothing moves is the same picture to the last bit, hundreds of times over" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    const place: Night = try .room(.high);
+    defer place.live.deinit();
+    const live = place.live;
+    const wide, const high = .{ 1920, 1080 };
+    live.target.deinit();
+    live.target = try .create(device.device, wide, high);
+    try live.frames(600);
+    const calm = try live.shown();
+    defer allocator.free(calm);
+    // How many texels ask once more with all looks, in each of the four pictures after which they all have asked.
+    const counted = compute.createStorageBuffer(device.device, "light_counted", light_picture.counted_bytes) orelse return error.OutOfMemory;
+    defer wgpu.wgpuBufferRelease(counted);
+    live.renderer.light_picture.?.counted = counted;
+    defer live.renderer.light_picture.?.counted = null;
+    var usual: u32 = 0;
+    for (0..4) |_| {
+        try live.frames(1);
+        usual = @max(usual, try askedOnceMore(counted));
+    }
+    // ⚠ While other programs use the card an Apple M5 lost a number for thirty-two texels at once (`clear` in light_probes.wgsl), in about one picture of two
+    // hundred, and up to four dark dots stood in the room for it. Alone it lost none in a thousand pictures, so the card gets company here. So many
+    // pictures miss it less than once in a thousand times: 6 to 11 such groups were lost in each of nine runs. Nobody has seen it on another card.
+    var company: Company = try .begin();
+    defer company.deinit();
+    const pictures: usize = if (builtin.os.tag == .macos) 1000 else 60;
+    var odd: usize = 0;
+    var most: u8 = 0;
+    var caught: usize = 0;
+    for (0..pictures) |number| {
+        company.work();
+        try live.frames(1);
+        caught += @intFromBool(try askedOnceMore(counted) > usual);
+        const picture = try live.shown();
+        defer allocator.free(picture);
+        company.ends();
+        if (std.mem.eql(u8, picture, calm)) continue;
+        odd += 1;
+        var at: usize = 0;
+        var by: u8 = 0;
+        for (picture, calm, 0..) |is, was, lane| {
+            const off = @max(is, was) - @min(is, was);
+            if (off <= by) continue;
+            by = off;
+            at = lane / 4;
+        }
+        most = @max(most, by);
+        if (odd <= 4) std.debug.print("a room at rest: picture {d} is {d} off at {d}, {d}\n", .{ number, by, at % wide, at / wide });
+    }
+    // Told in every run there: a number above none says that a card loses it again, and that the texels which did were asked once more.
+    if (builtin.os.tag == .macos or odd > 0) std.debug.print("a room at rest: {d} of {d} pictures aren't the same, by {d} at most, and in {d} a place that had lost its light asked once more\n", .{ odd, pictures, most, caught });
+    try testing.expectEqual(0, odd);
 }
 
 test "light_night: moves_on: who stands in a dark corridor sees nothing jump when the finest probes move on" {
