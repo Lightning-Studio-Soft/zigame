@@ -43,7 +43,7 @@ pub const Recipe = struct {
 
     pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
         if (self.module != null) return self.base.createLit(self.module, self.variant);
-        const module = forward.createLitModule(self.base.device, self.base.suns(self.variant), self.variant.skinned);
+        const module = forward.createLitModule(self.base.device, self.variant.suns(), self.variant.skinned);
         defer pipeline_share.releaseShaderModule(module);
         return self.base.createLit(module, self.variant);
     }
@@ -369,7 +369,7 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     } else |_| {};
     while (builder.inHand() < most + plan.looking()) {
         const variant = plan.next(&owner.lit, owner.weathered, owner.probes, owner.soft_sun, owner.picture_hdr) orelse return;
-        if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules.place(owner.base().suns(variant), variant.skinned).*, .variant = variant })) return;
+        if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules.place(variant.suns(), variant.skinned).*, .variant = variant })) return;
         plan.making.set(placeOf(variant));
     }
 }

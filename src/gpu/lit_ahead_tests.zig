@@ -119,6 +119,21 @@ test "a pipeline for one kind of sun stands in for the other, and for nothing el
     try expectEqual(null, lit.standing(.{ .toon = true, .hdr = true, .soft_sun = true }));
 }
 
+test "a plain surface under a hard sun has none of a soft one's rays in its shader, whatever the card" {
+    try expectEqual(.hard, (LitVariant{ .toon = false }).suns());
+    try expectEqual(.both, (LitVariant{ .toon = false, .soft_sun = true }).suns());
+    for ([_]bool{ false, true }) |sparing| {
+        var window: Window = undefined;
+        try window.initOn(sparing);
+        defer window.deinit();
+        try window.frame();
+        const pipeline = &window.slab.renderer.pipeline;
+        try expect(!pipeline.soft_sun and pipeline.lit.built > 0);
+        for ([_]bool{ false, true }) |skinned| try expect(pipeline.lit.modules.place(.both, skinned).* == null);
+        try expect(pipeline.lit.modules.place(.hard, false).* != null);
+    }
+}
+
 test "what the project's files name is made before what nobody has" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

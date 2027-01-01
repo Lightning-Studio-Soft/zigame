@@ -799,7 +799,7 @@ const New = enum {
     }
 };
 
-test "first use: a sun that gets a size in the middle of a scene keeps no frame waiting for a surface, and the picture is right at once" {
+test "first use: a sun that gets a size in the middle of a scene keeps no frame waiting for a surface, and every edge is soft once its shader is made" {
     var window: Window = undefined;
     try window.init();
     defer window.deinit();
@@ -830,10 +830,10 @@ test "first use: a sun that gets a size in the middle of a scene keeps no frame 
     defer first.deinit();
     const still = try window.still();
     defer still.deinit();
+    // Depth and layers have soft edges at once, the plain surfaces those they had (`sun_hard_render_tests.zig`).
     try expect(first.furthest(hard) > 5);
-    try expectEqual(0, first.furthest(still));
 
-    // Its own is made behind the frames, and gives that picture too.
+    // Their own is made behind the frames, and gives the right picture.
     for (0..4000) |_| {
         if (pipeline.lit.get(own) != null) break;
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
@@ -888,6 +888,29 @@ test "first use: a game that starts under a soft sun has its pipelines made in t
     light.shadow_softness = 4;
     renderer.warmUpFor(&window.slab.world, .{});
     try expect(made[0] != null);
+}
+
+test "first use: a scene under a soft sun has its soft edges in its first picture, though one under a hard sun went before it" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    _ = try window.cube("Above", math.vec3(0.1, 0.9, 0), gray);
+    try window.open();
+    const hard = try window.shown();
+    defer hard.deinit();
+
+    // Nothing is made behind the frames from here on.
+    try hold(&window.slab.renderer.pipeline.builder);
+    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 4;
+    window.slab.renderer.warmed = .{};
+    try window.frame();
+    const soft = try window.shown();
+    defer soft.deinit();
+    const still = try window.still();
+    defer still.deinit();
+    std.debug.print("first use: a scene's first picture under a soft sun is {d} from the last under a hard one, {d} from a screenshot\n", .{ soft.furthest(hard), soft.furthest(still) });
+    try expect(soft.furthest(hard) > 20);
+    try expectEqual(0, soft.furthest(still));
 }
 
 test "first use: what comes later is made beside the frames, which go on without it and keep what they had" {

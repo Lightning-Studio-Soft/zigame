@@ -106,6 +106,9 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     // The plain ones for light probes, which a host that warmed up lacks until a
     // scene has them.
     self.pipeline.useProbes(pictures.bounced);
+    // And a soft sun's: until they are there a hard one's stand in, with hard edges. Where the driver compiles slowly the first
+    // frame waits for what it shows alone (`makeShown`).
+    if (wait and !seen and self.pipeline.soft_sun and !self.pipeline.sparing and self.pipeline.lit.plain_ready) self.pipeline.warmUp();
     // And what makes their light. With no room for it the frame tells.
     if (!seen and self.pipeline.lit.plain_ready) bounced_light.warmUp(self, bounced) catch {};
     // With no memory left the frames ask.

@@ -803,7 +803,7 @@ the game asks for Vulkan first, so this is a PC without a Vulkan driver. On that
   real water comes over it when that one is there as well.
 - **Under a hard sun a shader has nothing of a soft one in it** (`sun_asks.hardOnly`, `shaders/sun_hard.wgsl`): the
   rays and the wide filter are a third of what FXC has to do, whether a pixel comes by them or not. It draws the same
-  picture to the byte. That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
+  picture to the byte. Plain lit surfaces have it so on every card (→ "What a lit pixel costs"). That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
   contact shadows, water one sees into and a game's own shaders, but for one that names a function of
   `sun_soft.wgsl` itself. **When the sun turns soft in play**, those stand in, so every shadow is there with a hard edge, until the ones with the rays
   are made behind the frames, and no frame waits. Those draw a hard sun too, so turning back needs nothing. A new
@@ -6613,14 +6613,16 @@ a shader may already; that buffer stays under the 128 MB a browser binds. They a
 under a sun that has a size to the first without, and `zigame perf` names them ("the sun's shadows in
 blocks").
 
-**Only a soft sun's pipelines hold the lookup** (`LitVariant.soft_sun`, `override LIT_SOFT_SUN`): it is a
-tenth more instructions on a Radeon 8060S, which a hard sun would carry for nothing. A scene has the one
-kind or the other made, 48 at the start either way (→ "Spikes"). Both draw both kinds of sun, and the same
-picture, so when a script gives the sun its size in the middle of a scene no frame waits: a surface goes on
-with the pipeline it has until its own is made behind the frames. Layers, ground materials, crowds and
+**Only a soft sun's pipelines hold the lookup** (`LitVariant.soft_sun`, `override LIT_SOFT_SUN`), which a
+hard sun would carry for nothing, and the plain ones of a hard sun hold none of the rays either
+(`LitVariant.suns`, → "What a lit pixel costs"). A scene has the one kind or the other made, 48 at the start
+either way (→ "Spikes"), and before its first picture. A soft sun's draw a hard one too. When a script gives the
+sun its size in the middle of a scene no frame waits: a plain surface goes on with the pipeline it has, whose
+edges are hard, until its own is made behind the frames. Layers, ground materials, crowds and
 surfaces with depth or wear keep theirs until the next scene, and a shader of a game's own for as long as it
-is loaded: they read the map for every pixel until then, as all did before. Three small compute pipelines
-are made in that frame. The browser, which makes everything as it first draws it, makes the kind it draws.
+is loaded: they have soft edges at once, and read the map for every pixel until then, as all did before. Three
+small compute pipelines are made in that frame. The browser, which makes everything as it first draws it, makes
+the kind it draws.
 
 The main pass on an M5 at 1920x1080, the fastest tenth of 250 frames:
 
@@ -6708,7 +6710,7 @@ bound by up to 0.000012 of the map's depth. Reflections had a coarser depth, and
 few pixels off. Round the bits (`kept_halves` in `sun_blocks.wgsl`); the same scan finds such a line.
 
 The main pass is the dearest after the full-screen effects, and at 4K what its shader is
-made of matters more than how many draws there are. Three things make a shader dear without
+made of matters more than how many draws there are. Four things make a shader dear without
 changing a pixel:
 
 - **An unrolled loop.** A driver that knows a loop's count unrolls it, at every place its
@@ -6725,6 +6727,21 @@ changing a pixel:
   through, stays a branch at each of them, and the reads wait for one another. Where both sides are
   short, sums that give either do without (`bounded` in `temporal.wgsl` and `upscale.wgsl`): the
   upscaler's gather has 9 branches where it had 37, and its three passes take a fifth less.
+- **A value kept through the dearest place.** A GPU gives every pixel the registers of the shader's worst path,
+  whether it goes there or not, and the more that is, the fewer pixels it works on side by side: a Radeon
+  takes 14 groups at once with 108 registers each, 18 with 84 and 20 with 72. The worst place is the shadow lookup in the
+  loop over the lights, and what is read after it is kept through it. So everything that a light's own numbers
+  say (what it gives a plain surface; the band, the painted dot and the texels a pixel spans for a toon one) is worked out
+  **before** its shadow is looked up, and so are the clouds before the sun; what has nothing to do with the lights
+  (fog, the grain against bands) comes after the loop. And a scene without a soft sun has none of its rays in
+  the shader (`LitVariant.suns`). Together that took a toon pipeline from 108 registers to 84 and a plain one from
+  96 to 72, with the same picture to the byte.
+  The main pass at 1920x1080 on that Radeon, the middle of six rounds:
+
+  | Game | All of it kept | Now |
+  |---|---|---|
+  | Mushroom Forest (plain) | 0.145 ms | 0.134 ms |
+  | Afterimage (toon) | 0.341 ms | 0.305 ms |
 
 And one thing the other way round: **a short loop with few turns is written out** (`sun_tent`,
 `sample_spot_shadow`, the painterly rows). A Radeon's compiler unrolls it by itself (no change there). On an M5, writing
@@ -6732,9 +6749,9 @@ the taps out took a fifth off Lamplighter's 4K frame without paint (15.3 to 12.4
 cycles) and 16 % with paint, so Apple's compiler most likely kept the loop, the guard wgpu adds to
 it on Metal and the weights picked by index.
 
-With the tent's four taps that is **3,600 instructions, 92 reads, 108 registers**. Read your
+Under a hard sun a toon pipeline is at most **6,400 instructions, 147 reads, 84 registers** there. Read your
 own with `RADV_DEBUG=nocache,shaderstats zigame bench <dir> --frames 2 --render 640x360`.
-`gpu/shadow_system_tests.zig` ("what a lit pixel costs") holds both rules.
+`gpu/shadow_system_tests.zig` ("what a lit pixel costs") holds these rules.
 
 ⚠ **What is in the shader is paid for once more when it is compiled**, and Direct3D 12's FXC (see "Traps")
 pays more than in proportion: it puts every call's copy in its place and looks at all of it again and
@@ -6750,7 +6767,7 @@ compiles no faster, and an NVIDIA card took longer over a scene that has no atla
 
 **PBR is drawn without the toon code** (`LitVariant.toon`, `override LIT_TOON` in
 `pbr.wgsl`). Toon and face shading are half the lit shader, and a PBR pixel paid for them
-without running them: without, it is 1,960 instructions, 38 reads and 72 registers. Each draw
+without running them: without, it is 5,200 instructions, 101 reads and 72 registers. Each draw
 says whether one of its instances is toon (`DrawCommand.toon`; an instanced draw of both kinds
 takes the pipeline that shades both), a crowd goes by its own material, and a custom material
 never has it. A model's second UV layout and an occlusion picture of its own are switches of the
