@@ -440,10 +440,16 @@ const Night = struct {
 
     /// The most a square of 8 pixels on the ground up to ten metres before the runner is lighter than it should be, and how
     /// many of 4 pixels in the whole picture are darker by more than 15. Farther off the light comes from coarser grids.
+    ///
+    /// Where the still picture and the one of who stands there differ there isn't one right light, and as much as they do is allowed on top:
+    /// the edge of the light that bounces out of a garage lies a pixel or two elsewhere in a still picture, for who runs and for who stands. At a
+    /// square where it lies that alone is up to 17 of 255, and at 1920 by 1080 nobody sees it. So this lets more through
+    /// at such an edge: at 7 to 11 of the 517 squares more than 8 of 255, and at half of them 0.3 or less.
     fn apart(picture: []const u8, right: []const u8, stood: []const u8) Off {
         var off: Off = .{};
         for (0..height / 4 - 1) |row| for (0..width / 4 - 1) |column| {
-            const lighter = square(picture, column, row, 8) - @max(square(right, column, row, 8), square(stood, column, row, 8));
+            const should = @max(square(right, column, row, 8), square(stood, column, row, 8)) + between(right, stood, column, row, 8);
+            const lighter = square(picture, column, row, 8) - should;
             if (row * 4 >= height * 5 / 8 and lighter > off.lighter) off = .{ .lighter = lighter, .darker = off.darker, .column = column * 4, .row = row * 4 };
             if (square(picture, column, row, 4) - square(right, column, row, 4) < -15) off.darker += 1;
         };
@@ -454,6 +460,16 @@ const Night = struct {
         var sum: f64 = 0;
         for (row * 4..row * 4 + side) |down| for (column * 4..column * 4 + side) |across| {
             for (picture[(down * width + across) * 4 ..][0..3]) |lane| sum += @floatFromInt(lane);
+        };
+        return sum / @as(f64, @floatFromInt(side * side * 3));
+    }
+
+    /// How far two pictures are from each other in a square, pixel by pixel.
+    fn between(one: []const u8, other: []const u8, column: usize, row: usize, side: usize) f64 {
+        var sum: f64 = 0;
+        for (row * 4..row * 4 + side) |down| for (column * 4..column * 4 + side) |across| {
+            const at = (down * width + across) * 4;
+            for (one[at..][0..3], other[at..][0..3]) |here, there| sum += @floatFromInt(@max(here, there) - @min(here, there));
         };
         return sum / @as(f64, @floatFromInt(side * side * 3));
     }
