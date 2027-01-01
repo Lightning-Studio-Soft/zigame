@@ -947,13 +947,17 @@ test "light_even: the light of a hole dug into a cave comes evenly, and goes onc
 test "light_even: so does the light of a door that swings, or that opens beside a flame, a lift or somebody who walks in" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     var even = true;
-    // At `low` its light is there after 37 to 40 pictures, by where the rays go on from. So it takes the mean of four starts, every other one of `eight`.
-    for (qualities(null)) |quality| even = try watch(Room, .swings, quality, .{ .arrives = 40, .beside = 0.15, .wall = 0.4, .steps = 11, .steps_most = 20, .turned = switch (quality) {
+    // The light waits for something large that still moves, but not for ever (`LightProbes.followSwing`). Each of the next two finds one half of that, by the mean of three starts.
+    // `swings` at `medium`: without the wait one square goes 19 to 24 of 255 ahead of the one beside it, with it 9 (7 to 13 by the start).
+    // `creeps`, longer than the light may wait: if that had no end, its light would be there after 80 pictures, and it is after 74 (72 to 75 by the start).
+    // All this is the light the probes have, looked up a square at a time, not the picture, in which such a step is hardly seen. Which square goes ahead, and how far, is luck of where
+    // the rays go on from. At `low` the light of `swings` is there after 37 to 40 pictures, by the start too: so every other one of `eight`.
+    for (qualities(null)) |quality| even = try watch(Room, .swings, quality, .{ .arrives = 40, .beside = 0.15, .wall = 0.4, .steps = 11, .steps_most = if (quality == .medium) 14 else 20, .turned = switch (quality) {
         .low => &.{ 0, 662, 1324, 1986 },
         .high => &.{ 0, 993, 1655 },
-        else => &.{0},
+        else => &.{ 0, 662, 1324 },
     } }) and even;
-    for (qualities(.medium)) |quality| even = try watch(Room, .creeps, quality, .{ .arrives = 80, .beside = 0.15, .wall = 0.4, .steps = 11, .steps_most = 20 }) and even;
+    for (qualities(.medium)) |quality| even = try watch(Room, .creeps, quality, .{ .arrives = 77, .beside = 0.15, .wall = 0.4, .steps = 11, .steps_most = 20, .turned = &.{ 0, 662, 1324 } }) and even;
     for (qualities(.medium)) |quality| {
         even = try watch(Room, .candle, quality, .{ .arrives = 28, .beside = 0.15, .wall = 0.4, .steps = 10, .steps_most = 18 }) and even;
         even = try watch(Room, .torch, quality, .{ .arrives = 28, .beside = 0.17, .wall = 0.45, .steps = 9, .steps_most = 21 }) and even;

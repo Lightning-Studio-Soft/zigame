@@ -351,6 +351,85 @@ const Night = struct {
         return light / (5 * 7 * 3);
     }
 
+    /// The last pictures of a second's run are half a metre of the way apart. Runs from 2 and from 0 pass the same places, so one picture of who stands
+    /// at each and one traced serve both, and who stands is looked at from as many places before the first as `comes_within` says.
+    const run_first = 35;
+    const run_pictures = 6;
+    const comes_within = 3;
+    const run_places = comes_within + 4 + run_pictures;
+
+    /// Where the runner is at one of those places.
+    fn runPlace(index: usize) f32 {
+        return -0.5 * @as(f32, @floatFromInt(index));
+    }
+
+    /// What somebody who stands sees at each of them, or with `traced` a path-traced picture.
+    fn standAt(self: Night, first: usize, traced: bool) ![run_places][]u8 {
+        var all: [run_places][]u8 = @splat(&.{});
+        errdefer for (all) |picture| allocator.free(picture);
+        self.live.renderer.path_traced = if (traced) .{ .samples = 1024, .jitter = false } else null;
+        defer self.live.renderer.path_traced = null;
+        for (first..run_places) |index| {
+            self.live.from = from(runPlace(index));
+            all[index] = try self.live.right();
+        }
+        return all;
+    }
+
+    /// The place on the floor four to ten metres before a runner where their picture is farther from the traced one, too dark or too light, than the
+    /// picture of who stands there, or of who stands 1.5 metres before that if it is the farther off: `off`, and how light the place is in each.
+    const Late = struct { off: f64 = -255, run: f64 = 0, stands: f64 = 0, traced: f64 = 0, ahead: f32 = 0, across: f32 = 0, picture: usize = 0 };
+
+    fn runLate(self: Night, starts: f32, later: usize, stands: *const [run_places][]u8, traced: *const [run_places][]u8) !Late {
+        const live = self.live;
+        live.from = from(starts);
+        try live.frames(400 + later);
+        var late: Late = .{};
+        for (1..run_first + 5 * (run_pictures - 1) + 1) |number| {
+            live.from = from(self.place(starts, number));
+            try live.frames(1);
+            if (number < run_first or number % 5 != 0) continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            const index: usize = @intFromFloat(@round(-2 * self.place(starts, number)));
+            const here = stands[index];
+            for (0..13) |further| for (0..5) |aside| {
+                const ahead = 4 + 0.5 * @as(f32, @floatFromInt(further));
+                const across = 0.4 * (@as(f32, @floatFromInt(aside)) - 2);
+                const right = floorAt(traced[index], ahead, across);
+                const runs = floorAt(picture, ahead, across);
+                const near = floorAt(here, ahead, across);
+                const before = floorAt(stands[index - comes_within], ahead + 0.5 * comes_within, across);
+                const stood = if (@abs(near - right) > @abs(before - right)) near else before;
+                const off = @abs(runs - right) - @abs(stood - right);
+                if (off > late.off) late = .{ .off = off, .run = runs, .stands = stood, .traced = right, .ahead = ahead, .across = across, .picture = number };
+            };
+        }
+        return late;
+    }
+
+    /// How light 30 by 40 centimetres of the floor are in a picture, as a screen shows it, of 255: so many metres ahead and beside the middle.
+    /// ⚠ The mean of the light itself: a traced picture is grainy there, and the mean of what a screen gets for grain is darker than the light.
+    fn floorAt(picture: []const u8, ahead: f32, across: f32) f64 {
+        var light: f64 = 0;
+        for (0..5) |along| for (0..7) |aside| {
+            const far = ahead + 0.1 * (@as(f32, @floatFromInt(along)) - 2);
+            const beside = across + 0.05 * (@as(f32, @floatFromInt(aside)) - 3);
+            // As `from` looks: 50 degrees high, from 1.65 metres, and down by 0.15 in 64.
+            const scale = height / 2 / @tan(math.toRadians(25.0));
+            const column: usize = @intFromFloat(width / 2 + scale * beside / far);
+            const row: usize = @min(@as(usize, @intFromFloat(height / 2 + scale * (1.65 / far - 0.15 / 64.0))), height - 1);
+            for (picture[(row * width + column) * 4 ..][0..3]) |lane| light += linear(lane);
+        };
+        light /= 5 * 7 * 3;
+        return 255 * if (light <= 0.0031308) light * 12.92 else 1.055 * std.math.pow(f64, light, 1.0 / 2.4) - 0.055;
+    }
+
+    fn linear(lane: u8) f64 {
+        const value = @as(f64, @floatFromInt(lane)) / 255;
+        return if (value <= 0.04045) value / 12.92 else std.math.pow(f64, (value + 0.055) / 1.055, 2.4);
+    }
+
     fn place(self: Night, starts: f32, number: usize) f32 {
         return starts - self.speed * @as(f32, @floatFromInt(number)) / 60;
     }
@@ -633,21 +712,48 @@ test "light_night: turns: who runs, stops and turns right round has the light of
 
 test "light_night: who runs through a dark corridor sees the light that the rooms before them have" {
     if (!try support.tracesFast()) return error.SkipZigTest;
-    var good = true;
-    for ([_]Quality{ .low, .medium, .high }) |quality| for ([_]f32{ 2, 0 }) |starts| {
-        const corridor: Night = try .corridor(quality);
+    const traced = traced: {
+        const corridor: Night = try .corridor(.low);
         defer corridor.live.deinit();
-        const off = try corridor.run(starts, false);
-        const said = "a run through a corridor from {d:.0}, {t}: {d:.1} squares too dark, {d:.1} too light at {d}, {d} in picture {d}\n";
-        const values = .{ starts, quality, off.darker, off.lighter, off.column, off.row, off.picture };
-        lab.say(said, values);
-        // At `low` the rooms ahead come late without that rule as well. At `medium` it is up to 7.8, nearly all of it in the far end, which
-        // the picture of who stands there has right. The floor behind the light of a door was 23 too light while what rays had found from
-        // afar was kept for as long as for who stands.
-        if (off.darker < @as(f64, if (quality == .low) 60 else 10) and off.lighter < 15) continue;
-        std.debug.print(said, values);
-        good = false;
+        break :traced try corridor.standAt(Night.comes_within, true);
     };
+    defer for (traced) |picture| allocator.free(picture);
+    // Which rays find a lit room first is chance, so the middle of several starts counts, and each begins a picture later (the street above).
+    const turns = [_]u16{ 0, 332, 1986, 83, 166 };
+    var good = true;
+    for ([_]Quality{ .low, .medium, .high }) |quality| {
+        // `medium` and `high` run once and from 0 alone: the pictures of who stands take the longest there, and no start came near what may be.
+        const all = quality == .low;
+        const stands = stands: {
+            const corridor: Night = try .corridor(quality);
+            defer corridor.live.deinit();
+            break :stands try corridor.standAt(if (all) 0 else Night.run_places - Night.run_pictures - Night.comes_within, false);
+        };
+        defer for (stands) |picture| allocator.free(picture);
+        const several = turns[0..if (all) turns.len else 1];
+        const ways = [_]f32{ 0, 2 };
+        for (ways[0..if (all) ways.len else 1]) |starts| {
+            var offs: [turns.len]f64 = undefined;
+            for (several, offs[0..several.len], 0..) |turned, *off, later| {
+                const corridor: Night = try .corridor(quality);
+                defer corridor.live.deinit();
+                corridor.live.renderer.bounced.turned = turned;
+                const late = try corridor.runLate(starts, later, &stands, &traced);
+                off.* = late.off;
+                lab.say("late in a corridor, {t} from {d:.0}, rays {d}: {d:.1} ({d:.0}, {d:.0} standing, {d:.0} traced) {d:.1} m ahead, {d:.1} across, picture {d}\n", .{ quality, starts, turned, late.off, late.run, late.stands, late.traced, late.ahead, late.across, late.picture });
+            }
+            std.mem.sort(f64, offs[0..several.len], {}, std.sort.asc(f64));
+            const middle = offs[several.len / 2];
+            // On an AMD and an Apple card the middle start is 11.7 to 17.8 farther off at `low` (single ones 10.5 to 18.4), and 29.4 to 32.8 (28.1 to 33.0)
+            // while what rays had found from afar was kept for as long as for who stands (`PROBE_FAR_WITHIN_NEARER` of light_picture.wgsl at 0).
+            // ⚠ That fault shows at `low` alone. At `medium` and `high` no start was above 10.0, with it or without.
+            // What becomes of the light once the runner stops or turns is in the tests named "stops" and "turns".
+            const most: f64 = if (all) 24 else 12;
+            if (middle < most) continue;
+            std.debug.print("a run through a corridor from {d:.0}, {t}: {d:.1} of 255 farther from traced than for who stands, {d:.0} may\n", .{ starts, quality, middle, most });
+            good = false;
+        }
+    }
     try testing.expect(good);
 }
 
