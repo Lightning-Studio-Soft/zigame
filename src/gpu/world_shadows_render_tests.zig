@@ -140,7 +140,7 @@ const Rig = struct {
         defer for (pictures) |picture| allocator.free(picture);
         errdefer std.debug.print("\n[kept shadows] {s}\n", .{what});
         try reference_picture.expectSame(pictures[0], pictures[2]);
-        try reference_picture.expectSame(pictures[0], pictures[3]);
+        try reference_picture.expectExact(self.device.repeats, pictures[0], pictures[3]);
         if (!self.flown) {
             try reference_picture.expectSame(pictures[0], pictures[1]);
         } else try reference_picture.expectClose(.{ .pixels = pictures[0], .width = width, .height = height }, .{ .pixels = pictures[1], .width = width, .height = height });
@@ -399,7 +399,7 @@ test "shadow atlas: a few lamps look as they do in maps of their own" {
     _ = try rig.draw(&pictures);
     defer for (pictures) |picture| allocator.free(picture);
     try reference_picture.expectSame(pictures[0], pictures[2]);
-    try reference_picture.expectSame(pictures[0], pictures[3]);
+    try reference_picture.expectExact(rig.device.repeats, pictures[0], pictures[3]);
     // `[1]` keeps no maps, so it has no atlas: the cube maps, one tap each.
     var far: usize = 0;
     for (0..width * height) |pixel| {
@@ -465,7 +465,7 @@ test "shadow atlas: maps that are kept are the maps drawn whole, while things mo
             defer for (pictures) |picture| allocator.free(picture);
             errdefer std.debug.print("\n[shadow atlas] {s}\n", .{what});
             try reference_picture.expectSame(pictures[0], pictures[2]);
-            try reference_picture.expectSame(pictures[0], pictures[3]);
+            try reference_picture.expectExact(which.device.repeats, pictures[0], pictures[3]);
             return passes;
         }
     }.same;
@@ -517,7 +517,7 @@ test "shadow atlas: a budget puts lights off, and each has its turn" {
     _ = try rig.draw(&pictures);
     defer for (pictures) |picture| allocator.free(picture);
     try reference_picture.expectSame(pictures[0], pictures[2]);
-    try reference_picture.expectSame(pictures[0], pictures[3]);
+    try reference_picture.expectExact(rig.device.repeats, pictures[0], pictures[3]);
 }
 
 test "shadow atlas: a film's shadows are the same whatever was drawn before it and between its pictures" {
