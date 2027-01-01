@@ -214,6 +214,7 @@ What would change a finished game has a switch and stands in the list above.
 - zigame installed where you may not write builds games. A build that stops halfway leaves nothing behind, and a finished folder stays when signing or publishing fails after it. <!-- 45c59fb10 -->
 - A game closed during a download fetches its update at the next start, an update that can't finish leaves a whole game and all of the player's files, and double-clicking a game twice starts it. The first update of a game made with an older zigame still follows the old rules. <!-- 65f131640 -->
 - A web game with a mistake in a shader of its own is no longer a black page: that material is magenta, and the console names the file and line. A shader saved with a byte order mark compiles. <!-- e78e68e9c -->
+- On a first visit a web game no longer stops for a moment right after its first picture. "Loading…" stays a second or two longer instead, until the pictures are ready, and the game runs evenly from its first step; keys you press meanwhile count. <!-- 66846370b -->
 
 ### Security
 
