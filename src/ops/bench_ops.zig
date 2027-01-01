@@ -509,7 +509,7 @@ fn benchRender(self: *Session, width: u32, height: u32) api.Error!struct { cpu_n
         return opsFail("bench: render", @errorName(err), error.RenderFailed);
     };
     const elapsed = clock.now() - started;
-    stats.ns = if (elapsed > 0) @intCast(elapsed) else 0;
+    stats.ns = @as(u64, @intCast(@max(elapsed, 0))) -| stats.aside_ns;
     self.noteRender(stats);
     return .{ .cpu_ns = stats.encode_ns orelse stats.ns, .gpu_ns = if (stats.gpu) |timed| timed.span_ns else null };
 }

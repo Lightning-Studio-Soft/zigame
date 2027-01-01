@@ -19,8 +19,8 @@ pub const Adapter = struct {
         return self.backend == wgpu.WGPUBackendType_D3D12;
     }
 
-    /// Whether a shader that needs fewer registers draws faster. Apple's cards drew a hard sun as fast with a soft one's rays in the
-    /// shader as without (an M5), so on Metal none is made without (`LitVariant.lean`).
+    /// Whether a hard sun is drawn faster without a soft one's rays in the shader (`LitVariant.lean`). On an M5 a toon surface took a
+    /// twentieth longer without them, and a plain one as long.
     pub fn gainsByLean(self: Adapter) bool {
         return self.backend != wgpu.WGPUBackendType_Metal;
     }

@@ -1032,7 +1032,7 @@ fn isSettled(pipeline: *const forward.ForwardPipeline) bool {
 }
 
 /// How many of a hard sun's lean pipelines there are.
-fn leanOnes(pipeline: *const forward.ForwardPipeline) usize {
+pub fn leanOnes(pipeline: *const forward.ForwardPipeline) usize {
     var count: usize = 0;
     for (0..lit_ahead.Set.bit_length) |place| {
         const variant = lit_ahead.variantAt(place);
@@ -1139,7 +1139,7 @@ test "first use: a sun that gets a size, a weather or another scene finds all it
     }
 }
 
-test "first use: a screenshot by a window's own renderer waits for no lean pipeline, and a picture that is measured is drawn with them" {
+test "first use: a screenshot by a window's own renderer waits for no lean pipeline, and pictures that are measured have them made between two" {
     var window: Window = undefined;
     try window.init();
     defer window.deinit();
@@ -1160,8 +1160,9 @@ test "first use: a screenshot by a window's own renderer waits for no lean pipel
     renderer.measured = true;
     defer renderer.measured = false;
     try window.frame();
-    // With that of a wall that starts to fade.
-    try expect(leanOnes(&renderer.pipeline) >= plain_looks.len);
+    try expectEqual(built, renderer.pipeline.lit.built);
+    lit_ahead.catchUp(&renderer.pipeline);
+    try expectEqual(plain_looks.len, leanOnes(&renderer.pipeline));
     const measured = renderer.pipeline.lit.built;
     try window.frame();
     try expectEqual(measured, renderer.pipeline.lit.built);

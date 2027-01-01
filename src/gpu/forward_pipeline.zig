@@ -1522,13 +1522,13 @@ pub const ForwardPipeline = struct {
 
     /// Have what a draw goes through there: its own pipeline, but for a frame
     /// that a person watches while another stands in. Then its own is made behind.
-    /// A hard sun's lean one no frame waits for: those that a person watches have it made for what they show (`coming`: what may be
-    /// drawn next, and has none made), and others do without.
+    /// A hard sun's lean one no frame waits for. Those that a person watches have it made behind them for what they show (`coming`: what
+    /// may be drawn next, and has none made), those that are measured between two of them (`lit_ahead.catchUp`), and others do without.
     fn ensureDrawn(self: *ForwardPipeline, v: LitVariant, coming: bool) void {
         if (v.soft_sun or !self.hasLean()) return if (self.standsIn(v)) lit_ahead.standIn(self, v) else self.ensureLit(v);
         if (self.leansAtOnce()) return self.ensureLit(v.leaned());
         if (self.lit.drawn(v) == null) self.ensureLit(v);
-        if (self.watched and !coming) lit_ahead.expect(self, v.leaned());
+        if ((self.watched or self.measured) and !coming) lit_ahead.expect(self, v.leaned());
     }
 
     /// Whether a hard sun has lean pipelines beside the others. Where one takes seconds all are as lean (`PipelineBase.suns`).
@@ -1537,9 +1537,9 @@ pub const ForwardPipeline = struct {
     }
 
     /// Whether they are made in the place of the others, by the frame that draws with them: where nothing is made behind the frames, in a
-    /// browser, and for a picture that is measured.
+    /// browser.
     fn leansAtOnce(self: *const ForwardPipeline) bool {
-        return self.hasLean() and (self.measured or !lit_ahead.possible);
+        return !lit_ahead.possible and self.hasLean();
     }
 
     /// Whether a frame that a person watches draws `v` with the pipeline for the

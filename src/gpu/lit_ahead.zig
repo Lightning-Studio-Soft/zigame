@@ -388,13 +388,13 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
 /// would have been made.
 pub fn catchUp(owner: *ForwardPipeline) void {
     if (comptime !possible) return;
-    if (!owner.sparing) return;
+    if (!owner.sparing and !owner.hasLean()) return;
     const waited_for = owner.builder.waited_for;
     defer owner.builder.waited_for = waited_for;
     var expected = owner.ahead.expected;
     var places = owner.ahead.expected.iterator(.{});
     while (places.next()) |place| if (!variantAt(place).suits(owner.weathered, owner.probes, owner.soft_sun)) expected.unset(place);
-    make(owner, &expected);
+    if (expected.count() > 0) make(owner, &expected);
 }
 
 test {

@@ -6626,9 +6626,9 @@ are made in that frame. The browser, which makes everything as it first draws it
 registers (→ "What a lit pixel costs"). They draw a hard sun alone, the same picture to the byte, so they only ever take
 the place of one that is there (`LitPipelines.drawn`): a window makes them behind its frames, for what it shows and nothing
 else, one at a time, once the workers have had nothing other to do for 30 frames (`lit_ahead.quiet_frames`). No frame waits
-for one, and with the sun's size the others are back in that very frame. The browser, and what is measured (`zigame bench`),
-make them in the place of the others, as they first draw them. On Metal none is made: an M5 drew no faster with them
-(`Adapter.gainsByLean`).
+for one, and with the sun's size the others are back in that very frame. What is measured (`zigame bench`) has
+each made between two pictures, which costs neither of them anything, and the browser makes them in the place of the others, as
+it first draws them. On Metal none is made (`Adapter.gainsByLean`).
 
 The main pass on an M5 at 1920x1080, the fastest tenth of 250 frames:
 
@@ -6751,9 +6751,8 @@ changing a pixel:
   | Mushroom Forest (plain) | 0.145 ms | 0.134 ms |
   | Afterimage (toon) | 0.341 ms | 0.305 ms |
 
-  An M5 gains nothing by it, and there a toon surface costs a little more: Afterimage's main pass went from 3.49 to 3.72 ms and
-  its picture from 11.3 to 11.7 ms, while Mushroom Forest and Swarmfall stayed as they were. No order suits both: each
-  value was put back behind the lookup by itself, which gave the M5 less than half of that back and took the Radeon a step up.
+  An M5 gains nothing by it. With the lean pipelines a toon surface even cost more there (Afterimage's main pass 3.69 ms in the
+  place of 3.49), so on Metal none is made, and both games take as long as before.
 
 And one thing the other way round: **a short loop with few turns is written out** (`sun_tent`,
 `sample_spot_shadow`, the painterly rows). A Radeon's compiler unrolls it by itself (no change there). On an M5, writing

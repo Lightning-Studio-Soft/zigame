@@ -160,6 +160,7 @@ test "on a card that gains nothing by them no lean pipeline is made, for a windo
         for (0..2) |_| {
             try window.rest();
             pipeline.builder.finish();
+            lit_ahead.catchUp(pipeline);
         }
         try expectEqual(0, pipeline.ahead.expected.count());
         try expectEqual(0, pipeline.builder.ahead);
@@ -493,6 +494,70 @@ test "a run that is measured has what its frames expect made between two picture
     _ = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
     try expect(renderer.pipeline.lit.get(twin) != null);
     try expectEqual(waited, renderer.pipeline.builder.waited_for);
+}
+
+test "a look that comes into view in the middle of a run that is measured costs none of its pictures a pipeline" {
+    var scene: @import("measured_scene_fixture.zig").Scene = try .init();
+    defer scene.deinit();
+    const device = try headless.sharedDevice();
+    var renderer: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(scene.root);
+    renderer.pipeline.sparing = false;
+    renderer.pipeline.leans = true;
+    renderer.warmUp();
+    var target: ?world_renderer.ColorTarget = null;
+    defer if (target) |*made| made.deinit();
+    const host = measured_frame.Host{ .world = &renderer, .overlay = null, .target = &target };
+    const things = [_][]const u8{
+        "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\"}}",
+        "{\"Transform\":{\"position\":[0.3,0.5,0]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Material\":{\"double_sided\":true}}",
+    };
+    for (things) |thing| {
+        _ = try scene.spawn("Thing", thing);
+        const lean = first_use.leanOnes(&renderer.pipeline);
+        // What is drawn through is there already, and the lean one comes after.
+        const built = renderer.pipeline.lit.built;
+        const first = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+        try expectEqual(built, renderer.pipeline.lit.built);
+        try expectEqual(lean, first_use.leanOnes(&renderer.pipeline));
+        const second = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+        try expectEqual(lean + 1, first_use.leanOnes(&renderer.pipeline));
+        try expectEqual(first.made.pipelines, second.made.pipelines);
+    }
+}
+
+test "no time that a bench tells holds what is made between two of its pictures" {
+    var scene: @import("measured_scene_fixture.zig").Scene = try .init();
+    defer scene.deinit();
+    _ = try scene.spawn("Crate", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
+    // Nothing is there that an earlier test has made.
+    const device = try headless.sharedDevice();
+    pipeline_share.disable(device.device);
+    defer pipeline_share.enable(device.device, device.instance) catch {};
+    // A clock on which a pipeline takes a second, and nothing else any time.
+    const Slow = struct {
+        var ns: std.atomic.Value(i64) = .init(0);
+
+        fn read(_: *anyopaque) i96 {
+            return ns.load(.monotonic);
+        }
+
+        fn note(_: []const u8) void {
+            _ = ns.fetchAdd(std.time.ns_per_s, .monotonic);
+        }
+    };
+    scene.session.setPerfClock(.{ .virtual = .{ .ctx = scene.session, .read = Slow.read } });
+    defer scene.session.setPerfClock(null);
+    pipeline_share.before_compile = &Slow.note;
+    defer pipeline_share.before_compile = null;
+    const pipeline = &scene.renderer.world.pipeline;
+    pipeline.leans = true;
+    const result = try scene.session.ops().bench(allocator, .{ .frames = 4, .render_width = 160, .render_height = 90 });
+    defer @import("../ops/ops.zig").Session.freeBenchResult(allocator, result);
+    try expect(pipeline.sparing or first_use.leanOnes(pipeline) > 0);
+    try expectEqual(0, result.worst_frame_ms);
+    try expectEqual(0, result.render_ms_per_frame);
 }
 
 test "what a worker has in hand a frame waits for, and nothing is made twice" {
