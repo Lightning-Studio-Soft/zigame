@@ -1009,6 +1009,147 @@ await test("loop: one frame per animation frame with dt capped at 250 ms; a quit
   assert.equal(trapped.stats.running, false);
 });
 
+await test("loop: the clock waits for the pipelines: no time passes, and no step is made, until they are ready", async () => {
+  const queue = [];
+  const requestFrame = (callback) => queue.push(callback);
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const seen = [];
+  const answers = [];
+  const exports = { zigame_web_frame: (dt) => (seen.push(dt), dt > 0 ? 1 : 0) };
+  const loop = runLoop({
+    exports,
+    requestFrame,
+    beforeFrame: () => seen.push("before"),
+    afterFrame: () => seen.push("after"),
+    ready: () => new Promise((resolve) => answers.push(resolve)),
+    whileWaiting: () => seen.push("waiting"),
+    onReady: () => seen.push("ready"),
+  });
+  queue.shift()(1000);
+  await turn();
+  // The next frame isn't asked for before the answer, so nothing waits behind the browser's work.
+  assert.deepEqual([seen, queue.length], [[0, "waiting"], 0]);
+  answers.shift()(false);
+  await turn();
+  queue.shift()(2400);
+  answers.shift()(true);
+  await turn();
+  assert.deepEqual(seen, [0, "waiting", 0, "waiting", "ready"]);
+  assert.equal(loop.stats.steps, 0);
+  // The clock starts here: the second and a half before it is no time of the game.
+  queue.shift()(2500);
+  queue.shift()(2516);
+  assert.deepEqual(seen.slice(5), ["before", 0, "after", "before", 16, "after"]);
+  assert.equal(loop.stats.steps, 1);
+
+  // Stopped while it waits, it starts no more.
+  queue.length = 0;
+  const stopped = [];
+  const other = runLoop({ exports, requestFrame, ready: () => new Promise((resolve) => answers.push(resolve)), onReady: () => stopped.push("ready") });
+  queue.shift()(0);
+  other.stop();
+  answers.shift()(true);
+  await turn();
+  assert.deepEqual([stopped, queue.length], [[], 0]);
+
+  // An answer that fails is no reason to stand still: the game goes on, as it did before it waited.
+  const went = [];
+  runLoop({ exports, requestFrame, ready: async () => { throw new TypeError("asked is not a function"); }, onReady: () => went.push("ready") });
+  queue.shift()(0);
+  await turn();
+  assert.deepEqual([went, queue.length], [["ready"], 1]);
+});
+
+await test("loop: the pipelines are ready once a frame asks for no new one, and nothing makes the page wait for ever", async () => {
+  const { pipelinesReady } = pageRuntime;
+  let asked = 33;
+  const waits = [];
+  const ready = pipelinesReady({ asked: () => asked, done: () => new Promise((resolve) => waits.push(resolve)) });
+  let answer = null;
+  const ask = async () => {
+    answer = null;
+    ready().then((value) => (answer = value));
+    await new Promise((resolve) => setImmediate(resolve));
+    return answer;
+  };
+  assert.equal(await ask(), null); // the first picture's are being made
+  waits.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, false);
+  asked = 44; // the second picture has some of its own
+  assert.equal(await ask(), null);
+  waits.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, false);
+  assert.equal(await ask(), true);
+
+  const never = () => new Promise(() => {});
+  assert.equal(await pipelinesReady({ asked: () => 0, done: never })(), true); // a module that draws nothing
+  assert.equal(await pipelinesReady({ asked: () => 1, done: never, lost: Promise.resolve({ reason: "unknown" }) })(), true);
+  assert.equal(await pipelinesReady({ asked: () => 1, done: () => Promise.reject(new Error("refused")) })(), true);
+  assert.equal(await pipelinesReady({ asked: () => 1, done: () => { throw new TypeError("no such function"); } })(), true);
+  assert.equal(await pipelinesReady({ asked: () => 1, done: never, patience: 5 })(), true);
+  let more = 0;
+  const greedy = pipelinesReady({ asked: () => ++more, done: async () => {}, most: 3 }); // a new one in every frame
+  assert.deepEqual([await greedy(), await greedy(), await greedy(), await greedy()], [false, false, false, true]);
+});
+
+await test("start: the page says \"Loading…\" and makes no step until the card has made what the first pictures draw with", async () => {
+  const stubFile = path.join(outDir, "stub.wasm");
+  await stub();
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const queue = [];
+  const done = [];
+  // The stand-in clears the canvas: a surface and an encoder that answer whatever is asked.
+  const any = () => new Proxy(() => {}, { get: (_, name) => (name === "then" || typeof name === "symbol" ? undefined : any()), apply: any });
+  const device = Object.assign(new EventTarget(), { lost: new Promise(() => {}), createCommandEncoder: any, queue: { submit() {}, onSubmittedWorkDone: () => new Promise((resolve) => done.push(resolve)) } });
+  const canvas = Object.assign(new EventTarget(), { width: 0, height: 0, style: { opacity: "0.9" }, getContext: any, getBoundingClientRect: () => ({ left: 0, top: 0, width: 64, height: 48 }) });
+  const fakes = {
+    navigator: { gpu: { getPreferredCanvasFormat: () => "bgra8unorm", requestAdapter: async () => ({ requestDevice: async () => device }) } },
+    fetch: async () => new Response(fs.readFileSync(stubFile)),
+    requestAnimationFrame: (callback) => queue.push(callback),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const real = Object.fromEntries(Object.keys(fakes).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  for (const [name, value] of Object.entries(fakes)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  const start = async () => {
+    const message = { textContent: "", hidden: true };
+    const game = await pageRuntime.startGame({ canvas, message, storage: null, audio: false, keyboardTarget: new EventTarget(), files: { "/game/project.json": bytesOf("{\"name\":\"Start\"}"), "/game/scenes/main.json": bytesOf("{}") } });
+    assert.ok(game, message.textContent);
+    // The stand-in draws nothing: this is the pipeline its first picture would ask for.
+    assert.throws(() => game.bridge.imports.wgpuDeviceCreateRenderPipeline(0, 0));
+    return { game, message };
+  };
+  try {
+    const { game, message } = await start();
+    queue.shift()(1000);
+    await turn();
+    assert.deepEqual([game.state, message.hidden, message.textContent, game.frameCount(), queue.length, done.length], ["loading", false, "Loading…", 0, 0, 1]);
+    assert.equal(canvas.style.opacity, "0"); // no picture of the game under the message
+    done.shift()();
+    await turn();
+    queue.shift()(2600); // a second picture, which asks for no new one
+    await turn();
+    assert.deepEqual([game.state, message.hidden, game.frameCount(), queue.length, canvas.style.opacity], ["running", true, 0, 1, "0.9"]);
+    queue.shift()(2700);
+    queue.shift()(2720);
+    assert.ok(game.frameCount() > 0);
+    game.stop();
+    queue.length = 0;
+
+    // Stopped while it waits, it doesn't go on loading.
+    const other = await start();
+    queue.shift()(0);
+    other.game.stop();
+    done.shift()();
+    await turn();
+    assert.deepEqual([other.game.state, other.message.hidden, queue.length, canvas.style.opacity], ["ended", true, 0, "0.9"]);
+  } finally {
+    for (const [name, was] of Object.entries(real)) if (was) Object.defineProperty(globalThis, name, was); else delete globalThis[name];
+  }
+});
+
 await test("loop: the screens are painted after every frame the module answered, never after a quit", () => {
   const queue = [];
   const painted = [];
