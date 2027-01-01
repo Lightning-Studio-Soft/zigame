@@ -1426,8 +1426,9 @@ test "light_night: stands: the walls beside the torches of a hall are as light a
     // Tests that walk see only what changes. Where the finest probes and the next share a wall two metres from a torch, one had an upright strip 15
     // of 255 darker than it should be, and it stayed for who stood before it.
     const across, const down = .{ 480, 272 };
-    // Lighter it may be by more: the narrow shadow of a pillar is lost on all probes, and at the second stop one lies beside a torch.
-    const stops = [_]struct { at: f32, lighter: f64 }{ .{ .at = 4.5, .lighter = 20 }, .{ .at = 3, .lighter = 50 }, .{ .at = 2, .lighter = 27 }, .{ .at = 1, .lighter = 23 }, .{ .at = 0, .lighter = 29 }, .{ .at = -1.5, .lighter = 24 } };
+    // Lighter it may be by more: the narrow shadow of a pillar is lost on all probes. At the second stop a pillar has just uncovered a strip beside the
+    // next torch. It had its brighter neighbour's light, and was up to 52 too light.
+    const stops = [_]struct { at: f32, lighter: f64 }{ .{ .at = 4.5, .lighter = 20 }, .{ .at = 3, .lighter = 32 }, .{ .at = 2, .lighter = 27 }, .{ .at = 1, .lighter = 23 }, .{ .at = 0, .lighter = 29 }, .{ .at = -1.5, .lighter = 24 } };
     var traced: [stops.len][]u8 = undefined;
     var known: usize = 0;
     defer for (traced[0..known]) |right| allocator.free(right);
@@ -1489,6 +1490,15 @@ test "light_night: stands: the walls beside the torches of a hall are as light a
     try testing.expect(!bad);
 }
 
+/// The light on the wall of the hall from 1 to 1.4 m before its right torch, 1.9 to 2.3 m up, of what the test below keeps of a picture.
+fn glowBeside(walls: *const [2][88][15]?f64) ?f64 {
+    var light: f64 = 0;
+    for (walls[1][53..56]) |column| for (column[7..10]) |has| {
+        light += has orelse return null;
+    };
+    return light / 9;
+}
+
 test "light_night: stray: nobody who runs through a hall by torches sees a bright dot come and go on a wall" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // Close to a torch a place at a run knows ten rays, and one that met the bright stone beside the flame made a dot, 40 of 255
@@ -1536,8 +1546,21 @@ test "light_night: stray: nobody who runs through a hall by torches sees a brigh
         const said = "a run through a hall by torches, `{t}`: a dot of {d:.1} of 255 at {d:.1}, {d:.1}, {d:.1} in picture {d} ({d} places)\n";
         const told = .{ quality, most, where[0], where[1], where[2], where[3], places };
         lab.say(said, told);
-        if (most < 30 and places > 1000) continue;
+        // And the glow of a torch stays as wide as it is. Read straight between two texels of the picture before, in every picture again, it grew
+        // while somebody ran up to it: a metre before the right torch the wall got up to 27 of 255 lighter. Traced it gets 4 lighter.
+        const first = glowBeside(&lights[0]);
+        var rises: f64 = 0;
+        var seen: usize = 0;
+        for (lights[1..16]) |*picture| {
+            const now = glowBeside(picture) orelse continue;
+            seen += 1;
+            rises = @max(rises, now - (first orelse continue));
+        }
+        const glow = "a run through a hall by torches, `{t}`: the wall beside a torch gets {d:.1} of 255 lighter ({d} pictures)\n";
+        lab.say(glow, .{ quality, rises, seen });
+        if (most < 25 and places > 1000 and rises < 12 and seen > 10 and first != null) continue;
         std.debug.print(said, told);
+        std.debug.print(glow, .{ quality, rises, seen });
         bad = true;
     }
     try testing.expect(!bad);
@@ -2006,6 +2029,159 @@ fn lightIn(picture: []const u8, across: usize, columns: [2]usize, rows: [2]usize
     return light / @as(f64, @floatFromInt((columns[1] - columns[0]) * (rows[1] - rows[0]) * 3));
 }
 
+/// How much darker than the eight pixels before and after it a place along a lit edge is, the most of 255: for the edges that stand, for the ones that
+/// lie, and how many doors that is of. Somebody looks down the dark corridor from `from`. The lamp of a room lights the edge of its door that faces
+/// whoever comes, a hand's breadth wide, and the front of its sill, which is as high.
+fn edgesIn(picture: []const u8, from: f32) struct { f64, f64, usize } {
+    const focal = @as(f32, window[1]) / 2 / @tan(math.toRadians(30));
+    const middle = [2]f32{ window[0] / 2, window[1] / 2 };
+    var stands: f64 = 0;
+    var lies: f64 = 0;
+    var doors: usize = 0;
+    for ([_]f32{ -1, 1 }) |side| for (0..12) |room| {
+        if (!lampBehind(side, room)) continue;
+        const away = from - doorEnds(room);
+        if (away < 4 or away > 30) continue;
+        doors += 1;
+        const columns = pixelsOf(middle[0] + focal * (side * 1.15 - 0.03) / away, middle[0] + focal * (side * 1.15 + 0.03) / away);
+        const upright = pixelsOf(middle[1] - focal * 0.35 / away, @min(middle[1] + focal * 1.5 / away, window[1] - 1));
+        for (upright[0] + 8..upright[1] - 8) |row| {
+            const around = lightIn(picture, window[0], columns, .{ row - 8, row + 9 });
+            stands = @max(stands, around - lightIn(picture, window[0], columns, .{ row, row + 1 }));
+        }
+        const rows = pixelsOf(middle[1] + focal * 1.57 / away, middle[1] + focal * 1.63 / away);
+        if (rows[1] >= window[1]) continue;
+        const across = pixelsOf(middle[0] - focal * 0.9 / away, middle[0] + focal * 0.9 / away);
+        for (across[0] + 8..across[1] - 8) |column| {
+            const around = lightIn(picture, window[0], .{ column - 8, column + 9 }, rows);
+            lies = @max(lies, around - lightIn(picture, window[0], .{ column, column + 1 }, rows));
+        }
+    };
+    return .{ stands, lies, doors };
+}
+
+fn pixelsOf(begins: f32, ends: f32) [2]usize {
+    const first: usize = @intFromFloat(@round(begins));
+    return .{ first, @max(first + 1, @as(usize, @intFromFloat(@round(ends)))) };
+}
+
+/// Whether a lamp burns in this room of the corridor, and where its door ends for who comes.
+fn lampBehind(side: f32, room: usize) bool {
+    return (room + @intFromBool(side > 0)) % 3 == 1;
+}
+
+fn doorEnds(room: usize) f32 {
+    return 1.5 - 4 * @as(f32, @floatFromInt(room));
+}
+
+test "light_night: who runs down a dark corridor sees the lit edges of the doors far ahead whole" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Twenty metres away an edge is a texel of the light wide, and half of that is out of sight in every picture. While it kept no more than six rays for
+    // that, single rows of it were up to 22 of 255 darker than those around them at `medium`, and it fell into light and dark pieces. At `low` such an
+    // edge is narrower than a texel, and never even.
+    var good = true;
+    for ([_]Quality{ .medium, .high }) |quality| {
+        const corridor: Night = try inWindow(try .corridor(quality));
+        defer corridor.live.deinit();
+        const live = corridor.live;
+        for ([_]f32{ -1, 1 }) |side| for (0..12) |room| {
+            if (!lampBehind(side, room)) continue;
+            const ends = doorEnds(room);
+            _ = try live.build(.{ -1.1, 0, ends - 0.1 }, .{ 1.1, 0.1, ends }, .{ .base_color = .{ 0.82, 0.8, 0.76, 1 }, .roughness = 0.95 });
+        };
+        for (0..41) |number| {
+            const from = 1 - 0.05 * @as(f32, @floatFromInt(number));
+            live.from = .lookingAt(math.vec3(0, 1.65, from), math.vec3(0, 1.65, from - 64));
+            live.from.fov_y = math.toRadians(60);
+            try live.frames(if (number == 0) 300 else 1);
+            if (number == 0 or number % 5 != 0) continue;
+            const picture = try live.shown();
+            defer allocator.free(picture);
+            const stands, const lies, const doors = edgesIn(picture, from);
+            const told = "the lit edges of {d} doors down a corridor, `{t}`, picture {d}: {d:.1} of 255 darker in one place than around it where they stand, {d:.1} where they lie\n";
+            lab.say(told, .{ doors, quality, number, stands, lies });
+            if (@max(stands, lies) < 10 and doors >= 4) continue;
+            std.debug.print(told, .{ doors, quality, number, stands, lies });
+            good = false;
+        }
+    }
+    try testing.expect(good);
+}
+
+/// Somebody who runs down the dark corridor, and in 24 pictures from the 50th on turns round the edge of a lit room's door into it.
+fn turnsIn(number: usize) world_renderer.EntityCamera {
+    const before = 50;
+    const turns = 24;
+    const at: f32 = @floatFromInt(number);
+    const reach = turns * 0.05 / (std.math.pi / 2.0);
+    const along = std.math.clamp((at - before) / turns, 0, 1) * std.math.pi / 2.0;
+    const x = -0.4 * reach * (1 - @cos(along));
+    const z = @max(1 - 0.05 * at, -1.5) - 0.65 * reach * @sin(along);
+    var view: world_renderer.EntityCamera = .lookingAt(math.vec3(x, 1.65, z), math.vec3(x - 64 * @sin(along), 1.5, z - 64 * @cos(along)));
+    view.fov_y = math.toRadians(60);
+    view.far = 200;
+    return view;
+}
+
+test "light_night: who turns into a lit room sees the lit edges of the doors behind come back whole" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // While one turns an edge three pixels wide falls between two texels of `low` in one picture and is back in the next. It knows a ray or two then, and
+    // when the first that found less than the probes say had it all, up to four tenths of them were dark for five pictures.
+    const watched = [_]usize{ 57, 59, 60 };
+    const stands: Night = try inWindow(try .corridor(.low));
+    defer stands.live.deinit();
+    stands.live.from = turnsIn(watched[0]);
+    try stands.live.frames(300);
+    var right: [watched.len][]u8 = @splat(&.{});
+    defer for (right) |picture| allocator.free(picture);
+    for (watched, &right) |number, *picture| {
+        stands.live.from = turnsIn(number);
+        try stands.live.frames(120);
+        picture.* = try stands.live.shown();
+    }
+    const corridor: Night = try inWindow(try .corridor(.low));
+    defer corridor.live.deinit();
+    const live = corridor.live;
+    var good = true;
+    for (0..watched[watched.len - 1] + 1) |number| {
+        live.from = turnsIn(number);
+        try live.frames(if (number == 0) 320 else 1);
+        const which = std.mem.indexOfScalar(usize, &watched, number) orelse continue;
+        const picture = try live.shown();
+        defer allocator.free(picture);
+        const dark, const all = darkOfEdges(right[which], picture);
+        const told = "the lit edges behind who turns into a room, picture {d}: {d:.1} % of {d} pixels are much darker than for who stands\n";
+        const percent = 100 * @as(f64, @floatFromInt(dark)) / @as(f64, @floatFromInt(@max(all, 1)));
+        lab.say(told, .{ number, percent, all });
+        if (percent < 20 and all > 500) continue;
+        std.debug.print(told, .{ number, percent, all });
+        good = false;
+    }
+    try testing.expect(good);
+}
+
+/// How many pixels of the thin light edges in `right` are less than six tenths as light in `picture`, and how many they are: what is light in a row for
+/// eight pixels at most.
+fn darkOfEdges(right: []const u8, picture: []const u8) [2]usize {
+    var dark: usize = 0;
+    var all: usize = 0;
+    for (200..window[1] - 180) |row| {
+        var begins: usize = 0;
+        for (0..window[0]) |column| {
+            const pixel = [2][2]usize{ .{ column, column + 1 }, .{ row, row + 1 } };
+            if (lightIn(right, window[0], pixel[0], pixel[1]) > 90) continue;
+            const wide = column - begins;
+            if (wide > 0 and wide <= 8 and begins > 0) for (begins..column) |one| {
+                all += 1;
+                const is = lightIn(picture, window[0], .{ one, one + 1 }, pixel[1]);
+                if (is < 0.6 * lightIn(right, window[0], .{ one, one + 1 }, pixel[1])) dark += 1;
+            };
+            begins = column + 1;
+        }
+    }
+    return .{ dark, all };
+}
+
 test "light_night: what a post uncovers of the dark wall behind a lit garage is dark at once" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // The probes have the garage's light on the other side of its back wall too. Believed until enough rays said something else, they had the strip
@@ -2123,10 +2299,23 @@ test "light_night: round the corner of a lit room the dark corridor comes into v
     try testing.expect(good);
 }
 
+/// How much darker a row of something lit is than the ones above and below it, the most of 255. A texel of the light is two pixels high.
+fn barsIn(picture: []const u8, across: usize, columns: [2]usize, rows: [2]usize) f64 {
+    var most: f64 = 0;
+    for (columns[0]..columns[1]) |column| for (rows[0] + 2..rows[1] - 2) |row| {
+        var light: [3]f64 = undefined;
+        for (&light, [_]usize{ row - 2, row, row + 2 }) |*has, at| has.* = lightIn(picture, across, .{ column, column + 1 }, .{ at, at + 1 });
+        // Else a post stands before it, or the edge of the roof.
+        if (@min(light[0], light[2]) >= 100) most = @max(most, @min(light[0], light[2]) - light[1]);
+    };
+    return most;
+}
+
 test "light_night: what a post uncovers of a wall that a garage lights is as light at once as where somebody stands" {
     if (!try support.tracesFast()) return error.SkipZigTest;
     // What has just come into view is no lighter than the same surface right beside it. Said by others that were new as well it left a lit strip of a
     // house black, half as light as it should be. And with its rays shared farther around the edge of a garage's lit floor was too dark by a quarter.
+    // Nor has it bars: where the ones right beside it were not believed every second row of a garage between two posts was dark, by up to 134 of 255.
     const Spot = struct { number: usize, columns: [2]usize, rows: [2]usize, most: f64 };
     const spots = [_]Spot{ .{ .number = 36, .columns = .{ 128, 132 }, .rows = .{ 56, 72 }, .most = 17 }, .{ .number = 60, .columns = .{ 172, 176 }, .rows = .{ 80, 84 }, .most = 32 } };
     const stands: Night = try .street(.low);
@@ -2152,6 +2341,17 @@ test "light_night: what a post uncovers of a wall that a garage lights is as lig
         for (1..spots[spots.len - 1].number + 1) |number| {
             live.from = Night.from(street.place(2, number));
             try live.frames(1);
+            if (number >= 48) {
+                const picture = try live.shown();
+                defer allocator.free(picture);
+                const bars = barsIn(picture, width, .{ 50, 90 }, .{ 50, 81 });
+                const told = "what a post uncovers of a lit garage, picture {d}, turned {d}: a row is {d:.0} of 255 darker than those beside it\n";
+                lab.say(told, .{ number, turned, bars });
+                if (bars > 30) {
+                    std.debug.print(told, .{ number, turned, bars });
+                    good = false;
+                }
+            }
             for (spots, right) |spot, light| {
                 if (spot.number != number) continue;
                 const picture = try live.shown();
