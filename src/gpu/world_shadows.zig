@@ -539,7 +539,7 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
     if (maps.atlas_active) try planAtlas(self, arena, &work, moving);
     try world_downfall.planMap(self, arena, &work);
     maps.settle();
-    try drawer.prepare(arena, &work);
+    try drawer.prepare(arena, &work, table.throwers.rows.items(.box));
     if (self.views.shown == .shadows) maps.triangles_by_mesh = try trianglesByMesh(arena, &work);
     maps.work = work;
 }

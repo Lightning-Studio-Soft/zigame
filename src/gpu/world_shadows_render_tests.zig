@@ -27,9 +27,10 @@ const Rig = struct {
     device: *headless.HeadlessDevice,
     world: World,
     /// `[0]` keeps its maps, `[1]` keeps none, and `[2]` looks shadows up where
-    /// `[0]` does but draws every map whole.
-    renderers: [3]WorldRenderer,
-    targets: [3]world_renderer.ColorTarget,
+    /// `[0]` does but draws every map whole. In `[3]` the GPU alone says which casters
+    /// are in a map, however few, and brings every changed row.
+    renderers: [4]WorldRenderer,
+    targets: [4]world_renderer.ColorTarget,
     /// The camera moved: the maps `[1]` draws are fitted to it anew, and their
     /// texels are not to the last digit where they were.
     flown: bool = false,
@@ -50,6 +51,9 @@ const Rig = struct {
         }
         rig.renderers[1].keep_shadow_maps = false;
         rig.renderers[2].shadow_maps.whole = true;
+        rig.renderers[3].warmShadowMaps();
+        rig.renderers[3].shadow_maps.drawer.?.few = 0;
+        rig.renderers[3].kept.gather.?.most_near = 0;
         return rig;
     }
 
@@ -120,7 +124,7 @@ const Rig = struct {
     }
 
     /// Draw the world both ways. The kept maps' passes that were drawn.
-    fn draw(self: *Rig, pictures: *[3][]u8) !u64 {
+    fn draw(self: *Rig, pictures: *[4][]u8) !u64 {
         const before = self.renderers[0].shadow_maps.drawnPasses();
         self.time += 1.0 / 60.0;
         for (&self.renderers, &self.targets, pictures) |*renderer, *target, *picture| {
@@ -131,11 +135,12 @@ const Rig = struct {
     }
 
     fn frame(self: *Rig, what: []const u8) !u64 {
-        var pictures: [3][]u8 = undefined;
+        var pictures: [4][]u8 = undefined;
         const passes = try self.draw(&pictures);
         defer for (pictures) |picture| allocator.free(picture);
         errdefer std.debug.print("\n[kept shadows] {s}\n", .{what});
         try reference_picture.expectSame(pictures[0], pictures[2]);
+        try reference_picture.expectExact(self.device.repeats, pictures[0], pictures[3]);
         if (!self.flown) {
             try reference_picture.expectSame(pictures[0], pictures[1]);
         } else try reference_picture.expectClose(.{ .pixels = pictures[0], .width = width, .height = height }, .{ .pixels = pictures[1], .width = width, .height = height });
@@ -374,7 +379,7 @@ test "shadow atlas: the tenth lamp and spot have their shadow when a scene asks 
         var lit: [2]u32 = undefined;
         for (&lit, [_]u32{ 0, 64 }) |*value, count| {
             _ = try askFor(rig, count);
-            var pictures: [3][]u8 = undefined;
+            var pictures: [4][]u8 = undefined;
             _ = try rig.draw(&pictures);
             defer for (pictures) |picture| allocator.free(picture);
             value.* = brightness(pictures[0], 0.5, 0.5);
@@ -390,10 +395,11 @@ test "shadow atlas: a few lamps look as they do in maps of their own" {
     defer rig.destroy();
     try rig.furnish(1);
     const lone = try askFor(rig, 64);
-    var pictures: [3][]u8 = undefined;
+    var pictures: [4][]u8 = undefined;
     _ = try rig.draw(&pictures);
     defer for (pictures) |picture| allocator.free(picture);
     try reference_picture.expectSame(pictures[0], pictures[2]);
+    try reference_picture.expectExact(rig.device.repeats, pictures[0], pictures[3]);
     // `[1]` keeps no maps, so it has no atlas: the cube maps, one tap each.
     var far: usize = 0;
     for (0..width * height) |pixel| {
@@ -419,7 +425,7 @@ test "shadow atlas: a map is looked up where it lies, in a column that is not it
         // and nothing is looked up in an atlas: a sun that gives none.
         _ = try rig.light(.{ 0, 0, 0 }, .{ .kind = .directional, .intensity = 0 });
         rig.look(.{ 0, 9, 6 }, .{ 0, 0, 0 });
-        var pictures: [3][]u8 = undefined;
+        var pictures: [4][]u8 = undefined;
         _ = try rig.draw(&pictures);
         for (pictures) |picture| allocator.free(picture);
         // `[2]` has the upper half of the first page taken before the light comes.
@@ -432,7 +438,7 @@ test "shadow atlas: a map is looked up where it lies, in a column that is not it
         const place = atlas.slots[0].now[if (kind == .point) 3 else 0] orelse return error.NoPlace;
         try expect(place.x != place.y);
         // `[1]` has no atlas: the light's own maps.
-        for (pictures, [_][]const u8{ "in the first place", "with maps of its own", "in a place further on" }) |picture, what| {
+        for (pictures, [_][]const u8{ "in the first place", "with maps of its own", "in a place further on", "as the GPU sorts" }) |picture, what| {
             const under = brightness(picture, 0.5, 0.5);
             const beside = brightness(picture, 0.646, 0.5);
             errdefer std.debug.print("\n[shadow atlas] {t} {s}: {d} under the plate, {d} beside it\n", .{ kind, what, under, beside });
@@ -454,11 +460,12 @@ test "shadow atlas: maps that are kept are the maps drawn whole, while things mo
     }
     const only = struct {
         fn same(which: *Rig, what: []const u8) !u64 {
-            var pictures: [3][]u8 = undefined;
+            var pictures: [4][]u8 = undefined;
             const passes = try which.draw(&pictures);
             defer for (pictures) |picture| allocator.free(picture);
             errdefer std.debug.print("\n[shadow atlas] {s}\n", .{what});
             try reference_picture.expectSame(pictures[0], pictures[2]);
+            try reference_picture.expectExact(which.device.repeats, pictures[0], pictures[3]);
             return passes;
         }
     }.same;
@@ -490,7 +497,7 @@ test "shadow atlas: a budget puts lights off, and each has its turn" {
         const angle = @as(f32, @floatFromInt(index)) * 0.7854;
         lamp.* = try rig.light(.{ @sin(angle) * 5, 2.2, @cos(angle) * 5 }, .{ .kind = .point, .intensity = 6, .range = 7 });
     }
-    var pictures: [3][]u8 = undefined;
+    var pictures: [4][]u8 = undefined;
     _ = try rig.draw(&pictures);
     for (pictures) |picture| allocator.free(picture);
     const maps = &rig.renderers[0].shadow_maps;
@@ -510,6 +517,7 @@ test "shadow atlas: a budget puts lights off, and each has its turn" {
     _ = try rig.draw(&pictures);
     defer for (pictures) |picture| allocator.free(picture);
     try reference_picture.expectSame(pictures[0], pictures[2]);
+    try reference_picture.expectExact(rig.device.repeats, pictures[0], pictures[3]);
 }
 
 test "shadow atlas: a film's shadows are the same whatever was drawn before it and between its pictures" {

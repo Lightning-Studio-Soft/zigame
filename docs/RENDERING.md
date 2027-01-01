@@ -6119,6 +6119,12 @@ held to.
   Before that the CPU tests one box around every 256 still casters, and the GPU looks only at those
   whose box is in the part. The lists it fills take up to 128 MB; a frame that needs more is drawn in
   rounds. After 240 frames that needed less than half of the lists' buffer it is made smaller.
+- **Few of them: no pass.** A pass and a draw that the GPU counts cost the same for three casters as
+  for three thousand. So where a frame has at most 1,024 looks to take (each part of a map, times the
+  casters of its layer), the CPU takes them, against the casters' boxes in the world, and the draws
+  name their counts themselves. Changed rows that lie within 256 of each other are written from the
+  CPU too. The maps are the same to the last texel: `world_shadows_render_tests.zig` draws every
+  scene both ways.
 - **Two layers.** A kept draw that moved less than 24 frames ago is *restless*, any other *still*
   (`gpu/shadow_casters.zig`). The map holds the still ones. The restless ones, and whatever the frame
   draws itself (a skinned body, cloth, a crowd, terrain, a mesh that fades), are drawn over it every

@@ -563,9 +563,13 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     try std.testing.expectEqual(0, still.owners().len);
 }
 
-test "gpu passes: rows that are all written at once need no pass, and a changed one has its own" {
+test "gpu passes: one of a few things that moves needs no pass but its shadow's, and of many the GPU's own two" {
     const device = try headless.sharedDevice();
     if (!canTime(device)) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |many| try countPasses(device, many);
+}
+
+fn countPasses(device: *headless.HeadlessDevice, many: bool) !void {
     const components = @import("../components/mod.zig");
     const Transform = @import("../math/transform.zig").Transform;
     var world = @import("../ecs/world.zig").World.init(allocator);
@@ -575,10 +579,12 @@ test "gpu passes: rows that are all written at once need no pass, and a changed 
     try world.setComponent(sun, components.LightComponent, .{ .kind = .directional });
     var mesh = components.MeshRenderer{};
     mesh.setMesh("cube");
+    var first = sun;
     var last = sun;
-    for (0..8) |index| {
+    for (0..if (many) 1100 else 8) |index| {
         last = try world.createEntity();
-        try world.setComponent(last, Transform, Transform.ident.translate(.{ @as(f32, @floatFromInt(index)) - 4, 0, -6, 0 }));
+        if (index == 0) first = last;
+        try world.setComponent(last, Transform, Transform.ident.translate(.{ @as(f32, @floatFromInt(index % 8)) - 4, @floatFromInt(index / 8), -6, 0 }));
         try world.setComponent(last, components.MeshRenderer, mesh);
     }
 
@@ -590,7 +596,9 @@ test "gpu passes: rows that are all written at once need no pass, and a changed 
     var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
     // Metal gives a pass that does nothing no time, and its frame none either.
     for ([_]bool{ false, true }) |changed| {
-        if (changed) try world.setComponent(last, Transform, Transform.ident.translate(.{ 3, 1, -6, 0 }));
+        if (changed) for ([_]@TypeOf(sun){ first, last }) |moved| {
+            try world.setComponent(moved, Transform, Transform.ident.translate(.{ 3, 1, -6, 0 }));
+        };
         clock.beginFrame();
         const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
         allocator.free(pixels);
@@ -599,8 +607,14 @@ test "gpu passes: rows that are all written at once need no pass, and a changed 
         const frame = clock.latest() orelse return error.NoPassTimes;
         try std.testing.expect(frame.span_ns != null);
         var brought: u32 = 0;
-        for (frame.slice()) |*pass| brought += @intFromBool(std.mem.eql(u8, pass.name.slice(), "kept_rows"));
-        try std.testing.expectEqual(@intFromBool(changed), brought);
+        var sorted: u32 = 0;
+        for (frame.slice()) |*pass| {
+            brought += @intFromBool(std.mem.eql(u8, pass.name.slice(), "kept_rows"));
+            sorted += @intFromBool(std.mem.eql(u8, pass.name.slice(), "shadow_cull"));
+        }
+        // Rows that are all written at once need no pass either.
+        try std.testing.expectEqual(@intFromBool(many and changed), brought);
+        try std.testing.expectEqual(@intFromBool(many), sorted);
     }
 }
 
