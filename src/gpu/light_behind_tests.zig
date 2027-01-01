@@ -444,6 +444,10 @@ test "light_behind: a window that is closed or asks for something else meanwhile
     try first_use.hold(&renderer.pipeline.builder);
     try room.window.frame();
     try expect(room.behind().isAtWork());
+    // Until it is there nothing is begun that nobody waits for.
+    try room.window.rest();
+    try room.window.rest();
+    try expectEqual(0, renderer.pipeline.builder.ahead);
     room.turn(.medium);
     try room.window.frame();
     try expectEqual(Quality.medium, room.behind().coming.?.field.quality);

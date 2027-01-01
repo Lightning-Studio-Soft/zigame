@@ -84,7 +84,12 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     const has_size = sun.penumbraPerMetre() > 0;
     self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
     if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
-    if (!seen) self.pipeline.new_scene = true;
+    if (!seen) {
+        self.pipeline.new_scene = true;
+        // What the scene before was drawn through may never be asked for again.
+        if (self.pipeline.hasLean()) self.pipeline.ahead.expected = .empty;
+        self.pipeline.ahead.quiet = 0;
+    }
 
     // All of it is asked for before any of it is waited for.
     builder.gathers = true;
@@ -140,7 +145,6 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     }
     if (walk.plain.items.len > 0) self.pipeline.ensureLitTogether(walk.plain.items);
     walk.makeShown();
-    lit_ahead.expectRest(&self.pipeline);
     if (self.pipeline.sparing) builder.finishNeeded() else builder.finishScene();
     if (blocks) if (self.air.?.air.coming) |coming| coming.finish();
     self.screen_shaders.warm(self, world, true);
@@ -216,7 +220,7 @@ const Walk = struct {
     answered: bool = false,
     /// What plain meshes need that no start-up makes
     /// (`ForwardPipeline.warmUp`), each once: one that has to wait for its own
-    /// pipeline is drawn as those are. And all they need under the first soft sun.
+    /// pipeline is drawn as those are.
     plain: std.ArrayList(forward.LitVariant) = .empty,
     /// The scene itself is gone over, not a prefab it names.
     own: bool = true,
@@ -452,11 +456,6 @@ const Walk = struct {
             if (owner.sparing) {
                 variant.toon = mesh.styled;
                 if (!mesh.ground) self.expect(thing, material, variant);
-                variant.toon = false;
-            } else if (owner.soft_sun and !mesh.ground) {
-                // A hard sun's would stand in for them, with hard edges, until they are there.
-                variant.toon = mesh.styled;
-                self.askForPlain(variant);
                 variant.toon = false;
             } else if (variant.uv1 or variant.occlusion_map) self.askForPlain(variant);
             if (parts.eql(.empty)) continue;

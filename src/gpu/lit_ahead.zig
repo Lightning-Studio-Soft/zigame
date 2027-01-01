@@ -43,7 +43,7 @@ pub const Recipe = struct {
 
     pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
         if (self.module != null) return self.base.createLit(self.module, self.variant);
-        const module = forward.createLitModule(self.base.device, self.variant.suns(), self.variant.skinned);
+        const module = forward.createLitModule(self.base.device, self.base.suns(self.variant), self.variant.skinned);
         defer pipeline_share.releaseShaderModule(module);
         return self.base.createLit(module, self.variant);
     }
@@ -63,6 +63,8 @@ pub const Plan = struct {
     all: bool = false,
     /// But not before the light that a window waits for (`light_behind.zig`), with which that is another.
     waits: bool = false,
+    /// For how many frames the workers have had nothing else to do than a hard sun's lean pipelines (`quiet_frames`).
+    quiet: u32 = 0,
     look: ?*Look = null,
 
     /// After the workers have ended.
@@ -84,17 +86,16 @@ pub const Plan = struct {
         var expected = self.expected.iterator(.{});
         while (expected.next()) |place| {
             const variant = variantAt(place);
-            // First what another draws for, with edges that are not its own.
-            if (variant.suits(weathered, probes, soft_sun)) search.weigh(variant, if (self.stood_for.isSet(place)) 0 else 1);
+            if (variant.suits(weathered, probes, soft_sun)) search.weigh(variant, 0);
         }
         // A screen has no weather, no light probes and a hard sun, whatever the scene behind it has.
         var models = self.models.iterator(.{});
-        while (models.next()) |place| search.weigh(variantAt(place), 1);
+        while (models.next()) |place| search.weigh(variantAt(place), 0);
         if (!self.all or self.waits or search.best != null) return search.best;
         var buffer: [forward.most_warmed]LitVariant = undefined;
         for (forward.warmedVariants(weathered, probes, soft_sun, &buffer)) |variant| {
             const named = if (self.look) |look| look.names(variant) else true;
-            search.weigh(variant, if (named) 2 else 3);
+            search.weigh(variant, if (named) 1 else 2);
         }
         return search.best;
     }
@@ -170,19 +171,8 @@ pub fn variantAt(place: usize) LitVariant {
 
 /// `variant` is what a draw asks for, and the one for the other kind of sun draws until it is there.
 pub fn standIn(owner: *ForwardPipeline, variant: LitVariant) void {
-    const known = owner.ahead.expected.isSet(placeOf(variant));
     expect(owner, variant);
     if (variant.soft_sun) owner.ahead.stood_for.set(placeOf(variant));
-    if (!known) expectRest(owner);
-}
-
-/// A card that compiles quickly has a first soft sun: all that a host has made for a sun when it starts is made for this one
-/// behind the frames, so that what comes into the scene later has soft edges from its first frame.
-pub fn expectRest(owner: *ForwardPipeline) void {
-    if (comptime !possible) return;
-    if (owner.sparing or !owner.soft_sun or !owner.lit.plain_ready) return;
-    var buffer: [forward.most_warmed]LitVariant = undefined;
-    for (forward.warmedVariants(owner.weathered, owner.probes, true, &buffer)) |variant| expect(owner, variant);
 }
 
 /// Whether a hard sun's still draws in the place of one that this scene asks for.
@@ -357,21 +347,26 @@ pub fn mostAhead(crew: usize) usize {
     return @max(1, crew -| 1);
 }
 
+/// How many frames the workers have nothing else to do before a hard sun's lean pipelines are begun (`LitVariant.lean`): what a scene
+/// brings in its first moments, its fog, its water, its light, has them to itself.
+pub const quiet_frames = 30;
+
 /// The fewest workers with which one is free.
 pub const least_crew = 2;
 
 /// A frame is drawn, and all that it needed is made. In a window that is `live`
 /// the workers are given what is made behind the frames: all that is not there where
 /// the driver compiles slowly, and elsewhere what another pipeline stands in for
-/// (`ForwardPipeline.standsIn`). Not before: a frame that
+/// (`ForwardPipeline.standsIn`) and a hard sun's lean ones. Not before: a frame that
 /// has something to make has the processors to itself but for what is in hand.
 pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     if (comptime !possible) return;
     const builder = &owner.builder;
     // What is kept back is there wherever another pipeline stands in, however fast the driver is.
     if (!owner.sparing and owner.ahead.expected.count() == 0 and !builder.keepsBack()) return;
-    if (!live or !builder.beside or builder.busy()) return;
     const plan = &owner.ahead;
+    plan.quiet = if (plan.waits or builder.busy() or builder.inHand() > builder.ahead) 0 else plan.quiet +| 1;
+    if (!live or !builder.beside or builder.busy()) return;
     // No threads for a renderer that expects nothing.
     if (!plan.all and plan.expected.count() == 0 and !builder.keepsBack()) return;
     const most = mostAhead(builder.crew());
@@ -379,9 +374,11 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     if (plan.all and plan.look == null) if (Look.create(builder.allocator.?, root)) |look| {
         if (builder.lend(&look.job)) plan.look = look else look.destroy();
     } else |_| {};
-    while (builder.inHand() < most + plan.looking()) {
+    // The lean ones no picture lacks: one at a time, and not while anything else is made or on its way.
+    const room: usize = if (owner.soft_sun or !owner.hasLean()) most + plan.looking() else if (plan.quiet < quiet_frames) 0 else 1;
+    while (builder.inHand() < room) {
         const variant = plan.next(&owner.lit, owner.weathered, owner.probes, owner.soft_sun, owner.picture_hdr) orelse return;
-        if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules.place(variant.suns(), variant.skinned).*, .variant = variant })) return;
+        if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules.place(owner.base().suns(variant), variant.skinned).*, .variant = variant })) return;
         plan.making.set(placeOf(variant));
     }
 }

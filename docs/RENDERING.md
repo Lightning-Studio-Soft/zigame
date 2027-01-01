@@ -803,7 +803,7 @@ the game asks for Vulkan first, so this is a PC without a Vulkan driver. On that
   real water comes over it when that one is there as well.
 - **Under a hard sun a shader has nothing of a soft one in it** (`sun_asks.hardOnly`, `shaders/sun_hard.wgsl`): the
   rays and the wide filter are a third of what FXC has to do, whether a pixel comes by them or not. It draws the same
-  picture to the byte. Plain lit surfaces have it so on every card (→ "What a lit pixel costs"). That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
+  picture to the byte. Elsewhere plain surfaces have it so a little later (→ "What a lit pixel costs"). That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
   contact shadows, water one sees into and a game's own shaders, but for one that names a function of
   `sun_soft.wgsl` itself. **When the sun turns soft in play**, those stand in, so every shadow is there with a hard edge, until the ones with the rays
   are made behind the frames, and no frame waits. Those draw a hard sun too, so turning back needs nothing. A new
@@ -6613,19 +6613,22 @@ a shader may already; that buffer stays under the 128 MB a browser binds. They a
 under a sun that has a size to the first without, and `zigame perf` names them ("the sun's shadows in
 blocks").
 
-**Only a soft sun's pipelines hold the lookup** (`LitVariant.soft_sun`, `override LIT_SOFT_SUN`), which a
-hard sun would carry for nothing, and the plain ones of a hard sun hold none of the rays either
-(`LitVariant.suns`, → "What a lit pixel costs"). A game that starts has the one kind or the other made, all 48
-(→ "Spikes"). A soft sun's draw a hard one too. At the first scene under a soft sun after one under a hard sun, the
-first picture waits for what the scene shows (0.2 s on a Radeon 8060S with one kind of surface, 0.4 s with five), and the
-rest is made behind the frames; with a `Weather` it waits for all of them. When a script gives the
-sun its size in the middle of a scene no frame waits: a plain surface goes on with the pipeline it has, whose
-edges are hard, until its own is made behind the frames, what is drawn before all else: 0.2 to 0.6 s there. The editor keeps nobody
-waiting either: a scene opened there later begins so too. Layers, ground materials, crowds and
+**Only a soft sun's pipelines hold the lookup** (`LitVariant.soft_sun`, `override LIT_SOFT_SUN`): it is a
+tenth more instructions on a Radeon 8060S, which a hard sun would carry for nothing. A scene has the one
+kind or the other made, 48 at the start either way (→ "Spikes"). Both draw both kinds of sun, and the same
+picture, so when a script gives the sun its size in the middle of a scene no frame waits: a surface goes on
+with the pipeline it has until its own is made behind the frames. Layers, ground materials, crowds and
 surfaces with depth or wear keep theirs until the next scene, and a shader of a game's own for as long as it
-is loaded: they have soft edges at once, and read the map for every pixel until then, as all did before. Three
-small compute pipelines are made in that frame. The browser, which makes everything as it first draws it, makes
-the kind it draws.
+is loaded: they read the map for every pixel until then, as all did before. Three small compute pipelines
+are made in that frame. The browser, which makes everything as it first draws it, makes the kind it draws.
+
+**A hard sun's lean pipelines** (`LitVariant.lean`) hold none of a soft one's rays at all, which spares a Radeon
+registers (→ "What a lit pixel costs"). They draw a hard sun alone, the same picture to the byte, so they only ever take
+the place of one that is there (`LitPipelines.drawn`): a window makes them behind its frames, for what it shows and nothing
+else, one at a time, once the workers have had nothing other to do for 30 frames (`lit_ahead.quiet_frames`). No frame waits
+for one, and with the sun's size the others are back in that very frame. The browser, and what is measured (`zigame bench`),
+make them in the place of the others, as they first draw them. On Metal none is made: an M5 drew no faster with them
+(`Adapter.gainsByLean`).
 
 The main pass on an M5 at 1920x1080, the fastest tenth of 250 frames:
 
@@ -6737,7 +6740,7 @@ changing a pixel:
   say (what it gives a plain surface; the band, the painted dot and the texels a pixel spans for a toon one) is worked out
   **before** its shadow is looked up, and so are the clouds before the sun; what has nothing to do with the lights
   (fog, the grain against bands) comes after the loop. And a scene without a soft sun has none of its rays in
-  the shader (`LitVariant.suns`). Together that took a toon pipeline from 108 registers to 84 and a plain one from
+  the shader (`LitVariant.lean`, → "Soft shadows"). Together that took a toon pipeline from 108 registers to 84 and a plain one from
   96 to 72, with the same picture: to the byte on that Radeon, and on an M5 but for one to four of 518,400 pixels, by one
   step of 255. Whoever else asks for a light's shadow (fur, layers, depth, lit decals, contact shadows, a game's own
   shader) needs no more registers than before.

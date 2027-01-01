@@ -19,6 +19,12 @@ pub const Adapter = struct {
         return self.backend == wgpu.WGPUBackendType_D3D12;
     }
 
+    /// Whether a shader that needs fewer registers draws faster. Apple's cards drew a hard sun as fast with a soft one's rays in the
+    /// shader as without (an M5), so on Metal none is made without (`LitVariant.lean`).
+    pub fn gainsByLean(self: Adapter) bool {
+        return self.backend != wgpu.WGPUBackendType_Metal;
+    }
+
     /// Windows drawing in software: a processor that plays a card for Direct3D. A page is told that it is
     /// drawn in software and not by what, so what draws there is taken for that one.
     pub fn isWindowsSoftware(self: Adapter) bool {
@@ -121,6 +127,13 @@ test "only a card of its own counts as one" {
     for ([_]wgpu.WGPUAdapterType{ wgpu.WGPUAdapterType_IntegratedGPU, wgpu.WGPUAdapterType_CPU, wgpu.WGPUAdapterType_Unknown }) |other| {
         note(.{ .type = other, .backend = wgpu.WGPUBackendType_D3D12 });
         try std.testing.expect(!isOwnCard());
+    }
+}
+
+test "all but Apple's cards gain by a lean shader" {
+    for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_Vulkan, wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_WebGPU, wgpu.WGPUBackendType_Metal }, [_]bool{ true, true, true, false }) |backend, gains| {
+        const card = Adapter{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = backend };
+        try std.testing.expectEqual(gains, card.gainsByLean());
     }
 }
 

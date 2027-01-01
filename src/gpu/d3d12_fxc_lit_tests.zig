@@ -21,7 +21,8 @@ test "on Direct3D 12 through FXC every lit pipeline compiles" {
     // highest bits.
     for (0..2 << 11) |bits| {
         if (bits >> 9 & 3 == 3) continue;
-        const variant: forward.LitVariant = @bitCast(@as(u12, @intCast(bits)));
+        // (A hard sun's lean ones are the same there, `PipelineBase.suns`.)
+        const variant: forward.LitVariant = @bitCast(@as(u13, @intCast(bits)));
         const weathered = variant.weather != .none;
         // Nor do its toon steps, its weather or its maps change what a soft sun reads.
         if (variant.soft_sun and (weathered or variant.uv1 or variant.occlusion_map or variant.double_sided or !variant.toon)) continue;

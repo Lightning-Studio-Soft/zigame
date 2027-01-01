@@ -94,17 +94,6 @@ fn stageOn(kinds: *lit_stage.Kinds, thing: Thing, draws: Draws) !*Stage {
     return stage;
 }
 
-/// Its plain surfaces too are drawn by shaders for both suns, as all else is on a card that compiles quickly.
-fn givePlainBoth(stage: *Stage) void {
-    const lit = &stage.renderer.pipeline.lit;
-    for (&lit.table) |*made| if (made.*) |pipeline| {
-        pipeline_share.releaseRenderPipeline(pipeline);
-        made.* = null;
-    };
-    lit.modules.deinit();
-    for ([_]bool{ false, true }) |skinned| lit.modules.place(.hard, skinned).* = forward.createLitModule(stage.device.device, .both, skinned);
-}
-
 fn open(kinds: *lit_stage.Kinds) !void {
     try kinds.init();
     errdefer kinds.deinit();
@@ -158,7 +147,6 @@ fn drawnAlike(things: []const Thing, comptime count: usize, suns: [count]Sun, bo
         {
             const stage = try stageOf(&kinds, thing, false);
             defer stage.destroy();
-            givePlainBoth(stage);
             stage.bounced = bounced;
             for (suns) |sun| for ([_]bool{ true, false }) |meets| {
                 pictures[drawn] = try stage.draw(sun, meets);
@@ -218,7 +206,7 @@ fn eachOfTwo(pictures: [2][]u8, seen: []const u8) !void {
     try expect(kept[0] > 500 and kept[1] > 50);
 }
 
-fn turnsSoft(thing: Thing, own: ?[]const u8, slowly: bool) !void {
+fn turnsSoft(thing: Thing, own: ?[]const u8) !void {
     var kinds: lit_stage.Kinds = undefined;
     try open(&kinds);
     defer kinds.deinit();
@@ -241,7 +229,7 @@ fn turnsSoft(thing: Thing, own: ?[]const u8, slowly: bool) !void {
     const apart = Light.between(right[0], right[1]);
     try expect(apart.most > 20);
 
-    const stage = try stageOf(&kinds, thing, slowly);
+    const stage = try stageOf(&kinds, thing, true);
     defer stage.destroy();
     stage.renderer.setAssetLoading(.background);
     try stage.shine(hard, true);
@@ -328,7 +316,7 @@ test "where light bounces the ground keeps its hard edge where Windows draws in 
 
 fn allTurnSoft(things: []const Thing) !void {
     var all_right = true;
-    for (things) |thing| turnsSoft(thing, null, true) catch |err| {
+    for (things) |thing| turnsSoft(thing, null) catch |err| {
         if (err == error.SkipZigTest) return err;
         all_right = false;
         std.debug.print("{s}: {s}\n", .{ thing.name(), @errorName(err) });
@@ -345,11 +333,7 @@ test "a sun that turns soft in play halts no frame and hides no shadow: the grou
 }
 
 test "a sun that turns soft in play: a shader that asks twice has its soft edges too" {
-    try turnsSoft(.{ .kind = .custom }, asks_twice, true);
-}
-
-test "a sun that turns soft in play halts no frame and hides no shadow: plain surfaces on a card that compiles quickly" {
-    try turnsSoft(.{ .kind = .plain }, null, false);
+    try turnsSoft(.{ .kind = .custom }, asks_twice);
 }
 
 /// A mirror in a window, and in a still from it. Its probe came in the frame in which the sun turned soft, or once all was made for that sun.

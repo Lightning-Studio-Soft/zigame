@@ -573,7 +573,7 @@ pub const Weathering = enum(u2) {
 };
 
 /// One lit pipeline: which draws go through it.
-pub const LitVariant = packed struct(u12) {
+pub const LitVariant = packed struct(u13) {
     /// With toon and face shading. A GPU gives every pixel the registers of
     /// the shader's worst path, so that code costs a PBR pixel a third of its
     /// time without running: a draw with no toon material goes without it
@@ -610,11 +610,15 @@ pub const LitVariant = packed struct(u12) {
     weather: Weathering = .none,
     /// The scene's sun has a size, and a pixel asks the blocks of its map
     /// before it reads the map (`gpu/sun_blocks.zig`). Off, the shader holds
-    /// nothing of the blocks, and a plain surface's none of the rays (`suns`);
-    /// all others' have those but where the driver compiles slowly
-    /// (`PipelineBase.suns`). With it both kinds of sun are drawn. One stands in
-    /// for the other until that is made: without the rays edges are hard.
+    /// nothing of the blocks. Either draws both kinds of sun, and the same
+    /// picture: one stands in for the other until that is made. But where the
+    /// driver compiles slowly the one without has none of a soft sun's rays
+    /// (`PipelineBase.suns`), and as long as it stands in edges are hard.
     soft_sun: bool = false,
+    /// A hard sun's own, with none of a soft one's rays whatever the card: a GPU gives every pixel the registers of the shader's worst
+    /// path, and that was theirs (docs/RENDERING.md → "What a lit pixel costs"). It draws what the one without this does, to the
+    /// byte, and that draws until it is there (`ForwardPipeline.ensureDrawn`).
+    lean: bool = false,
 
     /// Whether a scene with this weather and this sun, and with light probes or
     /// without, draws with it: another's may be noted from before one of them changed.
@@ -622,17 +626,19 @@ pub const LitVariant = packed struct(u12) {
         return self.probes == probes and self.soft_sun == soft_sun and (self.translucent or self.weather == weathered);
     }
 
-    /// Which suns its shader has to draw. Under a hard one it has none of a soft one's rays: a GPU gives every pixel the registers of the
-    /// shader's worst path, and that was theirs (docs/RENDERING.md → "What a lit pixel costs").
-    pub fn suns(self: LitVariant) sun_asks.Suns {
-        return if (self.soft_sun) .both else .hard;
-    }
-
     /// The one that can stand in for it.
     pub fn underOtherSun(self: LitVariant) LitVariant {
         var other = self;
         other.soft_sun = !self.soft_sun;
+        other.lean = false;
         return other;
+    }
+
+    /// What a hard sun has of its own in the place of it.
+    pub fn leaned(self: LitVariant) LitVariant {
+        var own = self;
+        own.lean = !self.soft_sun;
+        return own;
     }
 };
 
@@ -674,6 +680,11 @@ pub const LitPipelines = struct {
     /// that is not there the one for the other kind of sun.
     pub fn standing(self: *const LitPipelines, v: LitVariant) ?wgpu.WGPURenderPipeline {
         return self.get(v) orelse self.get(v.underOtherSun());
+    }
+
+    /// The same, but under a hard sun its own (`LitVariant.lean`) where that is there.
+    pub fn drawn(self: *const LitPipelines, v: LitVariant) ?wgpu.WGPURenderPipeline {
+        return self.get(v.leaned()) orelse self.standing(v);
     }
 
     fn deinit(self: *LitPipelines) void {
@@ -816,6 +827,10 @@ pub const ForwardPipeline = struct {
     /// A person watches these frames (`WorldRenderer.render` says): none waits for a
     /// pipeline while the one for the other kind of sun stands in.
     watched: bool = false,
+    /// These frames are drawn to be measured (`WorldRenderer.measured`).
+    measured: bool = false,
+    /// This card draws faster with a hard sun's lean pipelines (`Adapter.gainsByLean`).
+    leans: bool = true,
     /// The first frame of a scene, which may take its time.
     new_scene: bool = false,
     wet: bool = false,
@@ -1299,6 +1314,7 @@ pub const ForwardPipeline = struct {
         self.misreads_rays = adapter_class.current().isWindowsSoftware();
         self.sparing = lit_ahead.possible and adapter_class.current().compilesSlowly();
         if (self.sparing) self.builder.least = lit_ahead.least_crew;
+        self.leans = adapter_class.current().gainsByLean();
         // What any frame can be drawn with, before the first one.
         if (!self.sparing) self.ensureLitSet(true, false);
         return self;
@@ -1506,15 +1522,30 @@ pub const ForwardPipeline = struct {
 
     /// Have what a draw goes through there: its own pipeline, but for a frame
     /// that a person watches while another stands in. Then its own is made behind.
-    fn ensureDrawn(self: *ForwardPipeline, v: LitVariant) void {
-        if (self.standsIn(v)) lit_ahead.standIn(self, v) else self.ensureLit(v);
+    /// A hard sun's lean one no frame waits for: those that a person watches have it made for what they show (`coming`: what may be
+    /// drawn next, and has none made), and others do without.
+    fn ensureDrawn(self: *ForwardPipeline, v: LitVariant, coming: bool) void {
+        if (v.soft_sun or !self.hasLean()) return if (self.standsIn(v)) lit_ahead.standIn(self, v) else self.ensureLit(v);
+        if (self.leansAtOnce()) return self.ensureLit(v.leaned());
+        if (self.lit.drawn(v) == null) self.ensureLit(v);
+        if (self.watched and !coming) lit_ahead.expect(self, v.leaned());
+    }
+
+    /// Whether a hard sun has lean pipelines beside the others. Where one takes seconds all are as lean (`PipelineBase.suns`).
+    pub fn hasLean(self: *const ForwardPipeline) bool {
+        return self.leans and !self.sparing;
+    }
+
+    /// Whether they are made in the place of the others, by the frame that draws with them: where nothing is made behind the frames, in a
+    /// browser, and for a picture that is measured.
+    fn leansAtOnce(self: *const ForwardPipeline) bool {
+        return self.hasLean() and (self.measured or !lit_ahead.possible);
     }
 
     /// Whether a frame that a person watches draws `v` with the pipeline for the
-    /// other kind of sun and goes on. Not where no thread is to be had: nothing
-    /// would make its own.
+    /// other kind of sun and goes on.
     pub fn standsIn(self: *const ForwardPipeline, v: LitVariant) bool {
-        return self.watched and !self.builder.alone and self.lit.get(v) == null and self.lit.standing(v) != null;
+        return self.watched and self.lit.get(v) == null and self.lit.standing(v) != null;
     }
 
     /// The same of a pipeline that is made in the frame that asks for it (a
@@ -1539,7 +1570,7 @@ pub const ForwardPipeline = struct {
     /// Whether a picture of this moment has a soft sun's shadows with a hard edge somewhere,
     /// for as long as their own shaders are being made. What keeps such a picture takes it again.
     pub fn hardStandsIn(self: *const ForwardPipeline) bool {
-        return self.soft_sun and (lit_ahead.standsFor(self) or self.builder.standsFor());
+        return self.misses(self.soft_sun) and (lit_ahead.standsFor(self) or self.builder.standsFor());
     }
 
     /// What a draw goes through, of two pipelines that are the same but for the sun:
@@ -1557,8 +1588,9 @@ pub const ForwardPipeline = struct {
 
     /// The module that every lit pipeline of such a mesh and sun is made from.
     pub fn litModule(self: *ForwardPipeline, v: LitVariant) wgpu.WGPUShaderModule {
-        const module = self.lit.modules.place(v.suns(), v.skinned);
-        if (module.* == null) module.* = createLitModule(self.device, v.suns(), v.skinned);
+        const suns = self.base().suns(v);
+        const module = self.lit.modules.place(suns, v.skinned);
+        if (module.* == null) module.* = createLitModule(self.device, suns, v.skinned);
         return module.*;
     }
 
@@ -1578,7 +1610,7 @@ pub const ForwardPipeline = struct {
                     const v = work.variants[index];
                     const self_ = work.pipeline;
                     const slot = self_.lit.slot(v);
-                    if (slot.* == null) slot.* = self_.base().createLit(self_.lit.modules.place(v.suns(), v.skinned).*, v);
+                    if (slot.* == null) slot.* = self_.base().createLit(self_.lit.modules.place(self_.base().suns(v), v.skinned).*, v);
                 }
             }
         };
@@ -1607,7 +1639,7 @@ pub const ForwardPipeline = struct {
             for ([_]bool{ false, true }) |double_sided| {
                 const v = LitVariant{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .probes = self.probes, .weather = if (translucent) .none else self.weathered, .soft_sun = self.soft_sun };
                 // Nobody draws it yet, so the one for the other kind of sun will do.
-                if (self.lit.standing(v) == null) self.ensureLit(v);
+                if (self.lit.drawn(v) == null) self.ensureLit(if (self.leansAtOnce()) v.leaned() else v);
             }
         }
         if (hdr) self.ensureHdrSky();
@@ -1626,11 +1658,11 @@ pub const ForwardPipeline = struct {
         for (draws) |draw| {
             if (draw.custom != null or draw.indirect != null) continue;
             var variant = self.litVariant(draw, hdr);
-            self.ensureDrawn(variant);
+            self.ensureDrawn(variant, false);
             // With its twin: a wall that starts to fade changes pipelines in
             // that frame, which must find it there and not compile it.
             variant.holes = true;
-            self.ensureDrawn(variant);
+            self.ensureDrawn(variant, true);
         }
         layered_pipeline.LayeredPipelines.prepare(self, draws, hdr);
         surface_pipeline.SurfacePipelines.prepare(self, draws, hdr);
@@ -2238,7 +2270,7 @@ pub const ForwardPipeline = struct {
         else if (surfaced) |with_depth|
             with_depth
         else
-            self.lit.standing(self.litVariant(draw, hdr)).?;
+            self.lit.drawn(self.litVariant(draw, hdr)).?;
         if (current.* != pipeline) {
             wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
             current.* = pipeline;
@@ -3559,10 +3591,10 @@ pub const PipelineBase = struct {
     /// (`ForwardPipeline.misreads_rays`)
     misreads_rays: bool,
 
-    /// Which suns the module of `v` has to draw, if that is no plain surface's (`LitVariant.suns`). The rays of a soft one are a third
+    /// Which suns the module of `v` has to draw. The rays of a soft one are a third
     /// of what a driver that compiles slowly has to do for a scene without one.
     pub fn suns(self: PipelineBase, v: LitVariant) sun_asks.Suns {
-        return if (self.sparing and !v.soft_sun) .hard else .both;
+        return if (v.lean or (self.sparing and !v.soft_sun)) .hard else .both;
     }
 
     /// `v` of the plain surface, from its module (`createLitModule`).
