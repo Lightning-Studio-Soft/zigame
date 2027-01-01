@@ -3287,6 +3287,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 The renderer runs on wgpu-native v29.0.1.1, linked as its prebuilt static library. wgpu-native is "Copyright (c) 2021 The gfx-rs developers" and offered under MIT or Apache-2.0; zigame takes it, and every crate below that offers Apache-2.0, under Apache-2.0 (full text at the end of this file). <https://github.com/gfx-rs/wgpu-native>
 
+On Windows and Linux it is **our own build of that version with one file changed**: `src/vulkan/swapchain/native.rs` of wgpu-hal 29.0.3, in which a graphics card that is busy for more than a second now counts as busy, not as lost (two of wgpu's own later repairs, put onto this version). The patch and the build are in the folder `native` of <https://github.com/Lightning-Studio-Soft/zwgpu>. On macOS it is the archive gfx-rs published.
+
 The library also contains the Rust standard library (`std`, `core`, `alloc`, `panic_unwind`, `unwind`, `std_detect`, `compiler_builtins` and the crates they use: `addr2line`, `gimli`, `object`, `miniz_oxide`, `adler2`, `hashbrown`, `rustc-demangle`, `memchr`, `libc`, `cfg-if`), copyright the Rust Project Developers, taken under Apache-2.0; `compiler_builtins` includes LLVM compiler-rt, under Apache-2.0 WITH LLVM-exception.
 
 The crates are those in wgpu-native's `Cargo.lock` at v29.0.1.1 that are compiled into the library for Windows, Linux or macOS (build-time tools, procedural macros and the Android and browser-only crates are left out); some are used on one platform only, and the list errs on the side of naming a crate. A licence marked * was read from the nearest version in a local crates.io cache, as the exact one was not there.

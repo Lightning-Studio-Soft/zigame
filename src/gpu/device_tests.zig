@@ -71,3 +71,20 @@ test "macOS's occluded window (wgpu-native's own status) is named, not called un
     const occluded = device.acquireStatusName(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Occluded));
     try std.testing.expect(std.mem.startsWith(u8, occluded, "occluded"));
 }
+
+test "a window whose graphics card is busy asks for its next picture again, and isn't set up anew" {
+    // Every host calls `resize` after a frame that got no image. That waits for the card with no limit: the window stood
+    // still for as long as the card was busy, and answered nobody.
+    const asks_again = !@import("builtin").os.tag.isDarwin(); // No image in time has other reasons there.
+    var gpu: device.GpuDevice = undefined;
+    gpu.timeouts = 0;
+    gpu.last_acquire_failure = 0;
+    try std.testing.expect(!gpu.waitsForCard());
+    for (0..device.GpuDevice.patience) |_| {
+        gpu.gaveNone(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout));
+        try std.testing.expectEqual(asks_again, gpu.waitsForCard());
+    }
+    // A surface that no longer fits its window is set up anew at once, whatever came before.
+    gpu.gaveNone(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Outdated));
+    try std.testing.expect(!gpu.waitsForCard());
+}

@@ -672,8 +672,10 @@ marked as requiring user interaction so the allowlist can never auto-approve the
   Packages land in the git-ignored `zig-pkg/`.
 - **wgpu-native:** `zwgpu` fetches the prebuilt release archive for the target
   (v29.0.1.1, 2026-06-23: Windows MSVC and GNU, Linux manylinux, macOS 10.13+) as lazy
-  dependencies, links the static library plus the platform system libraries, and exposes
-  the translate-c module. No `/usr/local` paths.
+  dependencies. For x86_64 Windows GNU and x86_64 Linux, the two we ship, it is our own build of that
+  version, made on GitHub from the upstream tag with one patch: a graphics card that is busy no longer
+  counts as lost (zwgpu's `native/README.md`). The others are upstream's. It links the static
+  library plus the platform system libraries, and exposes the translate-c module. No `/usr/local` paths.
   On Windows build for the default `x86_64-windows-gnu`: msvc Debug links are broken by a
   Zig bug.
 - **SDL3:** via the `zig-sdl3` package, which builds SDL from source through our fork of
@@ -705,7 +707,7 @@ Moved from AGENTS.md.
 | **Lightning-Studio-Soft/dvui** (fork) | immediate-mode UI + our wgpu renderer, SDF rects, CPU-raster testing backend | pinned by dvui-ds |
 | **Lightning-Studio-Soft/zig-sdl3** (fork) | SDL3 bindings; builds SDL from the fork below | pinned by dvui-ds |
 | **Lightning-Studio-Soft/SDL** (fork of castholm/SDL v0.5.3) | SDL 3 packaged for Zig's build, with the title-bar double-click patch | pinned by zig-sdl3 |
-| **Lightning-Studio-Soft/zwgpu** | wgpu-native binding: prebuilt v29 archives per OS, translate-c | pinned by dvui-ds |
+| **Lightning-Studio-Soft/zwgpu** | wgpu-native binding: prebuilt v29 archives per OS (two of them our own build), translate-c | pinned by dvui-ds |
 
 `zmath` is vendored under `vendor/zmath` (path dep, MIT, ported to master), beside
 `vendor/zphysics` (Jolt, with its `PORTING.md`), `vendor/miniaudio` and `vendor/ufbx`. There are **no git

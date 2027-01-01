@@ -443,7 +443,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         session.photos.camera = null;
         session.photos.desktop = null;
     }
-    defer if (endsLater(session, &graphics.renderer)) window.hide();
+    defer if (endsLater(session, &graphics.renderer, gpu.waitsForCard())) window.hide();
     // A recording is shown as a still picture has it, however long that takes.
     if (options.watch != null) graphics.renderer.bounced.behind.patience = null;
     if (has_models) lit_ahead.expectModels(&graphics.renderer.pipeline);
@@ -975,13 +975,14 @@ pub const Halted = struct {
     }
 };
 
-/// Whether the end of a run waits for pipelines that are being made behind the
-/// frames, each for seconds on a card whose driver is slow. Not in front of a
+/// Whether the end of a run waits: for pipelines that are being made behind the
+/// frames, each for seconds on a card whose driver is slow, or for a graphics
+/// card that is busy (`GpuDevice.waitsForCard`). Not in front of a
 /// player, who has closed the game: its sound ends here and it leaves its match,
 /// its window is the caller's to hide.
-pub fn endsLater(session: *Session, renderer: *const world_renderer.WorldRenderer) bool {
+pub fn endsLater(session: *Session, renderer: *const world_renderer.WorldRenderer, card_busy: bool) bool {
     const builder = &renderer.pipeline.builder;
-    if (builder.inHand() == 0 and !builder.busy() and !renderer.bounced.behind.isAtWork()) return false;
+    if (!card_busy and builder.inHand() == 0 and !builder.busy() and !renderer.bounced.behind.isAtWork()) return false;
     audio_ops.stopAudio(session);
     session.netLeave();
     return true;
