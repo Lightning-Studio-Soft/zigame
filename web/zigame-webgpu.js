@@ -680,6 +680,8 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
     log.error(`WebGPU: ${event.error.message}`);
   });
 
+  let pipelinesAsked = 0;
+
   // ---- the imports ----------------------------------------------------------------------------
   const wgpu = {
     // instance, adapter, device
@@ -1069,6 +1071,7 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
     wgpuPipelineLayoutAddRef: addRef,
     wgpuPipelineLayoutRelease: release,
     wgpuDeviceCreateRenderPipeline(deviceHandle, descriptor) {
+      pipelinesAsked++;
       return register(get(deviceHandle).createRenderPipeline(renderPipelineDescriptor(descriptor)), "renderPipeline");
     },
     wgpuRenderPipelineAddRef: addRef,
@@ -1077,6 +1080,7 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
       return register(get(pipeline).getBindGroupLayout(groupIndex >>> 0), "bindGroupLayout");
     },
     wgpuDeviceCreateComputePipeline(deviceHandle, descriptor) {
+      pipelinesAsked++;
       const L = layout.WGPUComputePipelineDescriptor;
       const C = layout.WGPUComputeState;
       const compute = descriptor + L.compute;
@@ -1270,6 +1274,8 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
     errors,
     /** WGSL compilation warnings seen so far. */
     warnings,
+    /** How many pipelines the module has asked for so far (`pipelinesReady` in zigame.js waits for them). */
+    pipelinesAsked: () => pipelinesAsked,
     /** Imports the bridge stubbed for `module` because it does not implement them. */
     missing: [],
     /**

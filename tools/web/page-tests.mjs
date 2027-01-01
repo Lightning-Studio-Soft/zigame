@@ -1009,6 +1009,84 @@ await test("loop: one frame per animation frame with dt capped at 250 ms; a quit
   assert.equal(trapped.stats.running, false);
 });
 
+await test("loop: the clock waits for the pipelines: no time passes, and no step is made, until they are ready", async () => {
+  const queue = [];
+  const requestFrame = (callback) => queue.push(callback);
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const seen = [];
+  const answers = [];
+  const exports = { zigame_web_frame: (dt) => (seen.push(dt), dt > 0 ? 1 : 0) };
+  const loop = runLoop({
+    exports,
+    requestFrame,
+    beforeFrame: () => seen.push("before"),
+    afterFrame: () => seen.push("after"),
+    ready: () => new Promise((resolve) => answers.push(resolve)),
+    whileWaiting: () => seen.push("waiting"),
+    onReady: () => seen.push("ready"),
+  });
+  queue.shift()(1000);
+  await turn();
+  // The next frame isn't asked for before the answer, so nothing waits behind the browser's work.
+  assert.deepEqual([seen, queue.length], [[0, "waiting"], 0]);
+  answers.shift()(false);
+  await turn();
+  queue.shift()(2400);
+  answers.shift()(true);
+  await turn();
+  assert.deepEqual(seen, [0, "waiting", 0, "waiting", "ready"]);
+  assert.equal(loop.stats.steps, 0);
+  // The clock starts here: the second and a half before it is no time of the game.
+  queue.shift()(2500);
+  queue.shift()(2516);
+  assert.deepEqual(seen.slice(5), ["before", 0, "after", "before", 16, "after"]);
+  assert.equal(loop.stats.steps, 1);
+
+  // Stopped while it waits, it starts no more.
+  queue.length = 0;
+  const stopped = [];
+  const other = runLoop({ exports, requestFrame, ready: () => new Promise((resolve) => answers.push(resolve)), onReady: () => stopped.push("ready") });
+  queue.shift()(0);
+  other.stop();
+  answers.shift()(true);
+  await turn();
+  assert.deepEqual([stopped, queue.length], [[], 0]);
+});
+
+await test("loop: the pipelines are ready once a frame asks for no new one, and nothing makes the page wait for ever", async () => {
+  const { pipelinesReady } = pageRuntime;
+  let asked = 33;
+  const waits = [];
+  const ready = pipelinesReady({ asked: () => asked, done: () => new Promise((resolve) => waits.push(resolve)) });
+  let answer = null;
+  const ask = async () => {
+    answer = null;
+    ready().then((value) => (answer = value));
+    await new Promise((resolve) => setImmediate(resolve));
+    return answer;
+  };
+  assert.equal(await ask(), null); // the first picture's are being made
+  waits.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, false);
+  asked = 44; // the second picture has some of its own
+  assert.equal(await ask(), null);
+  waits.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(answer, false);
+  assert.equal(await ask(), true);
+
+  const never = () => new Promise(() => {});
+  assert.equal(await pipelinesReady({ asked: () => 0, done: never })(), true); // a module that draws nothing
+  assert.equal(await pipelinesReady({ asked: () => 1, done: never, lost: Promise.resolve({ reason: "unknown" }) })(), true);
+  assert.equal(await pipelinesReady({ asked: () => 1, done: () => Promise.reject(new Error("refused")) })(), true);
+  assert.equal(await pipelinesReady({ asked: () => 1, done: () => { throw new TypeError("no such function"); } })(), true);
+  assert.equal(await pipelinesReady({ asked: () => 1, done: never, patience: 5 })(), true);
+  let more = 0;
+  const greedy = pipelinesReady({ asked: () => ++more, done: async () => {}, most: 3 }); // a new one in every frame
+  assert.deepEqual([await greedy(), await greedy(), await greedy(), await greedy()], [false, false, false, true]);
+});
+
 await test("loop: the screens are painted after every frame the module answered, never after a quit", () => {
   const queue = [];
   const painted = [];

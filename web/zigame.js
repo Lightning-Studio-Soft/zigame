@@ -1736,10 +1736,15 @@ export function modelPictures({ exports, from, make = (width, height) => new Off
  * at 250 ms (the module caps its own steps too); `afterFrame(steps)` runs after each frame the
  * module answered, with the steps it made (the page paints the screens and the HUD there).
  * Stops when the module answers -2 (the game quit) or throws; `onStop({ reason, error })` says which. Returns `{ stop, stats }`.
+ *
+ * With `ready` the clock waits: it is asked after each frame, and until it has answered true no
+ * time passes for the game (`dt` is 0, so it makes no step) and the next frame isn't asked for.
+ * `whileWaiting()` runs after those frames in `afterFrame`'s place, `onReady()` once they end.
  */
-export function runLoop({ exports, beforeFrame = () => {}, afterFrame = () => {}, onStop = () => {}, requestFrame = (callback) => requestAnimationFrame(callback) }) {
+export function runLoop({ exports, beforeFrame = () => {}, afterFrame = () => {}, onStop = () => {}, requestFrame = (callback) => requestAnimationFrame(callback), ready = null, whileWaiting = () => {}, onReady = () => {} }) {
   const stats = { frames: 0, steps: 0, running: true };
   let last = null;
+  let waits = ready !== null;
   const stop = (reason, error = null) => {
     if (!stats.running) return;
     stats.running = false;
@@ -1748,22 +1753,59 @@ export function runLoop({ exports, beforeFrame = () => {}, afterFrame = () => {}
   const tick = (now) => {
     if (!stats.running) return;
     const dt = last === null ? 0 : Math.min(Math.max(now - last, 0), 250);
-    last = now;
+    last = waits ? null : now;
     try {
-      beforeFrame();
+      if (!waits) beforeFrame();
       const answer = exports.zigame_web_frame(dt);
       stats.frames++;
       if (answer === -2) return stop("quit");
       if (answer < 0) return stop("error", new Error(`zigame_web_frame answered ${answer}`));
       stats.steps += answer;
-      afterFrame(answer);
+      if (waits) whileWaiting();
+      else afterFrame(answer);
     } catch (error) {
       return stop("error", error);
     }
-    requestFrame(tick);
+    if (!waits) return requestFrame(tick);
+    ready().then((isReady) => {
+      if (!stats.running) return;
+      if (isReady) {
+        waits = false;
+        onReady();
+      }
+      requestFrame(tick);
+    });
   };
   requestFrame(tick);
   return { stop: () => stop("stopped"), stats };
+}
+
+/**
+ * `runLoop`'s `ready`: whether all the pipelines the frames so far have asked for are made.
+ *
+ * A browser makes them after the calls that ask for them have returned, one after the other, and
+ * the next picture waits for all of them: a game stood still for over a second right after its
+ * first picture, and made a fifth of the steps of that time. Work given to the queue after them is
+ * done only when they are, so that is waited for, until a frame asks for no new one (the second
+ * frame does: what is kept from the first has its own). It never waits for ever: a lost device, a
+ * refused wait, `patience` milliseconds or `most` frames end it, and the game goes on without.
+ */
+export function pipelinesReady({ asked, done, lost = new Promise(() => {}), patience = 20000, most = 8 }) {
+  let made = 0;
+  let frames = 0;
+  return async () => {
+    if (asked() === made || ++frames > most) return true;
+    made = asked();
+    let timer;
+    const enough = new Promise((resolve) => (timer = setTimeout(() => resolve(true), patience)));
+    try {
+      return await Promise.race([done().then(() => false), lost.then(() => true), enough]);
+    } catch {
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }
 
 // ---- where the game's files come from ------------------------------------------------------------
@@ -1975,12 +2017,13 @@ export async function startGame(options = {}) {
     return fail(`The game stopped while starting: ${error.message}`, error);
   }
   await faces;
-  showMessage(message, null);
 
   // Joining a match (web/zigame-net.js, docs/WEB.md -> "Joining a match"): `?join=ws://<host>:<port>`
   // names a host started with `zigame net host <game> --ws-port <port>`; before the first frame, so
   // the match starts from the same world the host's does.
   const join = options.join ?? params.get("join");
+  // "Loading…" stays until the clock starts; a match says how far it is itself, and whoever drives the page sees every frame.
+  if (join || drive === "manual") showMessage(message, null);
   let net = null;
   if (join) {
     let url;
@@ -2159,11 +2202,22 @@ export async function startGame(options = {}) {
     return controller;
   }
 
-  controller.state = "running";
+  const { device } = gpu;
   const loop = runLoop({
     exports,
     beforeFrame,
     afterFrame,
+    ready: pipelinesReady({ asked: controller.bridge.pipelinesAsked, done: () => device.queue.onSubmittedWorkDone(), lost: device.lost }),
+    // The screens are painted, for the pictures of models on them have pipelines too. No sound is
+    // mixed: it would play on while the game stands.
+    whileWaiting: () => {
+      paint();
+      net?.pump();
+    },
+    onReady: () => {
+      controller.state = "running";
+      if (!net) showMessage(message, null);
+    },
     onStop: ({ reason, error }) => {
       detach();
       if (reason === "quit") {

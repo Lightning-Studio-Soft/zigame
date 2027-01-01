@@ -594,7 +594,19 @@ stranger's project under the game's address and its saves); `files` handed in. `
    `zigame_web_audio_rate` ([Sound](#sound)), then `zigame_web_start` at the canvas's
    physical size — a refusal in words (`startErrors`), with the module's last error line
    under it.
-5. **Every animation frame**: every connected Standard-mapping pad (a non-standard one is
+5. **The first pictures, and no time yet.** A browser makes the pipelines a picture needs after the
+   calls that ask for them have returned, one after the other, and the next picture waits for all of
+   them. On a first visit that was a standstill of 1.4 s right after the first picture, in which the
+   game made 16 of 80 steps. So the page draws pictures with no time passing (`zigame_web_frame(0)`:
+   no step), waits after each until the card has done its work (`queue.onSubmittedWorkDone()`), and
+   starts the clock once a picture asks for no new pipeline (`pipelinesReady`, `runLoop`'s `ready`).
+   ⚠ One picture isn't enough: the second has pipelines of its own. "Loading…" stays until then, and
+   `state` is `loading`; a page that joins a match says how far the match is. What is pressed
+   meanwhile counts at the first step, as in any frame without one. No sound is mixed, but a key or a
+   click already unlocks it. It never waits for ever: a lost device, a refused wait, 20 s for one
+   picture or eight pictures end it, and the game goes on as it is. A page driven frame by frame
+   (`?drive=manual`) doesn't wait.
+6. **Every animation frame**: every connected Standard-mapping pad (a non-standard one is
    ignored, with one warning; a page whose host denies the Gamepad API — `getGamepads()`
    throws — warns once and plays without pads), `zigame_web_frame(dt)` with `dt` capped at 250 ms, then the
    screens and the HUD painted over the canvas from `zigame_web_ui()`
@@ -612,9 +624,9 @@ stranger's project under the game's address and its saves); `files` handed in. `
    its iframe late, and takes the keyboard back instead ([On itch.io](#on-itchio)). A trap,
    a `proc_exit` or the game quitting (-2) stops the loop and says so on the page.
 
-`globalThis.zigame` is the running game: `state` (`loading`, `running`, `ready`, `ended`,
-`failed`), `error`, `log`, `digest()`, `frameCount()`, `abi`, `bridge`, `wasi`, `stats`,
-`audio` (null when silent; its `state`, `rate`, `stats` and the worklet's last `report`),
+`globalThis.zigame` is the running game: `state` (`loading` until its clock starts,
+`running`, `ready`, `ended`, `failed`), `error`, `log`, `digest()`, `frameCount()`, `abi`,
+`bridge`, `wasi`, `stats`, `audio` (null when silent; its `state`, `rate`, `stats` and the worklet's last `report`),
 `key(code, down)`, `gamepad(pad, report)`, `paintUi(layers)`, `saves()`, `stop()`, `touch` (the
 touch controls, null for `"touch": false`; [Touch controls](#touch-controls)), `recording()`.
 `?drive=manual` (or `startGame({ drive: "manual" })`, `autoplay: false`) starts no animation
@@ -625,7 +637,7 @@ how `tools/web/play_check.mjs` and `tools/web/gate.mjs` drive it. `?audio=off` (
 first frame; `recording()` is the `.replay` so far ([Touch controls](#touch-controls)).
 
 ```
-node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, where a label's line goes, the faces, the canvas formats, the 2026-09-26 review's five, the screens' painter, typing, the canvas a 3D model on a screen is drawn to (81 tests)
+node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, where a label's line goes, the faces, the canvas formats, the 2026-09-26 review's five, the screens' painter, typing, the canvas a 3D model on a screen is drawn to, the clock that waits for the pipelines (84 tests)
 node tools/web/serve.mjs <project>      # http://127.0.0.1:8080/?project=game: the page over zig-out/web/zigame.wasm and the project's loose files
                                         # (127.0.0.1 only; a Host other than 127.0.0.1/localhost is a 403, a path stays under its
                                         # root — not `mygame-private` beside `mygame` — .git/.zigame are never served, a bad URL is a 400)
