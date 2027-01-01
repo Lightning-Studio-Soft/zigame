@@ -179,7 +179,7 @@ fn draw(stage: *const Stage) anyerror!Cost {
     _ = try stage.renderer.renderFrame(stage.session, stage.width, stage.height);
     const began = clock.now();
     const stats = try stage.renderer.renderFrame(stage.session, stage.width, stage.height);
-    const waited = @as(f64, @floatFromInt(clock.now() - began)) - @as(f64, @floatFromInt(stats.encode_ns orelse 0));
+    const waited = @as(f64, @floatFromInt(clock.now() - began)) - @as(f64, @floatFromInt((stats.encode_ns orelse 0) + stats.aside_ns));
     const unsplit = Cost{ .lit_ns = waited, .own_ns = waited };
     const frame = stats.gpu orelse return unsplit;
     var cost = Cost{};

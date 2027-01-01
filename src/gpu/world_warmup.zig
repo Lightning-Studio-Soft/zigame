@@ -84,7 +84,12 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     const has_size = sun.penumbraPerMetre() > 0;
     self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
     if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
-    if (!seen) self.pipeline.new_scene = true;
+    if (!seen) {
+        self.pipeline.new_scene = true;
+        // What the scene before was drawn through may never be asked for again.
+        if (self.pipeline.hasLean()) self.pipeline.ahead.expected = .empty;
+        self.pipeline.ahead.quiet = 0;
+    }
 
     // All of it is asked for before any of it is waited for.
     builder.gathers = true;

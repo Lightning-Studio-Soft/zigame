@@ -553,17 +553,16 @@ fn shadow_atlas_map(entry: i32, latest: bool, spot: bool, world_pos: vec3<f32>, 
 fn shadow_atlas_lit(entry: i32, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
     let blend = shadow_atlas.lights[entry].position_blend.w;
     let sizes = select(1u, 2u, blend < 1.0);
-    var now: f32 = 1.0;
-    var before: f32 = 1.0;
+    var lit: f32 = 1.0;
     for (var i: u32 = 0u; i < sizes; i = i + 1u) {
-        let lit = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
+        let here = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
         if (i == 0u) {
-            now = lit;
+            lit = here;
         } else {
-            before = lit;
+            lit = mix(here, lit, blend);
         }
     }
-    return select(mix(before, now, blend), now, blend >= 1.0);
+    return lit;
 }
 
 // ─── PBR BRDF Functions ─────────────────────────────────────────────────────
@@ -726,6 +725,11 @@ fn light_shadow(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, normal: v
 
 /// `light_shadow` with the sun's and spots' tent reach given (`SHADOW_TENT_*`).
 fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>, receives_shadows: bool, tent: i32) -> f32 {
+    // The clouds stand before every sun, whether or not it has a map. Asked first: after it, the lookup would keep the sun's way for them.
+    var clouds: f32 = 1.0;
+    if (env.clouds_cover.w > 0.0 && receives_shadows && u32(light.direction_kind.w) == 0u) {
+        clouds = env_cloud_shade(world_pos, -normalize(light.direction_kind.xyz));
+    }
     var shadow_factor: f32 = 1.0;
     if (receives_shadows && light.params.z > 0.5) {
         let kind = u32(light.direction_kind.w);
@@ -758,11 +762,7 @@ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, norm
             }
         }
     }
-    // The clouds stand before every sun, whether or not it has a map.
-    if (env.clouds_cover.w > 0.0 && receives_shadows && u32(light.direction_kind.w) == 0u) {
-        shadow_factor = shadow_factor * env_cloud_shade(world_pos, -normalize(light.direction_kind.xyz));
-    }
-    return shadow_factor;
+    return shadow_factor * clouds;
 }
 
 // ─── Cluster Lookup ─────────────────────────────────────────────────────────
@@ -1545,9 +1545,8 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     // Unlit: the authored colour and nothing else. No lighting, no tone
     // mapping, no shadow lookups — the caller decides how (or whether) to
     // clamp/encode it.
-    let fog = fog_factor(in.world_position);
     if (in.unlit > 0.5) {
-        return Shaded(albedo + emissive, alpha, true, fog);
+        return Shaded(albedo + emissive, alpha, true, fog_factor(in.world_position));
     }
 
     var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
@@ -1599,7 +1598,8 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     // a strength above 1 then survives the curve and reads as a glow.
     color += emissive;
 
-    return Shaded(color, alpha, false, fog);
+    // Known only now: before the lights they would keep it.
+    return Shaded(color, alpha, false, fog_factor(in.world_position));
 }
 
 // ─── Toon shading (docs/RENDERING.md -> "Toon shading") ──────────────────────
@@ -1885,7 +1885,6 @@ fn shade_lights(
     var lit_max: f32 = 0.0;
     var use_ramp = false;
     var face = false;
-    var dot_size: f32 = 0.0;
     var gloss: f32 = 0.0;
     var paints_dot = false;
     // The rim light: a band along the silhouette, brighter on the lit side.
@@ -1897,9 +1896,8 @@ fn shade_lights(
             // The map of the face says where it shades itself, so the sun's has to leave it alone: with 1.0's bias it does.
             sun_shades_itself = true;
         }
-        dot_size = styles[style_index].rim.w;
         gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
-        paints_dot = dot_size > 0.0 && gloss > 0.0;
+        paints_dot = styles[style_index].rim.w > 0.0 && gloss > 0.0;
         let rim_width = styles[style_index].shadow_tint.w;
         if (rim_width > 0.0) {
             let edge = 1.0 - rim_width;
@@ -1914,13 +1912,19 @@ fn shade_lights(
         let around = min(unpack2x16float(toon_told.w & 0xffffu).x + own * unpack4x8unorm(toon_told.w).z, HALF_MOST);
         told_rest = (pack2x16float(vec2<f32>(around, 0.0)) & 0xffffu) | (toon_told.w & 0xffff0000u);
     }
+    // ⚠ All that a light's own numbers say is worked out before its shadow is looked up: whatever is read of it after that, the lookup
+    // keeps, and there every pixel needs the most registers (docs/RENDERING.md -> "What a lit pixel costs").
     for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
         let light_idx = cluster_light_indices[cluster.offset + i];
         let light = lights[light_idx];
         var light_dir: vec3<f32>;
+        // For a plain surface all that the light gives it.
         var radiance: vec3<f32>;
-        var half_lambert: f32 = 0.0;
-        var band: f32 = 0.0;
+        // And for a toon one: where the light stands in its ramp, or else its band; how much of its painted dot lies here; how many of
+        // the map's texels one pixel spans.
+        var tells: f32 = 0.0;
+        var painted: f32 = 0.0;
+        var texels: f32 = 0.0;
         var reads = true;
         if (toon) {
             light_dir = light_direction(light, in.world_position);
@@ -1932,12 +1936,13 @@ fn shade_lights(
             }
             // Half-Lambert: 0 facing away, 0.5 at the terminator, 1 facing the
             // light — or the face map's answer for this light's angle.
-            half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
+            var half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
             if (face) {
                 half_lambert = face_light(style_index, light_dir, in.uv.xy);
             }
+            tells = half_lambert;
             if (!use_ramp) {
-                band = toon_level(style_index, half_lambert);
+                tells = toon_level(style_index, half_lambert);
             }
             // The bands step the light's angle; a cast shadow is its own crisp
             // edge laid over them (`toon_shadow`), so the bands never threshold
@@ -1946,7 +1951,27 @@ fn shade_lights(
             // Looking it up is most of what a light costs, so only where something
             // below reads it: on the shadow side of a hard-stepped surface the
             // band is 0 whatever the map says.
-            reads = use_ramp || band > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+            reads = use_ramp || tells > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+            // The stylized specular: a painted dot where the half vector nears the
+            // normal, its size the share of the lobe painted, its edge as hard as
+            // asked — only on the lit side, and only on a glossy surface: grass,
+            // rock and fur carry none.
+            if (paints_dot) {
+                let half_dir = normalize(view_dir + light_dir);
+                let n_dot_h = max(dot(normal, half_dir), 0.0);
+                let edge = 1.0 - styles[style_index].rim.w * 0.5;
+                let soft = mix(0.15, 0.002, styles[style_index].specular.x);
+                painted = smoothstep(edge - soft, edge + soft, n_dot_h) * smoothstep(TOON_DOT_FROM, 0.6, half_lambert);
+            }
+            if (reads) {
+                let middle = unpack2x16float(pixel_sides.y);
+                let side_x = vec3<f32>(unpack2x16float(pixel_sides.x), middle.x);
+                let side_y = vec3<f32>(middle.y, unpack2x16float(pixel_sides.z));
+                texels = shadow_texels_per_pixel(side_x, side_y, light_dir, light_shadow_texel(light, light_idx, in.world_position));
+            }
+        } else {
+            // `f0` anew for each light: kept through the loop and the probes' it takes three registers more, and fewer pixels run side by side.
+            radiance = calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, mix(vec3<f32>(0.04), albedo, metallic));
         }
         // ⚠ One lookup for toon and plain surfaces: a toon pipeline shades both,
         // and with a loop for each it held all of the lookup twice.
@@ -1955,20 +1980,15 @@ fn shade_lights(
             shadow = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, select(SHADOW_TENT_PBR, SHADOW_TENT_TOON, toon));
         }
         if (!toon) {
-            // `f0` anew for each light: kept through the loop and the probes' it takes three registers more, and fewer pixels run side by side.
-            color += calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, mix(vec3<f32>(0.04), albedo, metallic)) * shadow;
+            color += radiance * shadow;
             continue;
         }
         if (reads) {
-            let middle = unpack2x16float(pixel_sides.y);
-            let side_x = vec3<f32>(unpack2x16float(pixel_sides.x), middle.x);
-            let side_y = vec3<f32>(middle.y, unpack2x16float(pixel_sides.z));
-            let texels = shadow_texels_per_pixel(side_x, side_y, light_dir, light_shadow_texel(light, light_idx, in.world_position));
             shadow = toon_shadow(style_index, shadow, texels);
         }
         var kept: f32 = 1.0;
         // At its lightest a surface has nothing of that tone.
-        if (PROBE_LIT && (use_ramp || band * shadow < 1.0)) {
+        if (PROBE_LIT && (use_ramp || tells * shadow < 1.0)) {
             let around_here = unpack2x16float(told_rest & 0xffffu).x;
             let rest = unpack4x8unorm(told_rest).zw;
             let number = lamp_number(light.params.z);
@@ -1992,13 +2012,13 @@ fn shade_lights(
         var level: f32;
         if (use_ramp) {
             // The ramp's tone for the angle, down to its darkest end in shadow.
-            let lit_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(half_lambert, 0.5), 0.0).rgb;
+            let lit_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(tells, 0.5), 0.0).rgb;
             let dark_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(0.0, 0.5), 0.0).rgb;
             tone = mix(dark_tone * kept, lit_tone, shadow);
-            level = half_lambert * shadow;
+            level = tells * shadow;
         } else {
             // A shadow pulls the band down into the shadow tone.
-            level = band * shadow;
+            level = tells * shadow;
             tone = mix(styles[style_index].shadow_tint.rgb * (TOON_SHADOW_LEAK * kept), vec3<f32>(1.0), level);
         }
         lit_max = max(lit_max, level);
@@ -2006,16 +2026,8 @@ fn shade_lights(
         // surface at full light is as bright as its PBR twin, so the same
         // 2.5 sun lights both and a toon scene is not washed out.
         color = color + albedo * tone * radiance / PI;
-        // The stylized specular: a painted dot where the half vector nears the
-        // normal, its size the share of the lobe painted, its edge as hard as
-        // asked — only on the lit side, and only on a glossy surface: grass,
-        // rock and fur carry none.
         if (paints_dot) {
-            let half_dir = normalize(view_dir + light_dir);
-            let n_dot_h = max(dot(normal, half_dir), 0.0);
-            let edge = 1.0 - dot_size * 0.5;
-            let soft = mix(0.15, 0.002, styles[style_index].specular.x);
-            let spot = smoothstep(edge - soft, edge + soft, n_dot_h) * smoothstep(TOON_DOT_FROM, 0.6, half_lambert) * shadow * gloss;
+            let spot = painted * shadow * gloss;
             color = color + spot * radiance * mix(vec3<f32>(1.0), albedo, metallic);
         }
     }
@@ -2060,6 +2072,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     sun_normal_see(surf.world_normal, surf.world_position);
     sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
     toon_see(surf);
+    // What smooths the air's steps (`air_smooth`), so that the lights keep one number and not the pixel's place.
+    var smooths: f32 = 0.0;
+    if (!air_none()) {
+        smooths = air_half_level(in.clip_position.xy);
+    }
     let shaded = shade(surf);
     var color = shaded.color;
     // Unlit skipped tone mapping before this refactor and still does; `shade`
@@ -2083,7 +2100,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         }
         color = air_over_shown(color, in.world_position);
     }
-    color = air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position);
+    color = pow(saturate(color), vec3<f32>(1.0 / 2.2)) + smooths;
     return vec4<f32>(color, shaded.alpha);
 }
 

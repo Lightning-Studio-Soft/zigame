@@ -19,8 +19,10 @@ const meanwhile = @import("meanwhile.zig");
 const measured_frame = @import("measured_frame.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const pipeline_share = @import("pipeline_share.zig");
+const sun_asks = @import("sun_asks.zig");
 const sun_asks_tests = @import("sun_asks_tests.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
+const surface_render = @import("surface_render_tests.zig");
 const water_pipeline = @import("water_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
@@ -117,6 +119,61 @@ test "a pipeline for one kind of sun stands in for the other, and for nothing el
     try expectEqual(made, lit.standing(hard.underOtherSun()).?);
     try expectEqual(null, lit.get(hard.underOtherSun()));
     try expectEqual(null, lit.standing(.{ .toon = true, .hdr = true, .soft_sun = true }));
+}
+
+test "a plain surface under a hard sun comes to a shader without a soft one's rays, whatever the card" {
+    for ([_]bool{ false, true }) |sparing| {
+        var window: Window = undefined;
+        try window.initOn(sparing);
+        defer window.deinit();
+        try window.frame();
+        const pipeline = &window.slab.renderer.pipeline;
+        try expect(pipeline.lit.get(floor) != null and pipeline.lit.get(floor.leaned()) == null);
+        // Where one takes seconds the first picture has it, and elsewhere a later one, which waits for nothing.
+        try expectEqual(@as(sun_asks.Suns, if (sparing) .hard else .both), pipeline.base().suns(floor));
+        if (sparing) continue;
+        try expectEqual(.hard, pipeline.base().suns(floor.leaned()));
+        const asked = window.asked;
+        for (0..20_000) |_| {
+            if (pipeline.lit.get(floor.leaned()) != null) break;
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+            try window.frame();
+        } else return error.NeverMade;
+        try expectEqual(asked, window.asked);
+        try expectEqual(pipeline.lit.get(floor.leaned()), pipeline.lit.drawn(floor));
+        // A soft one is never drawn with it, nor has it one.
+        const soft = floor.underOtherSun();
+        try expectEqual(soft, soft.leaned());
+        try expect(pipeline.lit.drawn(soft) != pipeline.lit.get(floor.leaned()));
+    }
+}
+
+test "on a card that gains nothing by them no lean pipeline is made, for a window or for what is measured" {
+    for ([_]bool{ false, true }) |measured| {
+        var window: Window = undefined;
+        try window.initOn(false);
+        defer window.deinit();
+        const pipeline = &window.slab.renderer.pipeline;
+        pipeline.leans = false;
+        window.slab.renderer.measured = measured;
+        try window.frame();
+        for (0..2) |_| {
+            try window.rest();
+            pipeline.builder.finish();
+            lit_ahead.catchUp(pipeline);
+        }
+        try expectEqual(0, pipeline.ahead.expected.count());
+        try expectEqual(0, pipeline.builder.ahead);
+        for (0..lit_ahead.Set.bit_length) |place| try expect(!lit_ahead.variantAt(place).lean or pipeline.lit.get(lit_ahead.variantAt(place)) == null);
+        // All is drawn with what draws both suns, and a sun that gets a size keeps no frame waiting.
+        try expect(pipeline.lit.get(floor) != null and pipeline.lit.drawn(floor) == pipeline.lit.get(floor));
+        try expectEqual(.both, pipeline.base().suns(floor));
+    }
+    // Which cards these are the adapter says.
+    var slab: surface_render.Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try expectEqual(adapter_class.current().gainsByLean(), slab.renderer.pipeline.leans);
 }
 
 test "what the project's files name is made before what nobody has" {
@@ -390,7 +447,7 @@ test "nothing else is begun while a frame makes what it needs, and one worker is
     try expectEqual(1, pipeline.builder.ahead);
     // When that one is made the next is given out, though a worker still looks at the project's files.
     var places = pipeline.ahead.making.iterator(.{});
-    pipeline.builder.waitAhead(@bitCast(@as(u12, @intCast(places.next().?))));
+    pipeline.builder.waitAhead(lit_ahead.variantAt(places.next().?));
     lit_ahead.begin(pipeline);
     try expectEqual(0, pipeline.builder.ahead);
     try expect(!pipeline.ahead.look.?.job.isIdle());
@@ -437,6 +494,70 @@ test "a run that is measured has what its frames expect made between two picture
     _ = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
     try expect(renderer.pipeline.lit.get(twin) != null);
     try expectEqual(waited, renderer.pipeline.builder.waited_for);
+}
+
+test "a look that comes into view in the middle of a run that is measured costs none of its pictures a pipeline" {
+    var scene: @import("measured_scene_fixture.zig").Scene = try .init();
+    defer scene.deinit();
+    const device = try headless.sharedDevice();
+    var renderer: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(scene.root);
+    renderer.pipeline.sparing = false;
+    renderer.pipeline.leans = true;
+    renderer.warmUp();
+    var target: ?world_renderer.ColorTarget = null;
+    defer if (target) |*made| made.deinit();
+    const host = measured_frame.Host{ .world = &renderer, .overlay = null, .target = &target };
+    const things = [_][]const u8{
+        "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\"}}",
+        "{\"Transform\":{\"position\":[0.3,0.5,0]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Material\":{\"double_sided\":true}}",
+    };
+    for (things) |thing| {
+        _ = try scene.spawn("Thing", thing);
+        const lean = first_use.leanOnes(&renderer.pipeline);
+        // What is drawn through is there already, and the lean one comes after.
+        const built = renderer.pipeline.lit.built;
+        const first = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+        try expectEqual(built, renderer.pipeline.lit.built);
+        try expectEqual(lean, first_use.leanOnes(&renderer.pipeline));
+        const second = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+        try expectEqual(lean + 1, first_use.leanOnes(&renderer.pipeline));
+        try expectEqual(first.made.pipelines, second.made.pipelines);
+    }
+}
+
+test "no time that a bench tells holds what is made between two of its pictures" {
+    var scene: @import("measured_scene_fixture.zig").Scene = try .init();
+    defer scene.deinit();
+    _ = try scene.spawn("Crate", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
+    // Nothing is there that an earlier test has made.
+    const device = try headless.sharedDevice();
+    pipeline_share.disable(device.device);
+    defer pipeline_share.enable(device.device, device.instance) catch {};
+    // A clock on which a pipeline takes a second, and nothing else any time.
+    const Slow = struct {
+        var ns: std.atomic.Value(i64) = .init(0);
+
+        fn read(_: *anyopaque) i96 {
+            return ns.load(.monotonic);
+        }
+
+        fn note(_: []const u8) void {
+            _ = ns.fetchAdd(std.time.ns_per_s, .monotonic);
+        }
+    };
+    scene.session.setPerfClock(.{ .virtual = .{ .ctx = scene.session, .read = Slow.read } });
+    defer scene.session.setPerfClock(null);
+    pipeline_share.before_compile = &Slow.note;
+    defer pipeline_share.before_compile = null;
+    const pipeline = &scene.renderer.world.pipeline;
+    pipeline.leans = true;
+    const result = try scene.session.ops().bench(allocator, .{ .frames = 4, .render_width = 160, .render_height = 90 });
+    defer @import("../ops/ops.zig").Session.freeBenchResult(allocator, result);
+    try expect(pipeline.sparing or first_use.leanOnes(pipeline) > 0);
+    try expectEqual(0, result.worst_frame_ms);
+    try expectEqual(0, result.render_ms_per_frame);
 }
 
 test "what a worker has in hand a frame waits for, and nothing is made twice" {
@@ -512,13 +633,42 @@ test "the rest is made behind the frames of a live window, which ask for none of
     try expectEqual(waited, pipeline.builder.waited_for);
 }
 
-test "a window closes while pipelines are made behind its frames" {
+test "a hard sun's lean pipelines are begun once the workers have had nothing else to do for a while, and after a new scene again" {
     var window: Window = undefined;
-    try window.initOn(true);
+    try window.initOn(false);
     defer window.deinit();
+    const pipeline = &window.slab.renderer.pipeline;
+    _ = try window.cube("Plain", math.vec3(0.3, 0.2, 0), gray);
+    try first_use.hold(&pipeline.builder);
+    for (1..lit_ahead.quiet_frames) |_| try window.frame();
+    try expectEqual(0, pipeline.builder.ahead);
+    // Something that a frame goes without comes first, and the while begins anew once it is there.
+    try window.slab.wear(first_use.deep(gray));
+    try window.settle();
+    try window.rest();
+    try expect(pipeline.builder.busy());
+    try expectEqual(0, pipeline.builder.ahead);
+    pipeline.builder.finish();
+    for (1..lit_ahead.quiet_frames) |_| try window.frame();
+    try expectEqual(0, pipeline.builder.ahead);
+    window.slab.renderer.warmed = .{};
+    for (1..lit_ahead.quiet_frames) |_| try window.frame();
+    try expectEqual(0, pipeline.builder.ahead);
     try window.frame();
-    try window.frame();
-    try expect(window.slab.renderer.pipeline.builder.ahead > 0);
+    try expectEqual(1, pipeline.builder.ahead);
+}
+
+test "a window closes while pipelines are made behind its frames" {
+    for ([_]bool{ true, false }) |sparing| {
+        var window: Window = undefined;
+        try window.initOn(sparing);
+        defer window.deinit();
+        // Whether a worker is done with the first of them or not.
+        try window.frame();
+        if (sparing) try window.frame() else try window.rest();
+        const ahead = window.slab.renderer.pipeline.builder.ahead;
+        try expect(if (sparing) ahead > 0 else ahead == 1);
+    }
 }
 
 test "a screenshot by such a card is the same picture to the byte, from fewer pipelines" {

@@ -19,7 +19,8 @@
 //!
 //! **A pipeline is compiled outside the lock**: that takes seconds where the
 //! driver is slow (`lit_ahead.zig`), and only who asks for that same one waits
-//! for it.
+//! for it. **A shader's text is parsed in the lock**, a hundredth of a second for a lit one,
+//! on a worker too: so a frame that makes nothing must not come near the lock (`locks`).
 //!
 //! **What reads the light that bounces has a twin that doesn't** (`Twin`): the
 //! share knows the one from the other, and has it made before a frame asks for it.
@@ -245,7 +246,11 @@ var devices: std.ArrayList(*Device) = .empty;
 var kept: std.AutoHashMapUnmanaged(usize, *Object) = .empty;
 var locked: std.atomic.Value(bool) = .init(false);
 
+/// How often this thread has taken the lock, in a test.
+pub threadlocal var locks: u64 = 0;
+
 fn lock() void {
+    if (builtin.is_test) locks += 1;
     if (!builtin.single_threaded) {
         while (locked.swap(true, .acquire)) std.Thread.yield() catch {};
     }

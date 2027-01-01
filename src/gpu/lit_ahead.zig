@@ -63,6 +63,8 @@ pub const Plan = struct {
     all: bool = false,
     /// But not before the light that a window waits for (`light_behind.zig`), with which that is another.
     waits: bool = false,
+    /// For how many frames the workers have had nothing else to do than a hard sun's lean pipelines (`quiet_frames`).
+    quiet: u32 = 0,
     look: ?*Look = null,
 
     /// After the workers have ended.
@@ -345,21 +347,26 @@ pub fn mostAhead(crew: usize) usize {
     return @max(1, crew -| 1);
 }
 
+/// How many frames the workers have nothing else to do before a hard sun's lean pipelines are begun (`LitVariant.lean`): what a scene
+/// brings in its first moments, its fog, its water, its light, has them to itself.
+pub const quiet_frames = 30;
+
 /// The fewest workers with which one is free.
 pub const least_crew = 2;
 
 /// A frame is drawn, and all that it needed is made. In a window that is `live`
 /// the workers are given what is made behind the frames: all that is not there where
 /// the driver compiles slowly, and elsewhere what another pipeline stands in for
-/// (`ForwardPipeline.standsIn`). Not before: a frame that
+/// (`ForwardPipeline.standsIn`) and a hard sun's lean ones. Not before: a frame that
 /// has something to make has the processors to itself but for what is in hand.
 pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     if (comptime !possible) return;
     const builder = &owner.builder;
     // What is kept back is there wherever another pipeline stands in, however fast the driver is.
     if (!owner.sparing and owner.ahead.expected.count() == 0 and !builder.keepsBack()) return;
-    if (!live or !builder.beside or builder.busy()) return;
     const plan = &owner.ahead;
+    plan.quiet = if (plan.waits or builder.busy() or builder.inHand() > builder.ahead) 0 else plan.quiet +| 1;
+    if (!live or !builder.beside or builder.busy()) return;
     // No threads for a renderer that expects nothing.
     if (!plan.all and plan.expected.count() == 0 and !builder.keepsBack()) return;
     const most = mostAhead(builder.crew());
@@ -367,7 +374,9 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
     if (plan.all and plan.look == null) if (Look.create(builder.allocator.?, root)) |look| {
         if (builder.lend(&look.job)) plan.look = look else look.destroy();
     } else |_| {};
-    while (builder.inHand() < most + plan.looking()) {
+    // The lean ones no picture lacks: one at a time, and not while anything else is made or on its way.
+    const room: usize = if (owner.soft_sun or !owner.hasLean()) most + plan.looking() else if (plan.quiet < quiet_frames) 0 else 1;
+    while (builder.inHand() < room) {
         const variant = plan.next(&owner.lit, owner.weathered, owner.probes, owner.soft_sun, owner.picture_hdr) orelse return;
         if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules.place(owner.base().suns(variant), variant.skinned).*, .variant = variant })) return;
         plan.making.set(placeOf(variant));
@@ -379,13 +388,13 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
 /// would have been made.
 pub fn catchUp(owner: *ForwardPipeline) void {
     if (comptime !possible) return;
-    if (!owner.sparing) return;
+    if (!owner.sparing and !owner.hasLean()) return;
     const waited_for = owner.builder.waited_for;
     defer owner.builder.waited_for = waited_for;
     var expected = owner.ahead.expected;
     var places = owner.ahead.expected.iterator(.{});
     while (places.next()) |place| if (!variantAt(place).suits(owner.weathered, owner.probes, owner.soft_sun)) expected.unset(place);
-    make(owner, &expected);
+    if (expected.count() > 0) make(owner, &expected);
 }
 
 test {

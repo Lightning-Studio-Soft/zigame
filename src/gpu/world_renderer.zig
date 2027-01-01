@@ -1044,7 +1044,7 @@ pub const WorldRenderer = struct {
             .environment_maps = environment_maps_mod.EnvironmentMaps.init(allocator, device, queue),
             .crowd_draw = crowd_draw_mod.CrowdDraw.init(allocator, device, queue),
             .hiding = .init(device, queue),
-            .bounced = .{ .behind = .{ .since = began } },
+            .bounced = .{ .behind = .{ .since = began, .kept = pipeline_share.isKept(device) } },
         };
     }
 
@@ -1396,6 +1396,7 @@ pub const WorldRenderer = struct {
             self.pipeline.builder.begin(self.allocator, self.assets.loading == .background or (self.work.clock != null and !self.readback));
             lit_ahead.begin(&self.pipeline);
             self.pipeline.watched = lit_ahead.possible and self.assets.loading == .background and !self.measured and !self.readback;
+            self.pipeline.measured = self.measured;
             self.pipeline.surfaced.waits = self.pipeline.sparing and !self.measured;
             // Paths go to what is around by themselves.
             if (!self.startsPaths()) try self.captureProbes(world, time, settings);
