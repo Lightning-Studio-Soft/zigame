@@ -106,9 +106,6 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     // The plain ones for light probes, which a host that warmed up lacks until a
     // scene has them.
     self.pipeline.useProbes(pictures.bounced);
-    // And a soft sun's: until they are there a hard one's stand in, with hard edges. Where the driver compiles slowly the first
-    // frame waits for what it shows alone (`makeShown`).
-    if (wait and !seen and self.pipeline.soft_sun and !self.pipeline.sparing and self.pipeline.lit.plain_ready) self.pipeline.warmUp();
     // And what makes their light. With no room for it the frame tells.
     if (!seen and self.pipeline.lit.plain_ready) bounced_light.warmUp(self, bounced) catch {};
     // With no memory left the frames ask.
@@ -143,6 +140,7 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     }
     if (walk.plain.items.len > 0) self.pipeline.ensureLitTogether(walk.plain.items);
     walk.makeShown();
+    lit_ahead.expectRest(&self.pipeline);
     if (self.pipeline.sparing) builder.finishNeeded() else builder.finishScene();
     if (blocks) if (self.air.?.air.coming) |coming| coming.finish();
     self.screen_shaders.warm(self, world, true);
@@ -218,7 +216,7 @@ const Walk = struct {
     answered: bool = false,
     /// What plain meshes need that no start-up makes
     /// (`ForwardPipeline.warmUp`), each once: one that has to wait for its own
-    /// pipeline is drawn as those are.
+    /// pipeline is drawn as those are. And all they need under the first soft sun.
     plain: std.ArrayList(forward.LitVariant) = .empty,
     /// The scene itself is gone over, not a prefab it names.
     own: bool = true,
@@ -454,6 +452,11 @@ const Walk = struct {
             if (owner.sparing) {
                 variant.toon = mesh.styled;
                 if (!mesh.ground) self.expect(thing, material, variant);
+                variant.toon = false;
+            } else if (owner.soft_sun and !mesh.ground) {
+                // A hard sun's would stand in for them, with hard edges, until they are there.
+                variant.toon = mesh.styled;
+                self.askForPlain(variant);
                 variant.toon = false;
             } else if (variant.uv1 or variant.occlusion_map) self.askForPlain(variant);
             if (parts.eql(.empty)) continue;

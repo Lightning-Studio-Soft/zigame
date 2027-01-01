@@ -900,7 +900,9 @@ test "first use: a scene under a soft sun has its soft edges in its first pictur
     defer hard.deinit();
 
     // Nothing is made behind the frames from here on.
-    try hold(&window.slab.renderer.pipeline.builder);
+    const pipeline = &window.slab.renderer.pipeline;
+    try hold(&pipeline.builder);
+    const built = pipeline.lit.built;
     window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 4;
     window.slab.renderer.warmed = .{};
     try window.frame();
@@ -910,6 +912,26 @@ test "first use: a scene under a soft sun has its soft edges in its first pictur
     defer still.deinit();
     std.debug.print("first use: a scene's first picture under a soft sun is {d} from the last under a hard one, {d} from a screenshot\n", .{ soft.furthest(hard), soft.furthest(still) });
     try expect(soft.furthest(hard) > 20);
+    try expectEqual(0, soft.furthest(still));
+    // The picture waited for what the scene shows alone. What may come later is made behind the frames.
+    try expect(pipeline.lit.built > built and pipeline.lit.built - built < 12);
+    try expect(pipeline.ahead.expected.count() > 30);
+}
+
+test "first use: where no thread is to be had a sun that turns soft has its soft edges at once" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    _ = try window.cube("Above", math.vec3(0.1, 0.9, 0), gray);
+    try window.open();
+    window.slab.renderer.pipeline.builder.finish();
+    window.slab.renderer.pipeline.builder.alone = true;
+    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 4;
+    try window.frame();
+    const soft = try window.shown();
+    defer soft.deinit();
+    const still = try window.still();
+    defer still.deinit();
     try expectEqual(0, soft.furthest(still));
 }
 

@@ -1511,9 +1511,10 @@ pub const ForwardPipeline = struct {
     }
 
     /// Whether a frame that a person watches draws `v` with the pipeline for the
-    /// other kind of sun and goes on.
+    /// other kind of sun and goes on. Not where no thread is to be had: nothing
+    /// would make its own.
     pub fn standsIn(self: *const ForwardPipeline, v: LitVariant) bool {
-        return self.watched and self.lit.get(v) == null and self.lit.standing(v) != null;
+        return self.watched and !self.builder.alone and self.lit.get(v) == null and self.lit.standing(v) != null;
     }
 
     /// The same of a pipeline that is made in the frame that asks for it (a

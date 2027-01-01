@@ -6615,10 +6615,13 @@ blocks").
 
 **Only a soft sun's pipelines hold the lookup** (`LitVariant.soft_sun`, `override LIT_SOFT_SUN`), which a
 hard sun would carry for nothing, and the plain ones of a hard sun hold none of the rays either
-(`LitVariant.suns`, → "What a lit pixel costs"). A scene has the one kind or the other made, 48 at the start
-either way (→ "Spikes"), and before its first picture. A soft sun's draw a hard one too. When a script gives the
+(`LitVariant.suns`, → "What a lit pixel costs"). A game that starts has the one kind or the other made, all 48
+(→ "Spikes"). A soft sun's draw a hard one too. At the first scene under a soft sun after one under a hard sun, the
+first picture waits for what the scene shows (0.2 s on a Radeon 8060S with one kind of surface, 0.4 s with five), and the
+rest is made behind the frames. When a script gives the
 sun its size in the middle of a scene no frame waits: a plain surface goes on with the pipeline it has, whose
-edges are hard, until its own is made behind the frames. Layers, ground materials, crowds and
+edges are hard, until its own is made behind the frames, what is drawn before all else: 0.2 to 0.6 s there. The editor keeps nobody
+waiting either: a scene opened there later begins so too. Layers, ground materials, crowds and
 surfaces with depth or wear keep theirs until the next scene, and a shader of a game's own for as long as it
 is loaded: they have soft edges at once, and read the map for every pixel until then, as all did before. Three
 small compute pipelines are made in that frame. The browser, which makes everything as it first draws it, makes
@@ -6735,7 +6738,9 @@ changing a pixel:
   **before** its shadow is looked up, and so are the clouds before the sun; what has nothing to do with the lights
   (fog, the grain against bands) comes after the loop. And a scene without a soft sun has none of its rays in
   the shader (`LitVariant.suns`). Together that took a toon pipeline from 108 registers to 84 and a plain one from
-  96 to 72, with the same picture to the byte.
+  96 to 72, with the same picture: to the byte on that Radeon, and on an M5 but for one to four of 518,400 pixels, by one
+  step of 255. Whoever else asks for a light's shadow (fur, layers, depth, lit decals, contact shadows, a game's own
+  shader) needs no more registers than before.
   The main pass at 1920x1080 on that Radeon, the middle of six rounds:
 
   | Game | All of it kept | Now |

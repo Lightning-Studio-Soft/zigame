@@ -59,6 +59,14 @@ test "what is made behind the frames: what the scene may show next, then what th
     plan.making.set(lit_ahead.placeOf(twin));
     try expectEqual(null, plan.next(&lit, .none, false, false, false));
 
+    // Under a sun that has turned soft, what another stands in for goes before the plainest.
+    plan.expected = .empty;
+    const drawn = LitVariant{ .toon = true, .double_sided = true, .skinned = true, .soft_sun = true };
+    for ([_]LitVariant{ .{ .toon = false, .soft_sun = true }, drawn }) |one| plan.expected.set(lit_ahead.placeOf(one));
+    plan.stood_for.set(lit_ahead.placeOf(drawn));
+    try expectEqual(drawn, plan.next(&lit, .none, false, true, false).?);
+    plan.stood_for = .empty;
+
     // What the models on a screen need outlasts the scene.
     plan.expected = .empty;
     plan.models.set(lit_ahead.placeOf(.{ .toon = true, .skinned = true }));

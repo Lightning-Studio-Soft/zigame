@@ -84,16 +84,17 @@ pub const Plan = struct {
         var expected = self.expected.iterator(.{});
         while (expected.next()) |place| {
             const variant = variantAt(place);
-            if (variant.suits(weathered, probes, soft_sun)) search.weigh(variant, 0);
+            // First what another draws for, with edges that are not its own.
+            if (variant.suits(weathered, probes, soft_sun)) search.weigh(variant, if (self.stood_for.isSet(place)) 0 else 1);
         }
         // A screen has no weather, no light probes and a hard sun, whatever the scene behind it has.
         var models = self.models.iterator(.{});
-        while (models.next()) |place| search.weigh(variantAt(place), 0);
+        while (models.next()) |place| search.weigh(variantAt(place), 1);
         if (!self.all or self.waits or search.best != null) return search.best;
         var buffer: [forward.most_warmed]LitVariant = undefined;
         for (forward.warmedVariants(weathered, probes, soft_sun, &buffer)) |variant| {
             const named = if (self.look) |look| look.names(variant) else true;
-            search.weigh(variant, if (named) 1 else 2);
+            search.weigh(variant, if (named) 2 else 3);
         }
         return search.best;
     }
@@ -169,8 +170,19 @@ pub fn variantAt(place: usize) LitVariant {
 
 /// `variant` is what a draw asks for, and the one for the other kind of sun draws until it is there.
 pub fn standIn(owner: *ForwardPipeline, variant: LitVariant) void {
+    const known = owner.ahead.expected.isSet(placeOf(variant));
     expect(owner, variant);
     if (variant.soft_sun) owner.ahead.stood_for.set(placeOf(variant));
+    if (!known) expectRest(owner);
+}
+
+/// A card that compiles quickly has a first soft sun: all that a host has made for a sun when it starts is made for this one
+/// behind the frames, so that what comes into the scene later has soft edges from its first frame.
+pub fn expectRest(owner: *ForwardPipeline) void {
+    if (comptime !possible) return;
+    if (owner.sparing or !owner.soft_sun or !owner.lit.plain_ready) return;
+    var buffer: [forward.most_warmed]LitVariant = undefined;
+    for (forward.warmedVariants(owner.weathered, owner.probes, true, &buffer)) |variant| expect(owner, variant);
 }
 
 /// Whether a hard sun's still draws in the place of one that this scene asks for.
