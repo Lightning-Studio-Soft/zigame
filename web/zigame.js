@@ -1767,7 +1767,8 @@ export function runLoop({ exports, beforeFrame = () => {}, afterFrame = () => {}
       return stop("error", error);
     }
     if (!waits) return requestFrame(tick);
-    ready().then((isReady) => {
+    // One that fails is no reason to stand still: an older zigame-webgpu.js, kept by the browser, has no count to ask for.
+    ready().catch(() => true).then((isReady) => {
       if (!stats.running) return;
       if (isReady) {
         waits = false;
@@ -2088,9 +2089,11 @@ export async function startGame(options = {}) {
   // the pointer passes through, painted from `zigame_web_ui()` after every frame.
   let paint = () => {};
   let colors = null;
+  let screens = null;
   if (paints && page) {
     const uiCanvas = page.createElement("canvas");
     uiCanvas.className = "zigame-ui";
+    screens = uiCanvas;
     uiCanvas.style.position = "absolute";
     uiCanvas.style.pointerEvents = "none";
     canvas.insertAdjacentElement("afterend", uiCanvas);
@@ -2203,6 +2206,14 @@ export async function startGame(options = {}) {
   }
 
   const { device } = gpu;
+  // Until the clock starts the page looks as it did while it loaded: else "Loading…" would lie over the title and its
+  // buttons, and the world would show before the title covers it. Seen through: a hidden canvas loses the keyboard.
+  const unseen = net ? [] : [canvas, screens].filter(Boolean).map((piece) => [piece, piece.style.opacity]);
+  for (const [piece] of unseen) piece.style.opacity = "0";
+  const show = () => {
+    for (const [piece, was] of unseen.splice(0)) piece.style.opacity = was;
+    if (!net) showMessage(message, null);
+  };
   const loop = runLoop({
     exports,
     beforeFrame,
@@ -2216,15 +2227,18 @@ export async function startGame(options = {}) {
     },
     onReady: () => {
       controller.state = "running";
-      if (!net) showMessage(message, null);
+      show();
     },
     onStop: ({ reason, error }) => {
       detach();
+      show();
       if (reason === "quit") {
         controller.state = "ended";
         showMessage(message, "The game has ended. Reload the page to play again.");
       } else if (reason === "error") {
         fail(`The game stopped: ${error instanceof WasiExit ? `it exited (${error.code})` : error.message}`, error);
+      } else if (controller.state === "loading") {
+        controller.state = "ended";
       }
     },
   });

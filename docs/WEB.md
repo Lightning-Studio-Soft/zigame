@@ -600,12 +600,13 @@ stranger's project under the game's address and its saves); `files` handed in. `
    game made 16 of 80 steps. So the page draws pictures with no time passing (`zigame_web_frame(0)`:
    no step), waits after each until the card has done its work (`queue.onSubmittedWorkDone()`), and
    starts the clock once a picture asks for no new pipeline (`pipelinesReady`, `runLoop`'s `ready`).
-   ⚠ One picture isn't enough: the second has pipelines of its own. "Loading…" stays until then, and
-   `state` is `loading`; a page that joins a match says how far the match is. What is pressed
+   ⚠ One picture isn't enough: the second has pipelines of its own. "Loading…" stays until then,
+   `state` is `loading`, and the game's canvases are there but can't be seen, so that it doesn't lie over the
+   title and its buttons; a page that joins a match says how far the match is, over the game. What is pressed
    meanwhile counts at the first step, as in any frame without one. No sound is mixed, but a key or a
-   click already unlocks it. It never waits for ever: a lost device, a refused wait, 20 s for one
-   picture or eight pictures end it, and the game goes on as it is. A page driven frame by frame
-   (`?drive=manual`) doesn't wait.
+   click already unlocks it. It never waits for ever: a lost device, a wait that fails (also
+   because the browser still has an older `zigame-webgpu.js`), 20 s for one picture or eight pictures end
+   it, and the game goes on as it is. A page driven frame by frame (`?drive=manual`) doesn't wait.
 6. **Every animation frame**: every connected Standard-mapping pad (a non-standard one is
    ignored, with one warning; a page whose host denies the Gamepad API — `getGamepads()`
    throws — warns once and plays without pads), `zigame_web_frame(dt)` with `dt` capped at 250 ms, then the
@@ -637,7 +638,7 @@ how `tools/web/play_check.mjs` and `tools/web/gate.mjs` drive it. `?audio=off` (
 first frame; `recording()` is the `.replay` so far ([Touch controls](#touch-controls)).
 
 ```
-node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, where a label's line goes, the faces, the canvas formats, the 2026-09-26 review's five, the screens' painter, typing, the canvas a 3D model on a screen is drawn to, the clock that waits for the pipelines (84 tests)
+node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, where a label's line goes, the faces, the canvas formats, the 2026-09-26 review's five, the screens' painter, typing, the canvas a 3D model on a screen is drawn to, the clock that waits for the pipelines (85 tests)
 node tools/web/serve.mjs <project>      # http://127.0.0.1:8080/?project=game: the page over zig-out/web/zigame.wasm and the project's loose files
                                         # (127.0.0.1 only; a Host other than 127.0.0.1/localhost is a 403, a path stays under its
                                         # root — not `mygame-private` beside `mygame` — .git/.zigame are never served, a bad URL is a 400)
