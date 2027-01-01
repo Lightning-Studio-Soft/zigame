@@ -1140,7 +1140,13 @@ fn probe_light(position: vec3<f32>, face: vec3<f32>, normal: vec3<f32>, mirror: 
             }
             weights += weight;
         }
-        if (PROBE_PLAIN && probe_asks_on) {
+        // ⚠ By what is written here `clear` is never none where anything has a weight: whatever counts makes it more in the same round. The question stays all
+        // the same, for a graphics card did lose it. While other programs used the card an Apple M5 took it for none for the thirty-two texels it asks
+        // for side by side, in one picture of two hundred, and those were black in it: up to four dark dots in a room where nothing moved. Such a place asks
+        // once more, with all looks.
+        // Since this line is here that card has lost none: it goes by the shape of the whole shader, so this is the net for the next change to it.
+        if (PROBE_PLAIN && (probe_asks_on || (weights > 0.0 && clear <= 0.0))) {
+            probe_asks_on = true;
             break;
         }
         // Where all eight are inside something or behind the surface, as under what is

@@ -50,7 +50,7 @@ const part_count = part_formats.len;
 const had_format = wgpu.WGPUTextureFormat_R32Uint;
 const tests_format = wgpu.WGPUTextureFormat_RG32Uint;
 
-const source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++
+pub const source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++
     @embedFile("../shaders/contact_view.wgsl") ++ @embedFile("../shaders/light_far_view.wgsl") ++ @embedFile("../shaders/light_faces.wgsl") ++ @embedFile("../shaders/light_contact.wgsl") ++ @embedFile("../shaders/light_movers.wgsl") ++ @embedFile("../shaders/light_picture.wgsl") ++ @embedFile("../shaders/light_keep.wgsl");
 
 /// What finds the light of what is far away (light_far.wgsl): the probes' rays, and the scene they meet.
@@ -726,8 +726,13 @@ pub const LightPicture = struct {
     /// What asks for every texel: with the plain looks alone (`PROBE_PLAIN`), as the light is made, or with all of them at
     /// once, which finds the same and takes longer.
     pub fn askPipeline(self: *const LightPicture, plain: bool, apart: bool) wgpu.WGPUComputePipeline {
+        return self.askPipelineOf(source, plain, apart);
+    }
+
+    /// The same of another text than `source`, for a test.
+    pub fn askPipelineOf(self: *const LightPicture, text: []const u8, plain: bool, apart: bool) wgpu.WGPUComputePipeline {
         const constants = [_]trace_pass.Constant{ .{ .name = "PROBE_LIT", .value = 1 }, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_PLAIN", .value = @floatFromInt(@intFromBool(plain)) }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(apart)) }, self.farRaysAnswer() };
-        return trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_asks", &.{ self.probes_layout, self.asks_layout }, &constants);
+        return trace_pass.pipeline(self.device, "light_picture", text, "cs_probe_asks", &.{ self.probes_layout, self.asks_layout }, &constants);
     }
 
     /// Whether what asks the probes may leave the light past the last of them to rays. Where none go out the sky would have it, in a closed hall as well.
