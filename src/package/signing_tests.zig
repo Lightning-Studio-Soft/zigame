@@ -415,8 +415,8 @@ test "a game's libraries are signed before it, but one of a team's, and it may l
     const Carried = struct { rel: []const u8, text: []const u8, signed: usize };
     for ([_]Carried{
         .{ .rel = "about.dylib.md", .text = "words", .signed = 0 },
-        .{ .rel = ".native/zigame-native.dylib", .text = "Signature=adhoc\nTeamIdentifier=not set\n", .signed = 1 },
-        .{ .rel = "runtime/libother.DYLIB", .text = "TeamIdentifier=ABCDE12345\n", .signed = 0 },
+        .{ .rel = ".native" ++ std.fs.path.sep_str ++ "zigame-native.dylib", .text = "Signature=adhoc\nTeamIdentifier=not set\n", .signed = 1 },
+        .{ .rel = "runtime" ++ std.fs.path.sep_str ++ "libother.DYLIB", .text = "TeamIdentifier=ABCDE12345\n", .signed = 0 },
     }) |carried| {
         const path = try std.fs.path.join(allocator, &.{ app, "Contents", "Resources", "game", carried.rel });
         defer allocator.free(path);
