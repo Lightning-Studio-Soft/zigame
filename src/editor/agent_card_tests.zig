@@ -408,7 +408,7 @@ test "agent card: a computer with nothing on it, from one question to an agent t
         try fixture.press(&harness, agent_card.account_tags[@backingInt(one.account)]);
         try expectEqual(.offer, fixture.stage());
         const offer = setup_offers.of(one.provider);
-        try fixture.expectSays(&harness, &.{ offer.why(one.account), offer.price, "Looked up on 23 December 2026", "MB from", "No administrator is needed" });
+        try fixture.expectSays(&harness, &.{ offer.why(one.account), offer.price, "Looked up on 31 December 2026", "MB from", "No administrator is needed" });
         try fixture.expectClean(&harness);
         try fixture.picture(&harness, "offer");
         // Nothing has run, or been asked for, before the click.

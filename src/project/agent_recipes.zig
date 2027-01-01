@@ -256,7 +256,7 @@ pub const all = [_]Recipe{
         \\   primitives elsewhere, many at once with `place` (a `group` a kind; placing it again
         \\   replaces it); play it start to finish. A greybox you show is labelled
         \\   "layout only — the art comes in pass N" (N: Dress in your plan).
-        \\5. **Dress**: everything else, in the approved look — a CC0 kit (Kenney, Quaternius,
+        \\5. **Dress**: everything else, in the approved look — a free kit (Kenney, Quaternius,
         \\   KayKit, Poly Haven) or models you make (the Art recipe); every primitive's `mesh` becomes
         \\   a model; props and depth. One call per kit: `fetch_asset` with its URL or
         \\   `import_assets` for files and zips on disk, with `license` and `source` (`CREDITS.md` is

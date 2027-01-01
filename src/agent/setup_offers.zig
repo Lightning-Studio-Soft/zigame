@@ -117,11 +117,11 @@ pub const all = [_]Offer{
         .maker = "Anthropic",
         .account = "Claude",
         .free = false,
-        // Outside: https://claude.com/pricing and https://code.claude.com/docs/en/setup, checked 2026-12-23
+        // Outside: https://claude.com/pricing and https://code.claude.com/docs/en/setup, checked 2026-12-31
         .price = "It needs a paid Claude plan (Pro is $20 a month) or an Anthropic API key, paid by use. The free Claude account does not include it.",
         .least_age = 18,
         .page = "https://claude.com/pricing",
-        .checked = "2026-12-23",
+        .checked = "2026-12-31",
         // Outside: https://downloads.claude.ai/claude-code-releases/2.1.357/manifest.json, checked 2026-12-23
         .download_mb = .{ .windows = 330, .macos = 340, .linux = 330 },
         // The program three times over for a moment, on every system (`setup_offers_tests.zig` has what was measured).
@@ -133,11 +133,11 @@ pub const all = [_]Offer{
         .maker = "OpenAI",
         .account = "ChatGPT",
         .free = true,
-        // Outside: https://help.openai.com/en/articles/11369540, https://chatgpt.com/pricing, checked 2026-12-23
+        // Outside: https://help.openai.com/en/articles/11369540, https://chatgpt.com/pricing, checked 2026-12-31
         .price = "OpenAI: \"Codex is included across ChatGPT plans, including Free and Go.\" Go is $8 a month, Plus $20. An OpenAI API key, paid by use, works too.",
         .least_age = 13,
         .page = "https://chatgpt.com/pricing",
-        .checked = "2026-12-23",
+        .checked = "2026-12-31",
         // Outside: https://github.com/openai/codex/releases/tag/rust-v0.180.0 (codex-package-*.tar.gz), checked 2026-12-23
         .download_mb = .{ .windows = 210, .macos = 180, .linux = 200 },
         .needs_free_mb = .{ .windows = 900, .macos = 800, .linux = 900 },
@@ -148,12 +148,12 @@ pub const all = [_]Offer{
         .maker = "Google",
         .account = "Google",
         .free = true,
-        // Outside: https://antigravity.google/pricing and https://antigravity.google/docs/plans, checked 2026-12-23
-        .price = "Google: the free plan is \"$0/month\" and has Antigravity CLI in it, with \"a meaningful quota, refreshed weekly\". Google AI Pro is $19.99 a month.",
-        // Outside: https://antigravity.google/docs/faq, checked 2026-12-23
+        // Outside: https://antigravity.google/pricing and https://antigravity.google/docs/plans, checked 2026-12-31
+        .price = "Google: the free plan is \"$0/month\" and has Antigravity CLI in it, with a basic quota that is refilled every week. Google AI Pro is $19.99 a month.",
+        // Outside: https://antigravity.google/docs/faq, checked 2026-12-31
         .least_age = 18,
         .page = "https://antigravity.google/pricing",
-        .checked = "2026-12-23",
+        .checked = "2026-12-31",
         // Outside: https://antigravity.google/cli/install.sh, its manifests, checked 2026-12-23
         .download_mb = .{ .windows = 335, .macos = 120, .linux = 135 },
         // On Linux and a Mac it comes packed, and is unpacked beside the archive.

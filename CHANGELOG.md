@@ -21,7 +21,9 @@ commits; the next release lists the commits since that tag.
 
 ## [Unreleased]
 
-1.1.0 has everything of its three release candidates and of 1.0.3, whose sections follow; it is not said
+## [1.1.0-rc.4] - 2027-01-01
+
+This candidate has everything of the three before it and of 1.0.3, whose sections follow; it is not said
 again here. What a game made with 1.0 notices once you upgrade it is at the end of **Changed**.
 
 ### Added
@@ -510,7 +512,8 @@ by area.
 
 - **For work on the engine itself:** this changelog kept from the commit history (`zig build changelog`), a docs site with a link checker (`zig build docs-site`), the version written in one place, a per-machine performance gate, and the editor's layout measured as numbers (`zigame ui dump`, `zigame ui lint`).
 
-[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.3...HEAD
+[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.4...HEAD
+[1.1.0-rc.4]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.3...v1.1.0-rc.4
 [1.1.0-rc.3]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.2...v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.1.0-rc.1

@@ -226,7 +226,7 @@ const as_it_is = [_]Told{
     .{ .key = "record", .says = &.{"MP4 or AVI, not GIF"} },
     .{ .key = "bounced_light", .says = &.{ "a room without a window or a lamp is dark", "smaller than about a computer screen, as a strip or a bulb, needs a Light beside it" } },
     .{ .key = "agent", .says = &.{"The Stop button in the message box, or Esc there, ends a turn"} },
-    .{ .key = "trouble", .says = &.{ "install the newest one", "More info, then Run anyway", "a PC with Smart App Control on refuses it", "Settings → Updates goes back", "no update touches a project" } },
+    .{ .key = "trouble", .says = &.{ "install the newest one", "More info, then Run anyway", "a PC with Smart App Control on refuses an unsigned one", "Settings → Updates goes back", "no update touches a project" }, .never = &.{"as it is not signed"} },
     // Every folder that is left, on each system ("Removing zigame" in docs/PACKAGING.md).
     .{ .key = "remove", .says = &.{ "Your projects stay", "%APPDATA%\\zigame and %LOCALAPPDATA%\\zigame on Windows", "~/.config, ~/.local and ~/Library on a Mac", "~/.config, ~/.local and ~/.cache on Linux" } },
     // As the makers' terms had it when it was read (`facts.zig`).
