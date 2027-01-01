@@ -440,7 +440,7 @@ const Night = struct {
     /// Where the still picture and the one of who stands there differ there isn't one right light, and as much as they do is allowed on top:
     /// the edge of the light that bounces out of a garage lies a pixel or two elsewhere in a still picture, for who runs and for who stands. At a
     /// square where it lies that alone is up to 17 of 255, and at 1920 by 1080 nobody sees it. So this lets more through
-    /// at such an edge: at 7 to 10 of the 517 squares more than 8 of 255, and at half of them 0.3 or less.
+    /// at such an edge: at 7 to 11 of the 517 squares more than 8 of 255, and at half of them 0.3 or less.
     fn apart(picture: []const u8, right: []const u8, stood: []const u8) Off {
         var off: Off = .{};
         for (0..height / 4 - 1) |row| for (0..width / 4 - 1) |column| {
