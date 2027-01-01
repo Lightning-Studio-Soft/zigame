@@ -6618,7 +6618,7 @@ hard sun would carry for nothing, and the plain ones of a hard sun hold none of 
 (`LitVariant.suns`, → "What a lit pixel costs"). A game that starts has the one kind or the other made, all 48
 (→ "Spikes"). A soft sun's draw a hard one too. At the first scene under a soft sun after one under a hard sun, the
 first picture waits for what the scene shows (0.2 s on a Radeon 8060S with one kind of surface, 0.4 s with five), and the
-rest is made behind the frames. When a script gives the
+rest is made behind the frames; with a `Weather` it waits for all of them. When a script gives the
 sun its size in the middle of a scene no frame waits: a plain surface goes on with the pipeline it has, whose
 edges are hard, until its own is made behind the frames, what is drawn before all else: 0.2 to 0.6 s there. The editor keeps nobody
 waiting either: a scene opened there later begins so too. Layers, ground materials, crowds and
@@ -6747,6 +6747,10 @@ changing a pixel:
   |---|---|---|
   | Mushroom Forest (plain) | 0.145 ms | 0.134 ms |
   | Afterimage (toon) | 0.341 ms | 0.305 ms |
+
+  An M5 gains nothing by it, and there a toon surface costs a little more: Afterimage's main pass went from 3.49 to 3.72 ms and
+  its picture from 11.3 to 11.7 ms, while Mushroom Forest and Swarmfall stayed as they were. No order suits both: each
+  value was put back behind the lookup by itself, which gave the M5 less than half of that back and took the Radeon a step up.
 
 And one thing the other way round: **a short loop with few turns is written out** (`sun_tent`,
 `sample_spot_shadow`, the painterly rows). A Radeon's compiler unrolls it by itself (no change there). On an M5, writing
