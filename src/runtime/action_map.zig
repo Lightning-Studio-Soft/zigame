@@ -357,6 +357,8 @@ pub const Action = struct {
                 },
                 .axis => {
                     const raw = snapshot.axis(name) * sign;
+                    // Most of them, most of the time: no shape makes anything of an axis at rest.
+                    if (raw == 0) continue;
                     // ⚠ A DIGITAL action takes an axis in its own direction
                     // only: `-lefty` is the stick pushed up, and the stick
                     // pushed down is not a weaker version of it. Reading the

@@ -3,7 +3,9 @@
 //! that is drawn again is a view of its own: a compute pass tests the kept draws
 //! against it (`shaders/shadow_cull.wgsl`) and writes down, draw by draw, the
 //! rows that throw a shadow there, and the pass then draws those and no others,
-//! from where every kept row's instance is anyway (`gpu/kept_gather.zig`).
+//! from where every kept row's instance is anyway (`gpu/kept_gather.zig`). Where a
+//! frame has few to look at, the CPU does that in less time than the pass takes to
+//! begin (`most_few`).
 //!
 //! A pass fills its part first: with the far end, or, where moving casters were
 //! over ones that stand still, from the map's back.
@@ -42,6 +44,9 @@ const argument_words = 5;
 const slot_stride = 256;
 /// Words of lists one frame may fill: a storage buffer binding on any device.
 const most_listed = (128 << 20) / 4;
+/// So many looks at a caster, one for each view it may be in, the CPU takes in a
+/// frame in less time than it takes to record the GPU's pass and the draws counted by it.
+const most_few = 1024;
 
 /// `Run` in the shader, field for field: one kept draw's casters.
 const Run = extern struct {
@@ -75,6 +80,8 @@ const Lot = struct {
     /// Its rows in a view's list: where they begin, and how many at most.
     first: u32,
     count: u32,
+    /// Its mesh has a box, so each of its rows has one in the world.
+    bounded: bool,
 };
 
 /// Casters that lie next to each other in the list, looked at together before
@@ -163,6 +170,8 @@ pub const Work = struct {
     laid: []Laid = &.{},
     /// How many pieces have any to look for.
     views: u32 = 0,
+    /// The CPU looked for them: the lists are written, and no pass has to fill them.
+    sorted_here: bool = false,
     /// Every kept row's instance as it is now, on the GPU; there when `views` is.
     rows: ?*const Growing = null,
     /// What of each layer of the sun's map is drawn, in the texels of the light's plane.
@@ -190,6 +199,8 @@ const Laid = struct {
     /// The casters it may hold, and the first of their views, one for each.
     ranges: []const Range = &.{},
     view: u32 = 0,
+    /// How many of each draw's casters are in the list, where the CPU wrote it.
+    counts: ?[]const u32 = null,
 };
 
 pub const Drawer = struct {
@@ -230,6 +241,10 @@ pub const Drawer = struct {
     triangles: u64 = 0,
     /// Words of lists a round may fill; less in a test.
     most_listed: usize = most_listed,
+    /// Looks at a caster that are left to the CPU; none in a test of the GPU's.
+    few: usize = most_few,
+    /// The row of each caster in `casters`.
+    known: std.ArrayList(u32) = .empty,
     /// How many views and passes were ever drawn: what a test asserts stands
     /// still when the world does.
     drawn_passes: u64 = 0,
@@ -284,6 +299,7 @@ pub const Drawer = struct {
         if (self.lights_group != null) wgpu.wgpuBindGroupRelease(self.lights_group);
         inline for (.{ &self.casters, &self.runs, &self.listed, &self.arguments, &self.views, &self.lights }) |buffer| buffer.deinit();
         self.lots.deinit(allocator);
+        self.known.deinit(allocator);
         self.groups.deinit(allocator);
         pipeline_share.releaseComputePipeline(self.cull);
         pipeline_share.releaseRenderPipeline(self.fill);
@@ -312,6 +328,8 @@ pub const Drawer = struct {
         self.casters.write(self.queue, std.mem.sliceAsBytes(casters));
         _ = self.runs.ensure(self.device, "shadow_runs", wgpu.WGPUBufferUsage_Storage, @sizeOf(Run), runs.items.len);
         self.runs.write(self.queue, std.mem.sliceAsBytes(runs.items));
+        try self.known.resize(allocator, total);
+        for (self.known.items, casters) |*row, caster| row.* = caster[0];
         const still = casters[self.sections[0].first..][0..self.sections[0].count];
         const boxes = throwers.rows.items(.box);
         try self.groups.resize(allocator, (still.len + group_casters - 1) / group_casters);
@@ -359,7 +377,7 @@ pub const Drawer = struct {
                 run.size[axis] = (box.max[axis] - box.min[axis]) * 0.5;
             };
             try runs.append(arena, run);
-            try self.lots.append(allocator, .{ .draw = batch.draw, .first = at, .count = held });
+            try self.lots.append(allocator, .{ .draw = batch.draw, .first = at, .count = held, .bounded = batch.bounds != null });
             if (layer == .still) self.triangles += @as(u64, held) * (cornersOf(&batch.draw) / 3);
             at += held;
         }
@@ -424,8 +442,9 @@ pub const Drawer = struct {
     }
 
     /// Lay `work` out and write what its passes read, before `encode` records
-    /// them. What is too much for one buffer of lists goes in rounds.
-    pub fn prepare(self: *Drawer, arena: Allocator, work: *Work) Allocator.Error!void {
+    /// them. What is too much for one buffer of lists goes in rounds. `boxes`: around
+    /// each kept row that throws a shadow, in the world.
+    pub fn prepare(self: *Drawer, arena: Allocator, work: *Work, boxes: []const culling.Box) Allocator.Error!void {
         const most = self.most_listed;
         const pieces = work.pieces.items;
         const laid = try arena.alloc(Laid, pieces.len);
@@ -434,6 +453,7 @@ pub const Drawer = struct {
         var views: std.ArrayList([slot_stride]u8) = .empty;
         var listed: usize = 0;
         var fullest: usize = 0;
+        var looks: usize = 0;
         var round: u32 = 0;
         var rounds: std.ArrayList(Pass) = .empty;
         for (work.passes.items) |*whole| {
@@ -462,16 +482,25 @@ pub const Drawer = struct {
                 }
                 laid[index].listed = @intCast(listed);
                 listed += section.count;
+                looks += section.count;
                 fullest = @max(fullest, listed);
             }
         }
         work.passes = rounds;
+        work.sorted_here = looks <= self.few and round == 0;
+        const lists = try arena.alloc(u32, if (work.sorted_here) fullest else 0);
+        @memset(lists, 0);
         for (pieces, laid, lights) |*piece, *place, *light| {
             light.* = @splat(0);
             const matrix = math.matToBytes(piece.matrix);
             @memcpy(light[0..matrix.len], &matrix);
             if (place.ranges.len == 0) continue;
             const section = self.sectionOf(piece).?;
+            if (work.sorted_here) {
+                place.counts = try self.sortHere(arena, piece, section, boxes, lists[place.listed..][0..section.count]);
+                work.views += 1;
+                continue;
+            }
             place.view = @intCast(views.items.len);
             place.arguments = @intCast(arguments.items.len);
             for (place.ranges) |range| {
@@ -492,7 +521,7 @@ pub const Drawer = struct {
             }
         }
         work.laid = laid;
-        work.views = @intCast(views.items.len);
+        if (!work.sorted_here) work.views = @intCast(views.items.len);
         if (self.lights.ensure(self.device, "shadow_lights", wgpu.WGPUBufferUsage_Uniform, slot_stride, @max(lights.len, 1)) or self.lights_group == null) {
             if (self.lights_group != null) wgpu.wgpuBindGroupRelease(self.lights_group);
             const entries = [_]wgpu.WGPUBindGroupEntry{kept_gather.entry(0, self.lights.handle, 64)};
@@ -500,12 +529,31 @@ pub const Drawer = struct {
         }
         self.lights.write(self.queue, std.mem.sliceAsBytes(lights));
         self.settleLists(fullest);
-        if (views.items.len == 0) return;
+        if (work.views == 0) return;
         self.roomForLists(fullest);
+        if (work.sorted_here) return self.listed.write(self.queue, std.mem.sliceAsBytes(lists));
         _ = self.arguments.ensure(self.device, "shadow_arguments", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_Indirect, @sizeOf(u32), arguments.items.len);
         self.arguments.write(self.queue, std.mem.sliceAsBytes(arguments.items));
         _ = self.views.ensure(self.device, "shadow_views", wgpu.WGPUBufferUsage_Uniform, slot_stride, views.items.len);
         self.views.write(self.queue, std.mem.sliceAsBytes(views.items));
+    }
+
+    /// What the GPU's pass does for a view, here: writes each draw's casters that may be in
+    /// `piece` into `list`, and returns how many those are. A box in the world is wider than
+    /// the turned one the pass looks at, and a caster drawn for nothing touches no texel.
+    fn sortHere(self: *const Drawer, arena: Allocator, piece: *const Piece, section: *const Section, boxes: []const culling.Box, list: []u32) Allocator.Error![]const u32 {
+        const planes = shadow_keep.volumeOf(piece.matrix, piece.rect, piece.side);
+        const rows = self.known.items[section.first..][0..section.count];
+        const counts = try arena.alloc(u32, section.run_count);
+        for (self.lots.items[section.first_run..][0..section.run_count], counts) |*lot, *count| {
+            count.* = 0;
+            for (rows[lot.first..][0..lot.count]) |row| {
+                if (lot.bounded and isOutside(&planes, &boxes[row])) continue;
+                list[lot.first + count.*] = row;
+                count.* += 1;
+            }
+        }
+        return counts;
     }
 
     fn roomForLists(self: *Drawer, count: usize) void {
@@ -529,12 +577,14 @@ pub const Drawer = struct {
         var rows_group: wgpu.WGPUBindGroup = null;
         defer if (rows_group != null) wgpu.wgpuBindGroupRelease(rows_group);
         if (work.views > 0) {
-            const rows_bytes = rows.?.capacity * @sizeOf(InstanceData);
-            const rows_entries = [_]wgpu.WGPUBindGroupEntry{kept_gather.entry(0, rows.?.handle, rows_bytes)};
+            const rows_entries = [_]wgpu.WGPUBindGroupEntry{kept_gather.entry(0, rows.?.handle, rows.?.capacity * @sizeOf(InstanceData))};
             rows_group = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{ .nextInChain = null, .label = label("shadow_rows"), .layout = self.rows_layout, .entryCount = 1, .entries = &rows_entries });
+            self.drawn_views += work.views;
+        }
+        if (work.views > 0 and !work.sorted_here) {
             const entries = [_]wgpu.WGPUBindGroupEntry{
                 kept_gather.entry(0, self.views.handle, @sizeOf(View)),
-                kept_gather.entry(1, rows.?.handle, rows_bytes),
+                kept_gather.entry(1, rows.?.handle, rows.?.capacity * @sizeOf(InstanceData)),
                 kept_gather.entry(2, self.casters.handle, wgpu.WGPU_WHOLE_SIZE),
                 kept_gather.entry(3, self.runs.handle, wgpu.WGPU_WHOLE_SIZE),
                 kept_gather.entry(4, self.listed.handle, wgpu.WGPU_WHOLE_SIZE),
@@ -552,8 +602,7 @@ pub const Drawer = struct {
                 for (drawn) |*planned| self.encodePass(encoder, planned, pieces[planned.first..][0..planned.count], laid[planned.first..][0..planned.count], work.movers, rows_group, pipeline);
                 first = end;
             }
-            self.drawn_views += work.views;
-        } else for (work.passes.items) |*planned| self.encodePass(encoder, planned, pieces[planned.first..][0..planned.count], laid[planned.first..][0..planned.count], work.movers, null, pipeline);
+        } else for (work.passes.items) |*planned| self.encodePass(encoder, planned, pieces[planned.first..][0..planned.count], laid[planned.first..][0..planned.count], work.movers, rows_group, pipeline);
     }
 
     /// Fill the lists of what `drawn` draws.
@@ -655,6 +704,8 @@ pub const Drawer = struct {
         for (self.lots.items[section.first_run..][0..section.run_count], 0..) |*lot, index| {
             const draw = &lot.draw;
             if (draw.lets_light and !from_above) continue;
+            const counted = if (place.counts) |counts| counts[index] else null;
+            if (counted == 0) continue;
             const wanted = if (draw.alpha_cutoff > 0) kept.cutout else kept.plain;
             if (wanted != current) wgpu.wgpuRenderPassEncoderSetPipeline(pass, wanted);
             current = wanted;
@@ -664,8 +715,8 @@ pub const Drawer = struct {
             const at = (@as(u64, place.arguments) + index * argument_words) * @sizeOf(u32);
             if (draw.index_buffer) |indices| {
                 wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, indices, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, self.arguments.handle, at);
-            } else wgpu.wgpuRenderPassEncoderDrawIndirect(pass, self.arguments.handle, at);
+                if (counted) |count| wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, count, 0, 0, 0) else wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, self.arguments.handle, at);
+            } else if (counted) |count| wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, count, 0, 0) else wgpu.wgpuRenderPassEncoderDrawIndirect(pass, self.arguments.handle, at);
         }
     }
 };

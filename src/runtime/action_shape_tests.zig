@@ -64,3 +64,14 @@ test "the mouse has its own scale and curve and no dead zone" {
     const quick = shape.Shape{ .mouse_curve = 2 };
     try expectApprox(@as(f32, 0.01), shape.shaped(&quick, &snapshot, "mousedy", 0.1), 1e-6);
 }
+
+test "an axis at rest counts for nothing, whatever the shape and wherever the stick's other half is" {
+    var snapshot = input.InputSnapshot{};
+    try snapshot.setAxis("lefty", 0.9);
+    for ([_]bool{ false, true }) |round| for ([_]f32{ 0, 0.2, 1, 2 }) |dead_zone| for ([_]f32{ 0, 0.5, 1 }) |reach| for ([_]f32{ 0, 0.5, 1, 3 }) |curve| {
+        const any = shape.Shape{ .dead_zone = dead_zone, .reach = reach, .curve = curve, .round = round, .mouse_scale = 4, .mouse_curve = curve, .stick_scale = 3, .gyro_scale = 5 };
+        for ([_][]const u8{ "leftx", "mousedx", "gyrox", "lefttrigger" }) |name| for ([_]f32{ 0, -0.0 }) |raw| {
+            try expectEqual(0, @abs(shape.shaped(&any, &snapshot, name, raw)));
+        };
+    };
+}

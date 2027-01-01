@@ -28,6 +28,9 @@ const max_groups = 65535;
 /// The most a storage buffer binding holds on any device (WebGPU's default,
 /// which the renderer asks no more than).
 const max_binding = 128 << 20;
+/// Changed rows that lie in so many next to each other are written from the CPU, those
+/// between them too: in less time than it takes to record the scatter pass.
+const most_near = 256;
 /// Instances one gather can draw from, and draw. Past it the CPU lays them out.
 pub const max_instances: usize = @min(max_binding / @sizeOf(InstanceData), max_groups * group_size);
 
@@ -117,6 +120,8 @@ pub const Gather = struct {
     /// `rows` holds every row but the stale ones; false until it first did and
     /// after a frame the CPU laid out.
     current: bool = false,
+    /// In so many rows the changed ones are near each other; none in a test of the scatter pass.
+    most_near: u32 = most_near,
     /// The instances of the changed rows, side by side.
     scratch: std.ArrayList(InstanceData) = .empty,
     first_runs: std.ArrayList(u32) = .empty,
@@ -233,12 +238,20 @@ pub const Gather = struct {
 
     /// Room for `rows`, and all of them written at once when there are none to
     /// go on from, when most of them changed, or when there is no memory to say
-    /// which did. False when the changed ones are left for `scatterChanged`.
+    /// which did; a stretch of them when the changed ones lie near each other.
+    /// False when those are left for `scatterChanged`.
     fn writeWhole(self: *Gather, allocator: std.mem.Allocator, rows: []const InstanceData, stale: []const u32) bool {
         const grown = self.ensureRows(rows.len);
         self.scratch.clearRetainingCapacity();
         if (!grown and self.current and stale.len * 2 <= rows.len) {
             if (stale.len == 0) return true;
+            if (stale.len <= self.most_near) {
+                const first, const last = std.mem.minMax(u32, stale);
+                if (last - first < self.most_near) {
+                    self.writeRows(first, rows[first .. last + 1]);
+                    return true;
+                }
+            }
             if (self.scratch.ensureTotalCapacity(allocator, stale.len)) return false else |_| {}
         }
         self.rows.write(self.queue, std.mem.sliceAsBytes(rows));
