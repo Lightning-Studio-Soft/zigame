@@ -1,0 +1,2319 @@
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index 000a75cd0..e1046366d 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -3287,8 +3287,6 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ 
+ The renderer runs on wgpu-native v29.0.1.1, linked as its prebuilt static library. wgpu-native is "Copyright (c) 2021 The gfx-rs developers" and offered under MIT or Apache-2.0; zigame takes it, and every crate below that offers Apache-2.0, under Apache-2.0 (full text at the end of this file). <https://github.com/gfx-rs/wgpu-native>
+ 
+-On Windows and Linux it is **our own build of that version with one file changed**: `src/vulkan/swapchain/native.rs` of wgpu-hal 29.0.3, in which a graphics card that is busy for more than a second now counts as busy, not as lost (two of wgpu's own later repairs, put onto this version). The patch and the build are in the folder `native` of <https://github.com/Lightning-Studio-Soft/zwgpu>. On macOS it is the archive gfx-rs published.
+-
+ The library also contains the Rust standard library (`std`, `core`, `alloc`, `panic_unwind`, `unwind`, `std_detect`, `compiler_builtins` and the crates they use: `addr2line`, `gimli`, `object`, `miniz_oxide`, `adler2`, `hashbrown`, `rustc-demangle`, `memchr`, `libc`, `cfg-if`), copyright the Rust Project Developers, taken under Apache-2.0; `compiler_builtins` includes LLVM compiler-rt, under Apache-2.0 WITH LLVM-exception.
+ 
+ The crates are those in wgpu-native's `Cargo.lock` at v29.0.1.1 that are compiled into the library for Windows, Linux or macOS (build-time tools, procedural macros and the Android and browser-only crates are left out); some are used on one platform only, and the list errs on the side of naming a crate. A licence marked * was read from the nearest version in a local crates.io cache, as the exact one was not there.
+diff --git a/build.zig.zon b/build.zig.zon
+index b1ff90156..347fe1b48 100644
+--- a/build.zig.zon
++++ b/build.zig.zon
+@@ -10,8 +10,8 @@
+         },
+         // The design system wires SDL3 + dvui + wgpu and re-exports them; see build.zig.
+         .dvui_ds = .{
+-            .url = "git+https://github.com/Lightning-Studio-Soft/dvui-ds.git#09ec0181078c7ef6bffbc57d1aceccd2938d81fd",
+-            .hash = "dvui_ds-0.1.0-6o_vTTn_IgAzjYu9v9eBxEoQ8JK21tY056EYIiL5jpK4",
++            .url = "git+https://github.com/Lightning-Studio-Soft/dvui-ds.git#ab531dc790f8c5ae6ee4f9f44bba2bb75541a7a2",
++            .hash = "dvui_ds-0.1.0-6o_vTTn_IgBQ9m6PSoGSdh6d-Vn3CD-EsDBTx3GtYmR7",
+             .lazy = true,
+         },
+         .zlua = .{
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index f94003467..1ab8fdb4e 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -672,10 +672,8 @@ marked as requiring user interaction so the allowlist can never auto-approve the
+   Packages land in the git-ignored `zig-pkg/`.
+ - **wgpu-native:** `zwgpu` fetches the prebuilt release archive for the target
+   (v29.0.1.1, 2026-06-23: Windows MSVC and GNU, Linux manylinux, macOS 10.13+) as lazy
+-  dependencies. For x86_64 Windows GNU and x86_64 Linux, the two we ship, it is our own build of that
+-  version, made on GitHub from the upstream tag with one patch: a graphics card that is busy no longer
+-  counts as lost (zwgpu's `native/README.md`). The others are upstream's. It links the static
+-  library plus the platform system libraries, and exposes the translate-c module. No `/usr/local` paths.
++  dependencies, links the static library plus the platform system libraries, and exposes
++  the translate-c module. No `/usr/local` paths.
+   On Windows build for the default `x86_64-windows-gnu`: msvc Debug links are broken by a
+   Zig bug.
+ - **SDL3:** via the `zig-sdl3` package, which builds SDL from source through our fork of
+@@ -707,7 +705,7 @@ Moved from AGENTS.md.
+ | **Lightning-Studio-Soft/dvui** (fork) | immediate-mode UI + our wgpu renderer, SDF rects, CPU-raster testing backend | pinned by dvui-ds |
+ | **Lightning-Studio-Soft/zig-sdl3** (fork) | SDL3 bindings; builds SDL from the fork below | pinned by dvui-ds |
+ | **Lightning-Studio-Soft/SDL** (fork of castholm/SDL v0.5.3) | SDL 3 packaged for Zig's build, with the title-bar double-click patch | pinned by zig-sdl3 |
+-| **Lightning-Studio-Soft/zwgpu** | wgpu-native binding: prebuilt v29 archives per OS (two of them our own build), translate-c | pinned by dvui-ds |
++| **Lightning-Studio-Soft/zwgpu** | wgpu-native binding: prebuilt v29 archives per OS, translate-c | pinned by dvui-ds |
+ 
+ `zmath` is vendored under `vendor/zmath` (path dep, MIT, ported to master), beside
+ `vendor/zphysics` (Jolt, with its `PORTING.md`), `vendor/miniaudio` and `vendor/ufbx`. There are **no git
+diff --git a/docs/RENDERING.md b/docs/RENDERING.md
+index 16d4df865..4c2b8241b 100644
+--- a/docs/RENDERING.md
++++ b/docs/RENDERING.md
+@@ -132,17 +132,6 @@ each one never released for the life of the process. Every pass ends in
+ leaked one of each every frame until 2026-09-26, and `headless.CensusGuard` now counts command
+ buffers (docs/TESTING.md).
+ 
+-**A graphics card that is busy is asked again, not given up** (`GpuDevice.waitsForCard`). With a render or another game
+-beside it a card can take seconds to give the window its next picture. wgpu waits a second for it and then says `Timeout`
+-(zwgpu's `native/README.md`: until our own build of wgpu-native it counted the card as lost, and zigame ended). That frame
+-is skipped, the loop goes round to its events, and the next one asks again. ⚠ `resize` at the same size does nothing
+-meanwhile, though every host calls it after a frame with no picture: it sets the surface up anew, which waits for the card
+-with no limit, and the window stood still and answered nobody. A new size still sets it up at once, so a window whose edge
+-is dragged meanwhile does stand still. So does the same size after 30 such frames (half a minute to a minute), if the card
+-has done all we gave it by then. A window that is closed meanwhile goes off the screen at once (`standalone.endsLater`),
+-and the program ends by itself when the card has answered. ⚠ One that never answers again leaves that program running,
+-unseen, until somebody ends it. On macOS none of this applies.
+-
+ **Its size is the window's own pixels** (`Window.framebufferSize` → `framebufferFor`:
+ `SDL_GetWindowSizeInPixels`, on every desktop), which is what the dvui-ds backend draws into
+ (`pixelSize`); a display scale is dvui's to apply (`contentScale`), never the swapchain's. On
+@@ -814,7 +803,7 @@ the game asks for Vulkan first, so this is a PC without a Vulkan driver. On that
+   real water comes over it when that one is there as well.
+ - **Under a hard sun a shader has nothing of a soft one in it** (`sun_asks.hardOnly`, `shaders/sun_hard.wgsl`): the
+   rays and the wide filter are a third of what FXC has to do, whether a pixel comes by them or not. It draws the same
+-  picture to the byte. Elsewhere plain surfaces have it so a little later (→ "What a lit pixel costs"). That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
++  picture to the byte. That goes for all that asks for the sun: lit surfaces, layers, ground, crowds, lit decals,
+   contact shadows, water one sees into and a game's own shaders, but for one that names a function of
+   `sun_soft.wgsl` itself. **When the sun turns soft in play**, those stand in, so every shadow is there with a hard edge, until the ones with the rays
+   are made behind the frames, and no frame waits. Those draw a hard sun too, so turning back needs nothing. A new
+@@ -5702,26 +5691,11 @@ is the same as if every texel asked**, and four things see to that:
+ - ⚠ **What was there before is asked which way it faced.** In a row of the picture with the floor behind a door is the
+   foot of the wall beside it, a few centimetres above its plane. While one walked past, that floor took on the wall's
+   light, a little more with each picture.
+-- ⚠ **Close to something that glows a place gets what it knew by where it lies alone**, not by how many rays each of the texels
+-  around it had. A strip of wall beside a torch that a pillar has just uncovered knows few rays and its brighter neighbour
+-  many: counted by those it was given the neighbour's light anew in every picture, and was 80 of 255 too light. It counts as
+-  many rays as the one that has fewest lets it, and where half of it was out of sight for no more than six
+-  (`PROBE_FAR_HALF_SEEN`). ⚠ That only where its light is gathered, and as a limit: with so many fewer in each picture a strip
+-  two texels wide, of which half is always out of sight, soon knew nothing. ⚠ Nor where the surface ends on both sides, or is a
+-  texel high, as a step or the front of a shelf: such an edge never knew more than six rays, and fell into light and dark pieces.
+-  ⚠ One with less than a ray counts as much less: it knows its light from other surfaces.
+ - ⚠ **It is read from four rows, not from two** (`probe_far_remembered`). Down there one row of a floor is metres behind the
+   next. While one walks up to it, turns or looks up, a place lies between two of them in every picture. Mixed of those two
+   each time, the light ran from row to row: at 60 degrees a second the floor behind a door went from 32 to 47 of 255, and
+   took three seconds to come back. Between two rows the light goes the way it comes and leaves there, and never past either:
+   a sharper curve made that floor too dark. Where one of the four shows something else, two have to do.
+-- ⚠ **A wall beside something that glows is read from four of each row as well** (`probe_far_remembered_aside`, of the two rows it
+-  lies between). One sees it aslant, so from side to side a texel of it is decimetres from the next, and between two of them it is
+-  never as light as halfway from one to the other. Mixed straight in every picture, the glow of a torch grew while one ran up to
+-  it: a metre away the wall went from 173 to 220 of 255, and came back a second later. ⚠ Only a wall that one sees
+-  aslant (`PROBE_FAR_ASLANT`). From the front a texel of it is centimetres wide. There it is mixed of two, each by how many rays
+-  it has: by place alone the jamb of a door down a corridor had bands. Both go the same way through the shader: where
+-  neighbours went two ways a graphics card took both, for nearly twice as much.
+ - ⚠ **One that doesn't ask has what the nearest one beside it found** (`probe_far_beside_on`), of those that show its surface.
+   The first that did was the next one of the row, and along a wall seen from the side that is metres farther on, too far to
+   count: the wall beside a lit garage had the garage's light in a line a texel wide, also where every texel asks.
+@@ -5750,14 +5724,7 @@ is the same as if every texel asked**, and four things see to that:
+   of the light it takes 32. Those that the texel itself sends in one picture don't count for that, because they all leave from
+   one place, and between two twigs that cross that is a gap where none of them finds anything. All others count that its mean
+   is of, so a wall is sooner sure than a twig. And it goes over by how many times as light one is, not by how much: a tenth of
+-  what is a thousand times too light still shows. ⚠ Close to something that glows one ray of its own is enough: what the probes have
+-  is several times too much there, and a wall that a pillar uncovered beside a torch began with it. And what is lighter than
+-  they say is believed at once, also where the place knows it only from the texels beside it: in a lit garage they have far
+-  too little, and every second row of a strip that a post uncovered was dark, by up to 129 of 255. ⚠ Where that surface isn't
+-  there three cells to either side two things differ. Its light is smoothed with the cells right beside it: farther off nobody
+-  answers for its few rays, and single rows of such a strip were up to 60 of 255 too dark for a picture. And one ray that found
+-  less isn't enough: the edge of a far door is lost and found again in every picture of a turn, and up to four tenths of it were
+-  dark.
++  what is a thousand times too light still shows.
+ - **A lucky find lights nothing up that has just come into view.** At night the side of a post, seen from its front, is a texel
+   wide now and then, and has nobody beside it. One or two of its eight rays found the lamp of a garage, and it was as bright
+   as that for a picture. So the two that found most count there for no more than all the others and what the probes have. And
+@@ -6655,14 +6622,6 @@ surfaces with depth or wear keep theirs until the next scene, and a shader of a
+ is loaded: they read the map for every pixel until then, as all did before. Three small compute pipelines
+ are made in that frame. The browser, which makes everything as it first draws it, makes the kind it draws.
+ 
+-**A hard sun's lean pipelines** (`LitVariant.lean`) hold none of a soft one's rays at all, which spares a Radeon
+-registers (→ "What a lit pixel costs"). They draw a hard sun alone, the same picture to the byte, so they only ever take
+-the place of one that is there (`LitPipelines.drawn`): a window makes them behind its frames, for what it shows and nothing
+-else, one at a time, once the workers have had nothing other to do for 30 frames (`lit_ahead.quiet_frames`). No frame waits
+-for one, and with the sun's size the others are back in that very frame. What is measured (`zigame bench`) has
+-each made between two pictures, which costs neither of them anything, and the browser makes them in the place of the others, as
+-it first draws them. On Metal none is made (`Adapter.gainsByLean`).
+-
+ The main pass on an M5 at 1920x1080, the fastest tenth of 250 frames:
+ 
+ | Scene | All 48 reads | With the blocks | A hard sun |
+@@ -6749,7 +6708,7 @@ bound by up to 0.000012 of the map's depth. Reflections had a coarser depth, and
+ few pixels off. Round the bits (`kept_halves` in `sun_blocks.wgsl`); the same scan finds such a line.
+ 
+ The main pass is the dearest after the full-screen effects, and at 4K what its shader is
+-made of matters more than how many draws there are. Four things make a shader dear without
++made of matters more than how many draws there are. Three things make a shader dear without
+ changing a pixel:
+ 
+ - **An unrolled loop.** A driver that knows a loop's count unrolls it, at every place its
+@@ -6766,26 +6725,6 @@ changing a pixel:
+   through, stays a branch at each of them, and the reads wait for one another. Where both sides are
+   short, sums that give either do without (`bounded` in `temporal.wgsl` and `upscale.wgsl`): the
+   upscaler's gather has 9 branches where it had 37, and its three passes take a fifth less.
+-- **A value kept through the dearest place.** A GPU gives every pixel the registers of the shader's worst path,
+-  whether it goes there or not, and the more that is, the fewer pixels it works on side by side: a Radeon
+-  takes 14 groups at once with 108 registers each, 18 with 84 and 20 with 72. The worst place is the shadow lookup in the
+-  loop over the lights, and what is read after it is kept through it. So everything that a light's own numbers
+-  say (what it gives a plain surface; the band, the painted dot and the texels a pixel spans for a toon one) is worked out
+-  **before** its shadow is looked up, and so are the clouds before the sun; what has nothing to do with the lights
+-  (fog, the grain against bands) comes after the loop. And a scene without a soft sun has none of its rays in
+-  the shader (`LitVariant.lean`, → "Soft shadows"). Together that took a toon pipeline from 108 registers to 84 and a plain one from
+-  96 to 72, with the same picture: to the byte on that Radeon, and on an M5 but for one to four of 518,400 pixels, by one
+-  step of 255. Whoever else asks for a light's shadow (fur, layers, depth, lit decals, contact shadows, a game's own
+-  shader) needs no more registers than before.
+-  The main pass at 1920x1080 on that Radeon, the middle of six rounds:
+-
+-  | Game | All of it kept | Now |
+-  |---|---|---|
+-  | Mushroom Forest (plain) | 0.145 ms | 0.134 ms |
+-  | Afterimage (toon) | 0.341 ms | 0.305 ms |
+-
+-  An M5 gains nothing by it. With the lean pipelines a toon surface even cost more there (Afterimage's main pass 3.69 ms in the
+-  place of 3.49), so on Metal none is made, and both games take as long as before.
+ 
+ And one thing the other way round: **a short loop with few turns is written out** (`sun_tent`,
+ `sample_spot_shadow`, the painterly rows). A Radeon's compiler unrolls it by itself (no change there). On an M5, writing
+@@ -6793,9 +6732,9 @@ the taps out took a fifth off Lamplighter's 4K frame without paint (15.3 to 12.4
+ cycles) and 16 % with paint, so Apple's compiler most likely kept the loop, the guard wgpu adds to
+ it on Metal and the weights picked by index.
+ 
+-Under a hard sun a toon pipeline is at most **6,400 instructions, 147 reads, 84 registers** there. Read your
++With the tent's four taps that is **3,600 instructions, 92 reads, 108 registers**. Read your
+ own with `RADV_DEBUG=nocache,shaderstats zigame bench <dir> --frames 2 --render 640x360`.
+-`gpu/shadow_system_tests.zig` ("what a lit pixel costs") holds these rules.
++`gpu/shadow_system_tests.zig` ("what a lit pixel costs") holds both rules.
+ 
+ ⚠ **What is in the shader is paid for once more when it is compiled**, and Direct3D 12's FXC (see "Traps")
+ pays more than in proportion: it puts every call's copy in its place and looks at all of it again and
+@@ -6811,7 +6750,7 @@ compiles no faster, and an NVIDIA card took longer over a scene that has no atla
+ 
+ **PBR is drawn without the toon code** (`LitVariant.toon`, `override LIT_TOON` in
+ `pbr.wgsl`). Toon and face shading are half the lit shader, and a PBR pixel paid for them
+-without running them: without, it is 5,200 instructions, 101 reads and 72 registers. Each draw
++without running them: without, it is 1,960 instructions, 38 reads and 72 registers. Each draw
+ says whether one of its instances is toon (`DrawCommand.toon`; an instanced draw of both kinds
+ takes the pipeline that shades both), a crowd goes by its own material, and a custom material
+ never has it. A model's second UV layout and an occlusion picture of its own are switches of the
+diff --git a/regs3.sh b/regs3.sh
+new file mode 100644
+index 000000000..d69885abd
+--- /dev/null
++++ b/regs3.sh
+@@ -0,0 +1,7 @@
++# regs.sh: the registers of every program that the path-traced picture of the probe is drawn through, as Direct3D's old compiler makes them
++e=$(ls -t $(find .zig-cache/o -type f \( -name test.exe -o -name test \)) | head -1); fxc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | tail -1); mkdir -p w try-out/hlsl
++HLSL=1 LIT=1 PROBE=1 timeout 1500 $e --world=w/a --cache-dir=w/c > w/all.txt 2>&1; grep -a PROBE w/all.txt
++perl -ne 'if (/HLSL BEGIN (\d+)/) { $n = $1; $open = 1; next } if ($open && /for "?(\w+)"? at (\w+)/) { open F, ">try-out/hlsl/$n-$2-$1.hlsl"; $on = 1; $open = 0; next } $on = 0 if /HLSL END/; print F $_ if $on' w/all.txt; ls try-out/hlsl | wc -l; grep -a -A1 "HLSL BEGIN 0" w/all.txt | cut -c1-200
++one() { s=$1; b=$(basename $s .hlsl); n=${b##*-}; t=$(echo $b | cut -d- -f2); case $t in Compute) p=cs_5_1;; Fragment) p=ps_5_1;; *) p=vs_5_1;; esac; n=$(echo $b | cut -d- -f3-); f=$(cygpath -w $s)
++  MSYS2_ARG_CONV_EXCL='*' timeout 900 "$fxc" /nologo /T $p /E $n /Ges /Fc "$f.asm" "$f" > $s.out 2>&1; echo "SIZE $b temps $(grep -a "dcl_temps" $s.asm | tr -dc 0-9) slots $(grep -a -o "Approximately [0-9]*" $s.asm | tr -dc 0-9) loops $(grep -a -c "^ *loop" $s.asm) $(grep -a -m1 error $s.out | cut -c1-120)"; }
++for s in try-out/hlsl/*.hlsl; do while [ $(jobs -rp | wc -l) -ge 4 ]; do sleep 1; done; one $s & done; wait; rm -f try-out/hlsl/*.out; true
+diff --git a/src/game.zig b/src/game.zig
+index 5a35204a6..c8cad00c8 100644
+--- a/src/game.zig
++++ b/src/game.zig
+@@ -270,8 +270,6 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
+     // the project's Session (`Session.advance`), so a new project never
+     // inherits a partial step.
+     defer if (project) |live| live.destroy();
+-    // The window goes at once, not when a busy card has answered at last.
+-    defer if (gpu_device.waitsForCard()) window.hide();
+     var sheet: ?Welcome = null;
+     defer if (sheet) |*live| {
+         live.settings.endQuestions();
+diff --git a/src/gpu/adapter_class.zig b/src/gpu/adapter_class.zig
+index 0ee777524..37aed3c45 100644
+--- a/src/gpu/adapter_class.zig
++++ b/src/gpu/adapter_class.zig
+@@ -19,12 +19,6 @@ pub const Adapter = struct {
+         return self.backend == wgpu.WGPUBackendType_D3D12;
+     }
+ 
+-    /// Whether a hard sun is drawn faster without a soft one's rays in the shader (`LitVariant.lean`). On an M5 a toon surface took a
+-    /// twentieth longer without them, and a plain one as long.
+-    pub fn gainsByLean(self: Adapter) bool {
+-        return self.backend != wgpu.WGPUBackendType_Metal;
+-    }
+-
+     /// Windows drawing in software: a processor that plays a card for Direct3D. A page is told that it is
+     /// drawn in software and not by what, so what draws there is taken for that one.
+     pub fn isWindowsSoftware(self: Adapter) bool {
+@@ -130,13 +124,6 @@ test "only a card of its own counts as one" {
+     }
+ }
+ 
+-test "all but Apple's cards gain by a lean shader" {
+-    for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_Vulkan, wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_WebGPU, wgpu.WGPUBackendType_Metal }, [_]bool{ true, true, true, false }) |backend, gains| {
+-        const card = Adapter{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = backend };
+-        try std.testing.expectEqual(gains, card.gainsByLean());
+-    }
+-}
+-
+ test "a page drawn in software is taken for Windows' own driver, and one on a card is not" {
+     const real = current();
+     defer note(real);
+diff --git a/src/gpu/d3d12_fxc_frame_tests.zig b/src/gpu/d3d12_fxc_frame_tests.zig
+index abe32753f..de8256b7d 100644
+--- a/src/gpu/d3d12_fxc_frame_tests.zig
++++ b/src/gpu/d3d12_fxc_frame_tests.zig
+@@ -306,3 +306,56 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
+ 
+     try rig.finish("the frames");
+ }
++
++test "probe_paths: a picture made by following light's paths, in many processes" {
++    const rounds = std.fmt.parseInt(usize, std.mem.span(std.c.getenv("PROBE") orelse return error.SkipZigTest), 10) catch return error.SkipZigTest;
++    const Hear = struct {
++        var said: u32 = 0;
++        fn hear(_: wgpu.WGPULogLevel, message: wgpu.WGPUStringView, _: ?*anyopaque) callconv(.c) void {
++            const all = @as([*]const u8, @ptrCast(message.data))[0..message.length];
++            if (std.mem.indexOf(u8, all, "enerated shader") == null) return;
++            std.debug.print("\nHLSL BEGIN {d}\n{s}\nHLSL END\n", .{ @atomicRmw(u32, &said, .Add, 1, .monotonic), all });
++        }
++    };
++    var rig: fxc.Rig = undefined;
++    try rig.init();
++    defer rig.deinit();
++    const checker = &rig.checker;
++    var renderer: world_renderer.WorldRenderer = undefined;
++    rig.start(&renderer);
++    defer renderer.deinit();
++    try rig.draw(&renderer);
++    if (std.c.getenv("HLSL") != null) {
++        wgpu.wgpuSetLogCallback(Hear.hear, null);
++        wgpu.wgpuSetLogLevel(wgpu.WGPULogLevel_Trace);
++    }
++    var world = World.init(allocator);
++    defer world.deinit();
++    try frameWorld(&world);
++    var crowds = crowd.Crowds.init(allocator, std.testing.io);
++    defer crowds.deinit();
++    crowds.threads = 1;
++    try crowds.sync(&world);
++    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 8, 8), math.vec3(0, 0, 0));
++    const surroundings = try world.createNamedEntity("Surroundings");
++    try world.setComponent(surroundings, components.Environment, .{ .bounced_light = .off, .air = true, .sky = .atmosphere, .atmosphere_model = .full });
++    try world.setComponent(surroundings, components.PostProcess, .{ .ssr = 1, .ssr_max_roughness = 1 });
++    std.debug.print("PROBE ready\n", .{});
++    if (std.c.getenv("LIT") != null) {
++        world.destroyEntity(surroundings);
++        try checkBouncedLight(&rig, &renderer, &world, camera);
++        return rig.finish("the lit frame");
++    }
++    for (0..rounds) |round| {
++        checker.open("a path-traced picture", .{});
++        const before = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++        renderer.path_traced = .{ .samples = 1 };
++        const pixels = try headless.renderToPixels(allocator, &renderer, rig.gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
++        defer allocator.free(pixels);
++        var sum: u64 = 0;
++        for (pixels) |byte| sum += byte;
++        std.debug.print("PROBE round {d}: {d} ms, sum {d}\n", .{ round, @divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - before, std.time.ns_per_ms), sum });
++        checker.close();
++    }
++    try rig.finish("the paths");
++}
+diff --git a/src/gpu/d3d12_fxc_lit_tests.zig b/src/gpu/d3d12_fxc_lit_tests.zig
+index 93443e5ea..8a17ebe1e 100644
+--- a/src/gpu/d3d12_fxc_lit_tests.zig
++++ b/src/gpu/d3d12_fxc_lit_tests.zig
+@@ -21,8 +21,7 @@ test "on Direct3D 12 through FXC every lit pipeline compiles" {
+     // highest bits.
+     for (0..2 << 11) |bits| {
+         if (bits >> 9 & 3 == 3) continue;
+-        // (A hard sun's lean ones are the same there, `PipelineBase.suns`.)
+-        const variant: forward.LitVariant = @bitCast(@as(u13, @intCast(bits)));
++        const variant: forward.LitVariant = @bitCast(@as(u12, @intCast(bits)));
+         const weathered = variant.weather != .none;
+         // Nor do its toon steps, its weather or its maps change what a soft sun reads.
+         if (variant.soft_sun and (weathered or variant.uv1 or variant.occlusion_map or variant.double_sided or !variant.toon)) continue;
+diff --git a/src/gpu/device.zig b/src/gpu/device.zig
+index 6a6e03b47..ecc6db6a0 100644
+--- a/src/gpu/device.zig
++++ b/src/gpu/device.zig
+@@ -15,7 +15,7 @@ const log = @import("../util/log.zig").scoped(.gpu);
+ /// What a failed `wgpuSurfaceGetCurrentTexture` status means, in words.
+ pub fn acquireStatusName(status: u32) []const u8 {
+     return switch (status) {
+-        wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout => "timeout: no image came back in time, as from a graphics card that is busy or for a window the compositor is not showing",
++        wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout => "timeout: no image came back in time, as for a window the compositor is not showing",
+         wgpu.WGPUSurfaceGetCurrentTextureStatus_Outdated => "outdated: the surface no longer matches its configuration",
+         wgpu.WGPUSurfaceGetCurrentTextureStatus_Lost => "lost: the surface is gone",
+         wgpu.WGPUSurfaceGetCurrentTextureStatus_Error => "error",
+@@ -199,10 +199,6 @@ pub const GpuDevice = struct {
+     /// one before (`frame_gate`): `resize` at the same size is then nothing
+     /// to do, though every host calls it after a frame with no image.
+     unseen: bool = false,
+-    /// How many frames in a row took no image because none came back in time: the
+-    /// graphics card is busy (`waitsForCard`). Always 0 on macOS, where it has
+-    /// other reasons.
+-    timeouts: u32 = 0,
+ 
+     /// Initialize the full wgpu device stack from an SDL3 window, for the
+     /// editor (vsync, dvui's formats).
+@@ -365,8 +361,7 @@ pub const GpuDevice = struct {
+     /// Resize the surface (call on window resize).
+     pub fn resize(self: *GpuDevice, width: u32, height: u32) void {
+         if (width == 0 or height == 0) return;
+-        if (width == self.width and height == self.height and (self.unseen or self.waitsForCard())) return;
+-        self.timeouts = 0;
++        if (self.unseen and width == self.width and height == self.height) return;
+         self.width = width;
+         self.height = height;
+         self.surface_config.width = width;
+@@ -374,23 +369,6 @@ pub const GpuDevice = struct {
+         wgpu.wgpuSurfaceConfigure(self.surface, &self.surface_config);
+     }
+ 
+-    /// How many frames a busy card is asked for an image before the surface is
+-    /// taken for the cause: half a minute to a minute, as each waits a second,
+-    /// or twice that: for our own earlier work, then for the image.
+-    pub const patience: u32 = 30;
+-
+-    /// Whether the last frame took no image because the graphics card is busy.
+-    /// `resize` at the same size is then nothing to do: ⚠ setting the surface up
+-    /// anew waits for the card with no limit, and the window stood still for as
+-    /// long as the card was busy. Asked again, each frame waits for a second or
+-    /// two at most, and the window answers in between. A surface that gives nothing
+-    /// for that many frames although the card has done all we gave it is set up
+-    /// anew.
+-    pub fn waitsForCard(self: *const GpuDevice) bool {
+-        if (self.timeouts == 0) return false;
+-        return self.timeouts <= patience or wgpu.wgpuDevicePoll(self.device, @intFromBool(false), null) == 0;
+-    }
+-
+     /// Get the current surface texture for rendering. **The texture is a
+     /// reference this device holds until `present`**: wgpu-native hands the
+     /// caller one per acquire, to be released after the present, and every
+@@ -413,25 +391,19 @@ pub const GpuDevice = struct {
+         {
+             if (surface_texture.texture) |texture| wgpu.wgpuTextureRelease(texture);
+             const status: u32 = @intCast(surface_texture.status);
+-            self.gaveNone(status);
++            if (status == wgpu.WGPUSurfaceGetCurrentTextureStatus_Occluded) {
++                self.occluded_retry_ns = nowNs() + std.time.ns_per_s;
++            }
++            self.noteNoTexture(status);
+             return null;
+         }
+         if (self.last_acquire_failure != 0) log.info("the window's surface gives textures again", .{});
+         self.last_acquire_failure = 0;
+         self.occluded_retry_ns = 0;
+-        self.timeouts = 0;
+         self.acquired = surface_texture.texture;
+         return surface_texture;
+     }
+ 
+-    /// The surface answered `status` in place of an image.
+-    pub fn gaveNone(self: *GpuDevice, status: u32) void {
+-        if (status == wgpu.WGPUSurfaceGetCurrentTextureStatus_Occluded) self.occluded_retry_ns = nowNs() + std.time.ns_per_s;
+-        const late = status == wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout and !@import("builtin").os.tag.isDarwin();
+-        self.timeouts = if (late) self.timeouts +| 1 else 0;
+-        self.noteNoTexture(status);
+-    }
+-
+     /// **macOS: never ask a window nobody can see for a texture.** wgpu-native's
+     /// Metal backend answers `Occluded` for a window that is minimized, on
+     /// another Space, behind the lock screen or created hidden, and leaves one
+diff --git a/src/gpu/device_tests.zig b/src/gpu/device_tests.zig
+index 105376c4f..bc6dc59fb 100644
+--- a/src/gpu/device_tests.zig
++++ b/src/gpu/device_tests.zig
+@@ -71,20 +71,3 @@ test "macOS's occluded window (wgpu-native's own status) is named, not called un
+     const occluded = device.acquireStatusName(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Occluded));
+     try std.testing.expect(std.mem.startsWith(u8, occluded, "occluded"));
+ }
+-
+-test "a window whose graphics card is busy asks for its next picture again, and isn't set up anew" {
+-    // Every host calls `resize` after a frame that got no image. That waits for the card with no limit: the window stood
+-    // still for as long as the card was busy, and answered nobody.
+-    const asks_again = !@import("builtin").os.tag.isDarwin(); // No image in time has other reasons there.
+-    var gpu: device.GpuDevice = undefined;
+-    gpu.timeouts = 0;
+-    gpu.last_acquire_failure = 0;
+-    try std.testing.expect(!gpu.waitsForCard());
+-    for (0..device.GpuDevice.patience) |_| {
+-        gpu.gaveNone(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout));
+-        try std.testing.expectEqual(asks_again, gpu.waitsForCard());
+-    }
+-    // A surface that no longer fits its window is set up anew at once, whatever came before.
+-    gpu.gaveNone(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Outdated));
+-    try std.testing.expect(!gpu.waitsForCard());
+-}
+diff --git a/src/gpu/first_use_render_tests.zig b/src/gpu/first_use_render_tests.zig
+index 7504a8157..a6abb084f 100644
+--- a/src/gpu/first_use_render_tests.zig
++++ b/src/gpu/first_use_render_tests.zig
+@@ -13,7 +13,6 @@ const forward = @import("forward_pipeline.zig");
+ const frame_costs = @import("frame_costs.zig");
+ const headless = @import("headless.zig");
+ const height_map = @import("../terrain/height_map.zig");
+-const lit_ahead = @import("lit_ahead.zig");
+ const Scene = @import("measured_scene_fixture.zig").Scene;
+ const light_picture = @import("light_picture.zig");
+ const light_probes = @import("light_probes.zig");
+@@ -106,8 +105,6 @@ pub const Window = struct {
+         // However long the light that bounces takes: what a window does without is for `light_behind_tests.zig`.
+         self.slab.renderer.bounced.behind.patience = null;
+         self.slab.renderer.pipeline.sparing = sparing;
+-        // Whatever the card here gains by them.
+-        self.slab.renderer.pipeline.leans = true;
+         self.slab.renderer.warmUp();
+     }
+ 
+@@ -145,21 +142,6 @@ pub const Window = struct {
+         return error.NeverLoaded;
+     }
+ 
+-    /// Frames until the workers have had nothing to do for so long that a hard sun's lean pipelines are begun.
+-    pub fn rest(self: *Window) !void {
+-        for (0..lit_ahead.quiet_frames) |_| try self.frame();
+-    }
+-
+-    /// Frames until those are there for all that is drawn.
+-    fn settleLean(self: *Window) !void {
+-        for (0..20_000) |_| {
+-            if (isSettled(&self.slab.renderer.pipeline)) return;
+-            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+-            try self.frame();
+-        }
+-        return error.NeverMade;
+-    }
+-
+     /// What the last frame shows.
+     pub fn shown(self: *Window) !Shot {
+         const shared = try headless.sharedDevice();
+@@ -443,7 +425,6 @@ fn askedByFrames(light: components.EnvironmentBouncedLight, then: components.Env
+     for (0..20) |_| try window.frame();
+     _ = try window.cube("Pane", math.vec3(0.5, 0.2, 0.2), .{ .alpha = 0.4 });
+     for (0..4) |_| try window.frame();
+-    try window.settleLean();
+     const first = askedOf(renderer.device) - warm;
+     if (light != .off) {
+         try expect(renderer.bounced.live.?.probes.groups_traced > 0);
+@@ -455,7 +436,6 @@ fn askedByFrames(light: components.EnvironmentBouncedLight, then: components.Env
+     renderer.warmScene(world, &window.prefabs, window.settings, true);
+     const again = askedOf(renderer.device);
+     for (0..20) |_| try window.frame();
+-    try window.settleLean();
+     return .{ warm - before, first, askedOf(renderer.device) - again };
+ }
+ 
+@@ -910,284 +890,6 @@ test "first use: a game that starts under a soft sun has its pipelines made in t
+     try expect(made[0] != null);
+ }
+ 
+-test "first use: a scene under a soft sun has its soft edges in its first picture, though one under a hard sun went before it" {
+-    var window: Window = undefined;
+-    try window.init();
+-    defer window.deinit();
+-    _ = try window.cube("Above", math.vec3(0.1, 0.9, 0), gray);
+-    // Nothing is made behind the frames.
+-    const pipeline = &window.slab.renderer.pipeline;
+-    try hold(&pipeline.builder);
+-    try window.open();
+-    const hard = try window.shown();
+-    defer hard.deinit();
+-
+-    const built = pipeline.lit.built;
+-    window.asked = 0;
+-    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 4;
+-    window.slab.renderer.warmed = .{};
+-    try window.frame();
+-    // And that picture waited for nothing.
+-    try expectEqual(built, pipeline.lit.built);
+-    try expectEqual(0, window.asked);
+-    const soft = try window.shown();
+-    defer soft.deinit();
+-    const still = try window.still();
+-    defer still.deinit();
+-    std.debug.print("first use: a scene's first picture under a soft sun is {d} from the last under a hard one, {d} from a screenshot\n", .{ soft.furthest(hard), soft.furthest(still) });
+-    try expect(soft.furthest(hard) > 20);
+-    try expectEqual(0, soft.furthest(still));
+-}
+-
+-/// What a hard sun shines on while its lean pipelines are made behind the frames.
+-const Shone = enum {
+-    clear,
+-    /// The green thing starts to fade in the middle of it.
+-    fades,
+-    lamps,
+-    rain,
+-    graded,
+-    bounced,
+-
+-    /// One thing of each plain kind, and the sky, lamp or camera of this one. The things, in the order of `plain_looks`.
+-    fn set(self: Shone, window: *Window) ![plain_looks.len]Entity {
+-        const world = &window.slab.world;
+-        var things: [plain_looks.len]Entity = undefined;
+-        for (plain_looks, &things, 0..) |look, *thing, index| {
+-            const turn = @as(f32, @floatFromInt(index)) * std.math.tau / plain_looks.len;
+-            thing.* = try window.cube("Thing", math.vec3(0.6 * @cos(turn), 0.25, 0.6 * @sin(turn)), look);
+-        }
+-        const other = try world.createNamedEntity("Other");
+-        switch (self) {
+-            .clear, .fades => {},
+-            .lamps => for ([_]components.LightKind{ .point, .spot }) |kind| {
+-                const lamp = try world.createNamedEntity("Lamp");
+-                try world.setComponent(lamp, Transform, Transform.ident.translate(math.vec3(if (kind == .spot) -0.5 else 0.5, 1.5, 0.2)));
+-                try world.setComponent(lamp, components.LightComponent, .{ .kind = kind, .color = .{ 1, 0.5, 0.2, 1 }, .intensity = 6, .range = 6 });
+-            },
+-            .rain => {
+-                window.settings = .{ .weather_quality = .high };
+-                try world.setComponent(other, components.Environment, .{});
+-                try world.setComponent(other, components.Weather, .{ .kind = .rain, .begun = true, .heading = .rain, .change = 1, .wetness = 0.8, .snow_depth = 0.02 });
+-            },
+-            .graded => {
+-                try world.setComponent(other, components.CameraComponent, .{ .active = true });
+-                try world.setComponent(other, components.PostProcess, .{ .exposure = 0.5 });
+-            },
+-            .bounced => try world.setComponent(other, components.Environment, .{ .bounced_light = .low }),
+-        }
+-        return things;
+-    }
+-
+-    /// `after` frames of a window over it from its first on. With `taken` the lean pipelines come one by one, each between two
+-    /// of these frames; else none ever does.
+-    fn film(self: Shone, taken: bool, comptime after: usize) ![after]Shot {
+-        var window: Window = undefined;
+-        try window.init();
+-        defer window.deinit();
+-        const pipeline = &window.slab.renderer.pipeline;
+-        const things = try self.set(&window);
+-        // What its first picture waits for, its light too, and from then on nothing.
+-        window.slab.renderer.warmScene(&window.slab.world, &window.prefabs, window.settings, true);
+-        try hold(&pipeline.builder);
+-        try window.open();
+-        try window.rest();
+-        try expectEqual(1, pipeline.builder.ahead);
+-        try expectEqual(0, leanOnes(pipeline));
+-        try expectEqual(self == .rain, pipeline.weathered != .none);
+-        try expectEqual(self == .bounced, pipeline.probes);
+-        try expectEqual(self == .graded, pipeline.picture_hdr);
+-        const waited = pipeline.builder.waited_for;
+-        var shots: [after]Shot = undefined;
+-        var count: usize = 0;
+-        errdefer for (shots[0..count]) |shot| shot.deinit();
+-        while (count < after) : (count += 1) {
+-            if (taken and count > 0) try makeOneLean(pipeline);
+-            if (self == .fades and count == 3) window.slab.world.getComponentMut(things[2], Material).?.alpha_mode = .cutout;
+-            if (self == .fades and count >= 3) window.slab.world.getComponentMut(things[2], Material).?.alpha = 0.9 - 0.1 * @as(f32, @floatFromInt(count - 3));
+-            try window.frame();
+-            shots[count] = try window.shown();
+-        }
+-        try expectEqual(0, window.asked);
+-        // One for each look that is drawn, and none for what only may come: a wall that fades, something that moves by bones.
+-        const drawn = plain_looks.len + @as(usize, @intFromBool(self == .fades));
+-        try expectEqual(if (taken) drawn else 0, leanOnes(pipeline));
+-        if (taken) try expect(isSettled(pipeline));
+-        if (!taken) try expectEqual(waited, pipeline.builder.waited_for);
+-        return shots;
+-    }
+-};
+-
+-const plain_looks = [_]Material{
+-    .{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9 },
+-    .{ .base_color = .{ 0.8, 0.3, 0.2, 1 }, .model = .toon },
+-    .{ .base_color = .{ 0.2, 0.7, 0.3, 1 }, .roughness = 0.3, .double_sided = true },
+-    .{ .base_color = .{ 0.7, 0.7, 0.2, 1 }, .alpha = 0.9, .alpha_mode = .cutout, .alpha_cutoff = 0.5 },
+-    .{ .base_color = .{ 0.2, 0.3, 0.9, 1 }, .alpha = 0.5, .alpha_mode = .blend },
+-};
+-
+-/// Whether nothing is made behind the frames, nor will be for what they show.
+-fn isSettled(pipeline: *const forward.ForwardPipeline) bool {
+-    return pipeline.builder.ahead == 0 and pipeline.ahead.next(&pipeline.lit, pipeline.weathered, pipeline.probes, pipeline.soft_sun, pipeline.picture_hdr) == null;
+-}
+-
+-/// How many of a hard sun's lean pipelines there are.
+-pub fn leanOnes(pipeline: *const forward.ForwardPipeline) usize {
+-    var count: usize = 0;
+-    for (0..lit_ahead.Set.bit_length) |place| {
+-        const variant = lit_ahead.variantAt(place);
+-        count += @intFromBool(variant.lean and pipeline.lit.get(variant) != null);
+-    }
+-    return count;
+-}
+-
+-/// What a worker has in hand of the lit ones is made now, if that is any: which it is.
+-fn makeInHand(pipeline: *forward.ForwardPipeline) !?forward.LitVariant {
+-    var places = pipeline.ahead.making.iterator(.{});
+-    const variant = lit_ahead.variantAt(places.next() orelse return null);
+-    // One at a time, with one worker.
+-    try expectEqual(null, places.next());
+-    pipeline.builder.waitAhead(variant);
+-    return variant;
+-}
+-
+-/// The same, and it is a hard sun's lean one.
+-fn makeOneLean(pipeline: *forward.ForwardPipeline) !void {
+-    if (try makeInHand(pipeline)) |variant| try expect(variant.lean);
+-}
+-
+-test "first use: no frame waits for a hard sun's lean pipelines, and none shows that they have come" {
+-    for (std.enums.values(Shone)) |scene| {
+-        errdefer std.debug.print("under a hard sun: {s}\n", .{@tagName(scene)});
+-        const count = plain_looks.len + 3;
+-        const before = try scene.film(false, count);
+-        defer for (before) |shot| shot.deinit();
+-        const taken = try scene.film(true, count);
+-        defer for (taken) |shot| shot.deinit();
+-        for (before, taken, 0..) |one, other, index| {
+-            errdefer std.debug.print("frame {d} is {d} from the one without them\n", .{ index, one.furthest(other) });
+-            try std.testing.expectEqualSlices(u8, one.pixels, other.pixels);
+-        }
+-    }
+-}
+-
+-test "first use: a frame that makes nothing waits for no worker that parses a shader" {
+-    for (std.enums.values(Shone)) |scene| {
+-        errdefer std.debug.print("in the scene {s}\n", .{@tagName(scene)});
+-        var window: Window = undefined;
+-        try window.init();
+-        defer window.deinit();
+-        _ = try scene.set(&window);
+-        try window.open();
+-        try window.settle();
+-        try window.settleLean();
+-        for (0..8) |_| try window.frame();
+-        const before = pipeline_share.locks;
+-        for (0..lit_ahead.quiet_frames) |_| try window.frame();
+-        try expectEqual(before, pipeline_share.locks);
+-    }
+-}
+-
+-test "first use: a sun that gets a size, a weather or another scene finds all it needs while a hard sun's lean pipeline is in hand" {
+-    const Then = enum { soft, soft_scene, weather, closes };
+-    for (std.enums.values(Then)) |then| {
+-        errdefer std.debug.print("then: {s}\n", .{@tagName(then)});
+-        var window: Window = undefined;
+-        try window.init();
+-        defer window.deinit();
+-        const pipeline = &window.slab.renderer.pipeline;
+-        _ = try Shone.clear.set(&window);
+-        try hold(&pipeline.builder);
+-        try window.open();
+-        try window.rest();
+-        const hard = try window.shown();
+-        defer hard.deinit();
+-        try expectEqual(1, pipeline.builder.ahead);
+-        const light = window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?;
+-        switch (then) {
+-            .soft => light.shadow_softness = 4,
+-            .soft_scene => {
+-                light.shadow_softness = 4;
+-                window.slab.renderer.warmed = .{};
+-            },
+-            .weather => {
+-                const sky = try window.slab.world.createNamedEntity("Sky");
+-                try window.slab.world.setComponent(sky, components.Environment, .{});
+-                try window.slab.world.setComponent(sky, components.Weather, .{ .kind = .snow, .begun = true, .heading = .snow, .change = 1, .snow_depth = 0.2 });
+-            },
+-            .closes => continue,
+-        }
+-        // It is ready in that very frame.
+-        try makeOneLean(pipeline);
+-        const built = pipeline.lit.built;
+-        try window.frame();
+-        // That one is taken over, and nothing else was made for the sun.
+-        if (then != .weather) try expectEqual(built + 1, pipeline.lit.built);
+-        for (0..3) |_| {
+-            const shown = try window.shown();
+-            defer shown.deinit();
+-            const still = try window.still();
+-            defer still.deinit();
+-            errdefer std.debug.print("{d} from the picture before, {d} from a screenshot\n", .{ shown.furthest(hard), shown.furthest(still) });
+-            try expect(shown.furthest(hard) > 20);
+-            try expectEqual(0, shown.furthest(still));
+-            // What a soft sun's own shaders hold more comes behind the frames, and nothing of a hard one's any more.
+-            if (try makeInHand(pipeline)) |variant| try expectEqual(then != .weather, variant.soft_sun and !variant.lean);
+-            try window.frame();
+-        }
+-        try expectEqual(@as(usize, if (then == .weather) 4 else 1), leanOnes(pipeline));
+-    }
+-}
+-
+-test "first use: a screenshot by a window's own renderer waits for no lean pipeline, and pictures that are measured have them made between two" {
+-    var window: Window = undefined;
+-    try window.init();
+-    defer window.deinit();
+-    const renderer = &window.slab.renderer;
+-    _ = try Shone.clear.set(&window);
+-    try hold(&renderer.pipeline.builder);
+-    try window.open();
+-    try window.rest();
+-    const built = renderer.pipeline.lit.built;
+-    const shown = try window.shown();
+-    defer shown.deinit();
+-    const shot = try window.readBack(renderer);
+-    defer shot.deinit();
+-    try expectEqual(0, shot.furthest(shown));
+-    try expectEqual(built, renderer.pipeline.lit.built);
+-    try expectEqual(0, leanOnes(&renderer.pipeline));
+-
+-    renderer.measured = true;
+-    defer renderer.measured = false;
+-    try window.frame();
+-    try expectEqual(built, renderer.pipeline.lit.built);
+-    lit_ahead.catchUp(&renderer.pipeline);
+-    try expectEqual(plain_looks.len, leanOnes(&renderer.pipeline));
+-    const measured = renderer.pipeline.lit.built;
+-    try window.frame();
+-    try expectEqual(measured, renderer.pipeline.lit.built);
+-    const last = try window.shown();
+-    defer last.deinit();
+-    try expectEqual(0, last.furthest(shown));
+-}
+-
+-test "first use: where no thread is to be had a sun that turns soft has its soft edges at once" {
+-    var window: Window = undefined;
+-    try window.init();
+-    defer window.deinit();
+-    _ = try window.cube("Above", math.vec3(0.1, 0.9, 0), gray);
+-    try window.open();
+-    window.slab.renderer.pipeline.builder.finish();
+-    window.slab.renderer.pipeline.builder.alone = true;
+-    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 4;
+-    try window.frame();
+-    const soft = try window.shown();
+-    defer soft.deinit();
+-    const still = try window.still();
+-    defer still.deinit();
+-    try expectEqual(0, soft.furthest(still));
+-}
+-
+ test "first use: what comes later is made beside the frames, which go on without it and keep what they had" {
+     for (std.enums.values(New)) |new| {
+         var window: Window = undefined;
+diff --git a/src/gpu/forward_pipeline.zig b/src/gpu/forward_pipeline.zig
+index ab0b9defd..af04b7302 100644
+--- a/src/gpu/forward_pipeline.zig
++++ b/src/gpu/forward_pipeline.zig
+@@ -573,7 +573,7 @@ pub const Weathering = enum(u2) {
+ };
+ 
+ /// One lit pipeline: which draws go through it.
+-pub const LitVariant = packed struct(u13) {
++pub const LitVariant = packed struct(u12) {
+     /// With toon and face shading. A GPU gives every pixel the registers of
+     /// the shader's worst path, so that code costs a PBR pixel a third of its
+     /// time without running: a draw with no toon material goes without it
+@@ -615,10 +615,6 @@ pub const LitVariant = packed struct(u13) {
+     /// driver compiles slowly the one without has none of a soft sun's rays
+     /// (`PipelineBase.suns`), and as long as it stands in edges are hard.
+     soft_sun: bool = false,
+-    /// A hard sun's own, with none of a soft one's rays whatever the card: a GPU gives every pixel the registers of the shader's worst
+-    /// path, and that was theirs (docs/RENDERING.md → "What a lit pixel costs"). It draws what the one without this does, to the
+-    /// byte, and that draws until it is there (`ForwardPipeline.ensureDrawn`).
+-    lean: bool = false,
+ 
+     /// Whether a scene with this weather and this sun, and with light probes or
+     /// without, draws with it: another's may be noted from before one of them changed.
+@@ -630,16 +626,8 @@ pub const LitVariant = packed struct(u13) {
+     pub fn underOtherSun(self: LitVariant) LitVariant {
+         var other = self;
+         other.soft_sun = !self.soft_sun;
+-        other.lean = false;
+         return other;
+     }
+-
+-    /// What a hard sun has of its own in the place of it.
+-    pub fn leaned(self: LitVariant) LitVariant {
+-        var own = self;
+-        own.lean = !self.soft_sun;
+-        return own;
+-    }
+ };
+ 
+ /// Every pipeline built from `pbr.wgsl`, each made the first time something
+@@ -682,11 +670,6 @@ pub const LitPipelines = struct {
+         return self.get(v) orelse self.get(v.underOtherSun());
+     }
+ 
+-    /// The same, but under a hard sun its own (`LitVariant.lean`) where that is there.
+-    pub fn drawn(self: *const LitPipelines, v: LitVariant) ?wgpu.WGPURenderPipeline {
+-        return self.get(v.leaned()) orelse self.standing(v);
+-    }
+-
+     fn deinit(self: *LitPipelines) void {
+         for (self.table) |built| {
+             if (built) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+@@ -827,10 +810,6 @@ pub const ForwardPipeline = struct {
+     /// A person watches these frames (`WorldRenderer.render` says): none waits for a
+     /// pipeline while the one for the other kind of sun stands in.
+     watched: bool = false,
+-    /// These frames are drawn to be measured (`WorldRenderer.measured`).
+-    measured: bool = false,
+-    /// This card draws faster with a hard sun's lean pipelines (`Adapter.gainsByLean`).
+-    leans: bool = true,
+     /// The first frame of a scene, which may take its time.
+     new_scene: bool = false,
+     wet: bool = false,
+@@ -1314,7 +1293,6 @@ pub const ForwardPipeline = struct {
+         self.misreads_rays = adapter_class.current().isWindowsSoftware();
+         self.sparing = lit_ahead.possible and adapter_class.current().compilesSlowly();
+         if (self.sparing) self.builder.least = lit_ahead.least_crew;
+-        self.leans = adapter_class.current().gainsByLean();
+         // What any frame can be drawn with, before the first one.
+         if (!self.sparing) self.ensureLitSet(true, false);
+         return self;
+@@ -1522,24 +1500,8 @@ pub const ForwardPipeline = struct {
+ 
+     /// Have what a draw goes through there: its own pipeline, but for a frame
+     /// that a person watches while another stands in. Then its own is made behind.
+-    /// A hard sun's lean one no frame waits for. Those that a person watches have it made behind them for what they show (`coming`: what
+-    /// may be drawn next, and has none made), those that are measured between two of them (`lit_ahead.catchUp`), and others do without.
+-    fn ensureDrawn(self: *ForwardPipeline, v: LitVariant, coming: bool) void {
+-        if (v.soft_sun or !self.hasLean()) return if (self.standsIn(v)) lit_ahead.standIn(self, v) else self.ensureLit(v);
+-        if (self.leansAtOnce()) return self.ensureLit(v.leaned());
+-        if (self.lit.drawn(v) == null) self.ensureLit(v);
+-        if ((self.watched or self.measured) and !coming) lit_ahead.expect(self, v.leaned());
+-    }
+-
+-    /// Whether a hard sun has lean pipelines beside the others. Where one takes seconds all are as lean (`PipelineBase.suns`).
+-    pub fn hasLean(self: *const ForwardPipeline) bool {
+-        return self.leans and !self.sparing;
+-    }
+-
+-    /// Whether they are made in the place of the others, by the frame that draws with them: where nothing is made behind the frames, in a
+-    /// browser.
+-    fn leansAtOnce(self: *const ForwardPipeline) bool {
+-        return !lit_ahead.possible and self.hasLean();
++    fn ensureDrawn(self: *ForwardPipeline, v: LitVariant) void {
++        if (self.standsIn(v)) lit_ahead.standIn(self, v) else self.ensureLit(v);
+     }
+ 
+     /// Whether a frame that a person watches draws `v` with the pipeline for the
+@@ -1639,7 +1601,7 @@ pub const ForwardPipeline = struct {
+             for ([_]bool{ false, true }) |double_sided| {
+                 const v = LitVariant{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .probes = self.probes, .weather = if (translucent) .none else self.weathered, .soft_sun = self.soft_sun };
+                 // Nobody draws it yet, so the one for the other kind of sun will do.
+-                if (self.lit.drawn(v) == null) self.ensureLit(if (self.leansAtOnce()) v.leaned() else v);
++                if (self.lit.standing(v) == null) self.ensureLit(v);
+             }
+         }
+         if (hdr) self.ensureHdrSky();
+@@ -1658,11 +1620,11 @@ pub const ForwardPipeline = struct {
+         for (draws) |draw| {
+             if (draw.custom != null or draw.indirect != null) continue;
+             var variant = self.litVariant(draw, hdr);
+-            self.ensureDrawn(variant, false);
++            self.ensureDrawn(variant);
+             // With its twin: a wall that starts to fade changes pipelines in
+             // that frame, which must find it there and not compile it.
+             variant.holes = true;
+-            self.ensureDrawn(variant, true);
++            self.ensureDrawn(variant);
+         }
+         layered_pipeline.LayeredPipelines.prepare(self, draws, hdr);
+         surface_pipeline.SurfacePipelines.prepare(self, draws, hdr);
+@@ -2270,7 +2232,7 @@ pub const ForwardPipeline = struct {
+         else if (surfaced) |with_depth|
+             with_depth
+         else
+-            self.lit.drawn(self.litVariant(draw, hdr)).?;
++            self.lit.standing(self.litVariant(draw, hdr)).?;
+         if (current.* != pipeline) {
+             wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+             current.* = pipeline;
+@@ -3594,7 +3556,7 @@ pub const PipelineBase = struct {
+     /// Which suns the module of `v` has to draw. The rays of a soft one are a third
+     /// of what a driver that compiles slowly has to do for a scene without one.
+     pub fn suns(self: PipelineBase, v: LitVariant) sun_asks.Suns {
+-        return if (v.lean or (self.sparing and !v.soft_sun)) .hard else .both;
++        return if (self.sparing and !v.soft_sun) .hard else .both;
+     }
+ 
+     /// `v` of the plain surface, from its module (`createLitModule`).
+diff --git a/src/gpu/light_behind.zig b/src/gpu/light_behind.zig
+index e4c007ca6..ed136e912 100644
+--- a/src/gpu/light_behind.zig
++++ b/src/gpu/light_behind.zig
+@@ -214,8 +214,6 @@ pub const Behind = struct {
+     shown: Wanted = .off,
+     /// `pipeline_share.now` when the renderer began: what others drew with is not its own.
+     since: u64 = 0,
+-    /// Whether its device's pipelines are kept (`pipeline_share.isKept`), which a host says before its renderer begins.
+-    kept: bool = false,
+     /// Milliseconds a scene's first picture waits for it; null: for as long as it takes,
+     /// which is for whoever shows a recording, and for a test.
+     patience: ?u32 = patience_ms,
+@@ -266,7 +264,7 @@ pub const Behind = struct {
+ fn follows(renderer: *const WorldRenderer) bool {
+     if (comptime !lit_ahead.possible) return false;
+     if (renderer.assets.loading != .background or renderer.measured or renderer.readback or renderer.path_traced != null) return false;
+-    return !renderer.pipeline.builder.alone and renderer.bounced.behind.kept;
++    return !renderer.pipeline.builder.alone and pipeline_share.isKept(renderer.device);
+ }
+ 
+ /// What the picture that `renderer` draws next shows of the light that a scene asks for.
+@@ -415,9 +413,7 @@ pub fn end(renderer: *WorldRenderer) void {
+     const coming = self.coming orelse return;
+     const builder = &renderer.pipeline.builder;
+     if (!renderer.pipeline.watched or !builder.beside or builder.busy()) return;
+-    // A hard sun's lean pipeline, which no frame waits for, takes no place of the light's.
+-    const unasked = if (renderer.pipeline.soft_sun or !renderer.pipeline.hasLean()) 0 else builder.ahead;
+-    const most = lit_ahead.mostAhead(builder.crew()) -| (builder.inHand() -| unasked);
++    const most = lit_ahead.mostAhead(builder.crew()) -| builder.inHand();
+     coming.handPasses(renderer, most);
+     coming.handTwins(renderer, most);
+ }
+diff --git a/src/gpu/light_behind_tests.zig b/src/gpu/light_behind_tests.zig
+index 906b1000c..65b2ae8be 100644
+--- a/src/gpu/light_behind_tests.zig
++++ b/src/gpu/light_behind_tests.zig
+@@ -444,10 +444,6 @@ test "light_behind: a window that is closed or asks for something else meanwhile
+     try first_use.hold(&renderer.pipeline.builder);
+     try room.window.frame();
+     try expect(room.behind().isAtWork());
+-    // Until it is there nothing is begun that nobody waits for.
+-    try room.window.rest();
+-    try room.window.rest();
+-    try expectEqual(0, renderer.pipeline.builder.ahead);
+     room.turn(.medium);
+     try room.window.frame();
+     try expectEqual(Quality.medium, room.behind().coming.?.field.quality);
+diff --git a/src/gpu/light_night_tests.zig b/src/gpu/light_night_tests.zig
+index b28f40c3f..28a62e93f 100644
+--- a/src/gpu/light_night_tests.zig
++++ b/src/gpu/light_night_tests.zig
+@@ -1426,9 +1426,8 @@ test "light_night: stands: the walls beside the torches of a hall are as light a
+     // Tests that walk see only what changes. Where the finest probes and the next share a wall two metres from a torch, one had an upright strip 15
+     // of 255 darker than it should be, and it stayed for who stood before it.
+     const across, const down = .{ 480, 272 };
+-    // Lighter it may be by more: the narrow shadow of a pillar is lost on all probes. At the second stop a pillar has just uncovered a strip beside the
+-    // next torch. It had its brighter neighbour's light, and was up to 52 too light.
+-    const stops = [_]struct { at: f32, lighter: f64 }{ .{ .at = 4.5, .lighter = 20 }, .{ .at = 3, .lighter = 32 }, .{ .at = 2, .lighter = 27 }, .{ .at = 1, .lighter = 23 }, .{ .at = 0, .lighter = 29 }, .{ .at = -1.5, .lighter = 24 } };
++    // Lighter it may be by more: the narrow shadow of a pillar is lost on all probes, and at the second stop one lies beside a torch.
++    const stops = [_]struct { at: f32, lighter: f64 }{ .{ .at = 4.5, .lighter = 20 }, .{ .at = 3, .lighter = 50 }, .{ .at = 2, .lighter = 27 }, .{ .at = 1, .lighter = 23 }, .{ .at = 0, .lighter = 29 }, .{ .at = -1.5, .lighter = 24 } };
+     var traced: [stops.len][]u8 = undefined;
+     var known: usize = 0;
+     defer for (traced[0..known]) |right| allocator.free(right);
+@@ -1490,15 +1489,6 @@ test "light_night: stands: the walls beside the torches of a hall are as light a
+     try testing.expect(!bad);
+ }
+ 
+-/// The light on the wall of the hall from 1 to 1.4 m before its right torch, 1.9 to 2.3 m up, of what the test below keeps of a picture.
+-fn glowBeside(walls: *const [2][88][15]?f64) ?f64 {
+-    var light: f64 = 0;
+-    for (walls[1][53..56]) |column| for (column[7..10]) |has| {
+-        light += has orelse return null;
+-    };
+-    return light / 9;
+-}
+-
+ test "light_night: stray: nobody who runs through a hall by torches sees a bright dot come and go on a wall" {
+     if (!try support.tracesFast()) return error.SkipZigTest;
+     // Close to a torch a place at a run knows ten rays, and one that met the bright stone beside the flame made a dot, 40 of 255
+@@ -1546,21 +1536,8 @@ test "light_night: stray: nobody who runs through a hall by torches sees a brigh
+         const said = "a run through a hall by torches, `{t}`: a dot of {d:.1} of 255 at {d:.1}, {d:.1}, {d:.1} in picture {d} ({d} places)\n";
+         const told = .{ quality, most, where[0], where[1], where[2], where[3], places };
+         lab.say(said, told);
+-        // And the glow of a torch stays as wide as it is. Read straight between two texels of the picture before, in every picture again, it grew
+-        // while somebody ran up to it: a metre before the right torch the wall got up to 27 of 255 lighter. Traced it gets 4 lighter.
+-        const first = glowBeside(&lights[0]);
+-        var rises: f64 = 0;
+-        var seen: usize = 0;
+-        for (lights[1..16]) |*picture| {
+-            const now = glowBeside(picture) orelse continue;
+-            seen += 1;
+-            rises = @max(rises, now - (first orelse continue));
+-        }
+-        const glow = "a run through a hall by torches, `{t}`: the wall beside a torch gets {d:.1} of 255 lighter ({d} pictures)\n";
+-        lab.say(glow, .{ quality, rises, seen });
+-        if (most < 25 and places > 1000 and rises < 12 and seen > 10 and first != null) continue;
++        if (most < 30 and places > 1000) continue;
+         std.debug.print(said, told);
+-        std.debug.print(glow, .{ quality, rises, seen });
+         bad = true;
+     }
+     try testing.expect(!bad);
+@@ -2029,159 +2006,6 @@ fn lightIn(picture: []const u8, across: usize, columns: [2]usize, rows: [2]usize
+     return light / @as(f64, @floatFromInt((columns[1] - columns[0]) * (rows[1] - rows[0]) * 3));
+ }
+ 
+-/// How much darker than the eight pixels before and after it a place along a lit edge is, the most of 255: for the edges that stand, for the ones that
+-/// lie, and how many doors that is of. Somebody looks down the dark corridor from `from`. The lamp of a room lights the edge of its door that faces
+-/// whoever comes, a hand's breadth wide, and the front of its sill, which is as high.
+-fn edgesIn(picture: []const u8, from: f32) struct { f64, f64, usize } {
+-    const focal = @as(f32, window[1]) / 2 / @tan(math.toRadians(30));
+-    const middle = [2]f32{ window[0] / 2, window[1] / 2 };
+-    var stands: f64 = 0;
+-    var lies: f64 = 0;
+-    var doors: usize = 0;
+-    for ([_]f32{ -1, 1 }) |side| for (0..12) |room| {
+-        if (!lampBehind(side, room)) continue;
+-        const away = from - doorEnds(room);
+-        if (away < 4 or away > 30) continue;
+-        doors += 1;
+-        const columns = pixelsOf(middle[0] + focal * (side * 1.15 - 0.03) / away, middle[0] + focal * (side * 1.15 + 0.03) / away);
+-        const upright = pixelsOf(middle[1] - focal * 0.35 / away, @min(middle[1] + focal * 1.5 / away, window[1] - 1));
+-        for (upright[0] + 8..upright[1] - 8) |row| {
+-            const around = lightIn(picture, window[0], columns, .{ row - 8, row + 9 });
+-            stands = @max(stands, around - lightIn(picture, window[0], columns, .{ row, row + 1 }));
+-        }
+-        const rows = pixelsOf(middle[1] + focal * 1.57 / away, middle[1] + focal * 1.63 / away);
+-        if (rows[1] >= window[1]) continue;
+-        const across = pixelsOf(middle[0] - focal * 0.9 / away, middle[0] + focal * 0.9 / away);
+-        for (across[0] + 8..across[1] - 8) |column| {
+-            const around = lightIn(picture, window[0], .{ column - 8, column + 9 }, rows);
+-            lies = @max(lies, around - lightIn(picture, window[0], .{ column, column + 1 }, rows));
+-        }
+-    };
+-    return .{ stands, lies, doors };
+-}
+-
+-fn pixelsOf(begins: f32, ends: f32) [2]usize {
+-    const first: usize = @intFromFloat(@round(begins));
+-    return .{ first, @max(first + 1, @as(usize, @intFromFloat(@round(ends)))) };
+-}
+-
+-/// Whether a lamp burns in this room of the corridor, and where its door ends for who comes.
+-fn lampBehind(side: f32, room: usize) bool {
+-    return (room + @intFromBool(side > 0)) % 3 == 1;
+-}
+-
+-fn doorEnds(room: usize) f32 {
+-    return 1.5 - 4 * @as(f32, @floatFromInt(room));
+-}
+-
+-test "light_night: who runs down a dark corridor sees the lit edges of the doors far ahead whole" {
+-    if (!try support.tracesFast()) return error.SkipZigTest;
+-    // Twenty metres away an edge is a texel of the light wide, and half of that is out of sight in every picture. While it kept no more than six rays for
+-    // that, single rows of it were up to 22 of 255 darker than those around them at `medium`, and it fell into light and dark pieces. At `low` such an
+-    // edge is narrower than a texel, and never even.
+-    var good = true;
+-    for ([_]Quality{ .medium, .high }) |quality| {
+-        const corridor: Night = try inWindow(try .corridor(quality));
+-        defer corridor.live.deinit();
+-        const live = corridor.live;
+-        for ([_]f32{ -1, 1 }) |side| for (0..12) |room| {
+-            if (!lampBehind(side, room)) continue;
+-            const ends = doorEnds(room);
+-            _ = try live.build(.{ -1.1, 0, ends - 0.1 }, .{ 1.1, 0.1, ends }, .{ .base_color = .{ 0.82, 0.8, 0.76, 1 }, .roughness = 0.95 });
+-        };
+-        for (0..41) |number| {
+-            const from = 1 - 0.05 * @as(f32, @floatFromInt(number));
+-            live.from = .lookingAt(math.vec3(0, 1.65, from), math.vec3(0, 1.65, from - 64));
+-            live.from.fov_y = math.toRadians(60);
+-            try live.frames(if (number == 0) 300 else 1);
+-            if (number == 0 or number % 5 != 0) continue;
+-            const picture = try live.shown();
+-            defer allocator.free(picture);
+-            const stands, const lies, const doors = edgesIn(picture, from);
+-            const told = "the lit edges of {d} doors down a corridor, `{t}`, picture {d}: {d:.1} of 255 darker in one place than around it where they stand, {d:.1} where they lie\n";
+-            lab.say(told, .{ doors, quality, number, stands, lies });
+-            if (@max(stands, lies) < 10 and doors >= 4) continue;
+-            std.debug.print(told, .{ doors, quality, number, stands, lies });
+-            good = false;
+-        }
+-    }
+-    try testing.expect(good);
+-}
+-
+-/// Somebody who runs down the dark corridor, and in 24 pictures from the 50th on turns round the edge of a lit room's door into it.
+-fn turnsIn(number: usize) world_renderer.EntityCamera {
+-    const before = 50;
+-    const turns = 24;
+-    const at: f32 = @floatFromInt(number);
+-    const reach = turns * 0.05 / (std.math.pi / 2.0);
+-    const along = std.math.clamp((at - before) / turns, 0, 1) * std.math.pi / 2.0;
+-    const x = -0.4 * reach * (1 - @cos(along));
+-    const z = @max(1 - 0.05 * at, -1.5) - 0.65 * reach * @sin(along);
+-    var view: world_renderer.EntityCamera = .lookingAt(math.vec3(x, 1.65, z), math.vec3(x - 64 * @sin(along), 1.5, z - 64 * @cos(along)));
+-    view.fov_y = math.toRadians(60);
+-    view.far = 200;
+-    return view;
+-}
+-
+-test "light_night: who turns into a lit room sees the lit edges of the doors behind come back whole" {
+-    if (!try support.tracesFast()) return error.SkipZigTest;
+-    // While one turns an edge three pixels wide falls between two texels of `low` in one picture and is back in the next. It knows a ray or two then, and
+-    // when the first that found less than the probes say had it all, up to four tenths of them were dark for five pictures.
+-    const watched = [_]usize{ 57, 59, 60 };
+-    const stands: Night = try inWindow(try .corridor(.low));
+-    defer stands.live.deinit();
+-    stands.live.from = turnsIn(watched[0]);
+-    try stands.live.frames(300);
+-    var right: [watched.len][]u8 = @splat(&.{});
+-    defer for (right) |picture| allocator.free(picture);
+-    for (watched, &right) |number, *picture| {
+-        stands.live.from = turnsIn(number);
+-        try stands.live.frames(120);
+-        picture.* = try stands.live.shown();
+-    }
+-    const corridor: Night = try inWindow(try .corridor(.low));
+-    defer corridor.live.deinit();
+-    const live = corridor.live;
+-    var good = true;
+-    for (0..watched[watched.len - 1] + 1) |number| {
+-        live.from = turnsIn(number);
+-        try live.frames(if (number == 0) 320 else 1);
+-        const which = std.mem.indexOfScalar(usize, &watched, number) orelse continue;
+-        const picture = try live.shown();
+-        defer allocator.free(picture);
+-        const dark, const all = darkOfEdges(right[which], picture);
+-        const told = "the lit edges behind who turns into a room, picture {d}: {d:.1} % of {d} pixels are much darker than for who stands\n";
+-        const percent = 100 * @as(f64, @floatFromInt(dark)) / @as(f64, @floatFromInt(@max(all, 1)));
+-        lab.say(told, .{ number, percent, all });
+-        if (percent < 20 and all > 500) continue;
+-        std.debug.print(told, .{ number, percent, all });
+-        good = false;
+-    }
+-    try testing.expect(good);
+-}
+-
+-/// How many pixels of the thin light edges in `right` are less than six tenths as light in `picture`, and how many they are: what is light in a row for
+-/// eight pixels at most.
+-fn darkOfEdges(right: []const u8, picture: []const u8) [2]usize {
+-    var dark: usize = 0;
+-    var all: usize = 0;
+-    for (200..window[1] - 180) |row| {
+-        var begins: usize = 0;
+-        for (0..window[0]) |column| {
+-            const pixel = [2][2]usize{ .{ column, column + 1 }, .{ row, row + 1 } };
+-            if (lightIn(right, window[0], pixel[0], pixel[1]) > 90) continue;
+-            const wide = column - begins;
+-            if (wide > 0 and wide <= 8 and begins > 0) for (begins..column) |one| {
+-                all += 1;
+-                const is = lightIn(picture, window[0], .{ one, one + 1 }, pixel[1]);
+-                if (is < 0.6 * lightIn(right, window[0], .{ one, one + 1 }, pixel[1])) dark += 1;
+-            };
+-            begins = column + 1;
+-        }
+-    }
+-    return .{ dark, all };
+-}
+-
+ test "light_night: what a post uncovers of the dark wall behind a lit garage is dark at once" {
+     if (!try support.tracesFast()) return error.SkipZigTest;
+     // The probes have the garage's light on the other side of its back wall too. Believed until enough rays said something else, they had the strip
+@@ -2299,23 +2123,10 @@ test "light_night: round the corner of a lit room the dark corridor comes into v
+     try testing.expect(good);
+ }
+ 
+-/// How much darker a row of something lit is than the ones above and below it, the most of 255. A texel of the light is two pixels high.
+-fn barsIn(picture: []const u8, across: usize, columns: [2]usize, rows: [2]usize) f64 {
+-    var most: f64 = 0;
+-    for (columns[0]..columns[1]) |column| for (rows[0] + 2..rows[1] - 2) |row| {
+-        var light: [3]f64 = undefined;
+-        for (&light, [_]usize{ row - 2, row, row + 2 }) |*has, at| has.* = lightIn(picture, across, .{ column, column + 1 }, .{ at, at + 1 });
+-        // Else a post stands before it, or the edge of the roof.
+-        if (@min(light[0], light[2]) >= 100) most = @max(most, @min(light[0], light[2]) - light[1]);
+-    };
+-    return most;
+-}
+-
+ test "light_night: what a post uncovers of a wall that a garage lights is as light at once as where somebody stands" {
+     if (!try support.tracesFast()) return error.SkipZigTest;
+     // What has just come into view is no lighter than the same surface right beside it. Said by others that were new as well it left a lit strip of a
+     // house black, half as light as it should be. And with its rays shared farther around the edge of a garage's lit floor was too dark by a quarter.
+-    // Nor has it bars: where the ones right beside it were not believed every second row of a garage between two posts was dark, by up to 134 of 255.
+     const Spot = struct { number: usize, columns: [2]usize, rows: [2]usize, most: f64 };
+     const spots = [_]Spot{ .{ .number = 36, .columns = .{ 128, 132 }, .rows = .{ 56, 72 }, .most = 17 }, .{ .number = 60, .columns = .{ 172, 176 }, .rows = .{ 80, 84 }, .most = 32 } };
+     const stands: Night = try .street(.low);
+@@ -2341,17 +2152,6 @@ test "light_night: what a post uncovers of a wall that a garage lights is as lig
+         for (1..spots[spots.len - 1].number + 1) |number| {
+             live.from = Night.from(street.place(2, number));
+             try live.frames(1);
+-            if (number >= 48) {
+-                const picture = try live.shown();
+-                defer allocator.free(picture);
+-                const bars = barsIn(picture, width, .{ 50, 90 }, .{ 50, 81 });
+-                const told = "what a post uncovers of a lit garage, picture {d}, turned {d}: a row is {d:.0} of 255 darker than those beside it\n";
+-                lab.say(told, .{ number, turned, bars });
+-                if (bars > 30) {
+-                    std.debug.print(told, .{ number, turned, bars });
+-                    good = false;
+-                }
+-            }
+             for (spots, right) |spot, light| {
+                 if (spot.number != number) continue;
+                 const picture = try live.shown();
+diff --git a/src/gpu/lit_ahead.zig b/src/gpu/lit_ahead.zig
+index 234c7ab80..31622fbe5 100644
+--- a/src/gpu/lit_ahead.zig
++++ b/src/gpu/lit_ahead.zig
+@@ -63,8 +63,6 @@ pub const Plan = struct {
+     all: bool = false,
+     /// But not before the light that a window waits for (`light_behind.zig`), with which that is another.
+     waits: bool = false,
+-    /// For how many frames the workers have had nothing else to do than a hard sun's lean pipelines (`quiet_frames`).
+-    quiet: u32 = 0,
+     look: ?*Look = null,
+ 
+     /// After the workers have ended.
+@@ -347,26 +345,21 @@ pub fn mostAhead(crew: usize) usize {
+     return @max(1, crew -| 1);
+ }
+ 
+-/// How many frames the workers have nothing else to do before a hard sun's lean pipelines are begun (`LitVariant.lean`): what a scene
+-/// brings in its first moments, its fog, its water, its light, has them to itself.
+-pub const quiet_frames = 30;
+-
+ /// The fewest workers with which one is free.
+ pub const least_crew = 2;
+ 
+ /// A frame is drawn, and all that it needed is made. In a window that is `live`
+ /// the workers are given what is made behind the frames: all that is not there where
+ /// the driver compiles slowly, and elsewhere what another pipeline stands in for
+-/// (`ForwardPipeline.standsIn`) and a hard sun's lean ones. Not before: a frame that
++/// (`ForwardPipeline.standsIn`). Not before: a frame that
+ /// has something to make has the processors to itself but for what is in hand.
+ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
+     if (comptime !possible) return;
+     const builder = &owner.builder;
+     // What is kept back is there wherever another pipeline stands in, however fast the driver is.
+     if (!owner.sparing and owner.ahead.expected.count() == 0 and !builder.keepsBack()) return;
+-    const plan = &owner.ahead;
+-    plan.quiet = if (plan.waits or builder.busy() or builder.inHand() > builder.ahead) 0 else plan.quiet +| 1;
+     if (!live or !builder.beside or builder.busy()) return;
++    const plan = &owner.ahead;
+     // No threads for a renderer that expects nothing.
+     if (!plan.all and plan.expected.count() == 0 and !builder.keepsBack()) return;
+     const most = mostAhead(builder.crew());
+@@ -374,9 +367,7 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
+     if (plan.all and plan.look == null) if (Look.create(builder.allocator.?, root)) |look| {
+         if (builder.lend(&look.job)) plan.look = look else look.destroy();
+     } else |_| {};
+-    // The lean ones no picture lacks: one at a time, and not while anything else is made or on its way.
+-    const room: usize = if (owner.soft_sun or !owner.hasLean()) most + plan.looking() else if (plan.quiet < quiet_frames) 0 else 1;
+-    while (builder.inHand() < room) {
++    while (builder.inHand() < most + plan.looking()) {
+         const variant = plan.next(&owner.lit, owner.weathered, owner.probes, owner.soft_sun, owner.picture_hdr) orelse return;
+         if (!builder.sendAhead(.{ .base = owner.base(), .module = owner.lit.modules.place(owner.base().suns(variant), variant.skinned).*, .variant = variant })) return;
+         plan.making.set(placeOf(variant));
+@@ -388,13 +379,13 @@ pub fn end(owner: *ForwardPipeline, live: bool, root: []const u8) void {
+ /// would have been made.
+ pub fn catchUp(owner: *ForwardPipeline) void {
+     if (comptime !possible) return;
+-    if (!owner.sparing and !owner.hasLean()) return;
++    if (!owner.sparing) return;
+     const waited_for = owner.builder.waited_for;
+     defer owner.builder.waited_for = waited_for;
+     var expected = owner.ahead.expected;
+     var places = owner.ahead.expected.iterator(.{});
+     while (places.next()) |place| if (!variantAt(place).suits(owner.weathered, owner.probes, owner.soft_sun)) expected.unset(place);
+-    if (expected.count() > 0) make(owner, &expected);
++    make(owner, &expected);
+ }
+ 
+ test {
+diff --git a/src/gpu/lit_ahead_tests.zig b/src/gpu/lit_ahead_tests.zig
+index 20d9cbfa2..b13e78187 100644
+--- a/src/gpu/lit_ahead_tests.zig
++++ b/src/gpu/lit_ahead_tests.zig
+@@ -19,10 +19,8 @@ const meanwhile = @import("meanwhile.zig");
+ const measured_frame = @import("measured_frame.zig");
+ const pipeline_builder = @import("pipeline_builder.zig");
+ const pipeline_share = @import("pipeline_share.zig");
+-const sun_asks = @import("sun_asks.zig");
+ const sun_asks_tests = @import("sun_asks_tests.zig");
+ const surface_pipeline = @import("surface_pipeline.zig");
+-const surface_render = @import("surface_render_tests.zig");
+ const water_pipeline = @import("water_pipeline.zig");
+ const world_renderer = @import("world_renderer.zig");
+ const components = @import("../components/mod.zig");
+@@ -121,61 +119,6 @@ test "a pipeline for one kind of sun stands in for the other, and for nothing el
+     try expectEqual(null, lit.standing(.{ .toon = true, .hdr = true, .soft_sun = true }));
+ }
+ 
+-test "a plain surface under a hard sun comes to a shader without a soft one's rays, whatever the card" {
+-    for ([_]bool{ false, true }) |sparing| {
+-        var window: Window = undefined;
+-        try window.initOn(sparing);
+-        defer window.deinit();
+-        try window.frame();
+-        const pipeline = &window.slab.renderer.pipeline;
+-        try expect(pipeline.lit.get(floor) != null and pipeline.lit.get(floor.leaned()) == null);
+-        // Where one takes seconds the first picture has it, and elsewhere a later one, which waits for nothing.
+-        try expectEqual(@as(sun_asks.Suns, if (sparing) .hard else .both), pipeline.base().suns(floor));
+-        if (sparing) continue;
+-        try expectEqual(.hard, pipeline.base().suns(floor.leaned()));
+-        const asked = window.asked;
+-        for (0..20_000) |_| {
+-            if (pipeline.lit.get(floor.leaned()) != null) break;
+-            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+-            try window.frame();
+-        } else return error.NeverMade;
+-        try expectEqual(asked, window.asked);
+-        try expectEqual(pipeline.lit.get(floor.leaned()), pipeline.lit.drawn(floor));
+-        // A soft one is never drawn with it, nor has it one.
+-        const soft = floor.underOtherSun();
+-        try expectEqual(soft, soft.leaned());
+-        try expect(pipeline.lit.drawn(soft) != pipeline.lit.get(floor.leaned()));
+-    }
+-}
+-
+-test "on a card that gains nothing by them no lean pipeline is made, for a window or for what is measured" {
+-    for ([_]bool{ false, true }) |measured| {
+-        var window: Window = undefined;
+-        try window.initOn(false);
+-        defer window.deinit();
+-        const pipeline = &window.slab.renderer.pipeline;
+-        pipeline.leans = false;
+-        window.slab.renderer.measured = measured;
+-        try window.frame();
+-        for (0..2) |_| {
+-            try window.rest();
+-            pipeline.builder.finish();
+-            lit_ahead.catchUp(pipeline);
+-        }
+-        try expectEqual(0, pipeline.ahead.expected.count());
+-        try expectEqual(0, pipeline.builder.ahead);
+-        for (0..lit_ahead.Set.bit_length) |place| try expect(!lit_ahead.variantAt(place).lean or pipeline.lit.get(lit_ahead.variantAt(place)) == null);
+-        // All is drawn with what draws both suns, and a sun that gets a size keeps no frame waiting.
+-        try expect(pipeline.lit.get(floor) != null and pipeline.lit.drawn(floor) == pipeline.lit.get(floor));
+-        try expectEqual(.both, pipeline.base().suns(floor));
+-    }
+-    // Which cards these are the adapter says.
+-    var slab: surface_render.Slab = undefined;
+-    try slab.init();
+-    defer slab.deinit();
+-    try expectEqual(adapter_class.current().gainsByLean(), slab.renderer.pipeline.leans);
+-}
+-
+ test "what the project's files name is made before what nobody has" {
+     var tmp = std.testing.tmpDir(.{});
+     defer tmp.cleanup();
+@@ -447,7 +390,7 @@ test "nothing else is begun while a frame makes what it needs, and one worker is
+     try expectEqual(1, pipeline.builder.ahead);
+     // When that one is made the next is given out, though a worker still looks at the project's files.
+     var places = pipeline.ahead.making.iterator(.{});
+-    pipeline.builder.waitAhead(lit_ahead.variantAt(places.next().?));
++    pipeline.builder.waitAhead(@bitCast(@as(u12, @intCast(places.next().?))));
+     lit_ahead.begin(pipeline);
+     try expectEqual(0, pipeline.builder.ahead);
+     try expect(!pipeline.ahead.look.?.job.isIdle());
+@@ -496,70 +439,6 @@ test "a run that is measured has what its frames expect made between two picture
+     try expectEqual(waited, renderer.pipeline.builder.waited_for);
+ }
+ 
+-test "a look that comes into view in the middle of a run that is measured costs none of its pictures a pipeline" {
+-    var scene: @import("measured_scene_fixture.zig").Scene = try .init();
+-    defer scene.deinit();
+-    const device = try headless.sharedDevice();
+-    var renderer: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+-    defer renderer.deinit();
+-    renderer.setAssetRoot(scene.root);
+-    renderer.pipeline.sparing = false;
+-    renderer.pipeline.leans = true;
+-    renderer.warmUp();
+-    var target: ?world_renderer.ColorTarget = null;
+-    defer if (target) |*made| made.deinit();
+-    const host = measured_frame.Host{ .world = &renderer, .overlay = null, .target = &target };
+-    const things = [_][]const u8{
+-        "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\"}}",
+-        "{\"Transform\":{\"position\":[0.3,0.5,0]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Material\":{\"double_sided\":true}}",
+-    };
+-    for (things) |thing| {
+-        _ = try scene.spawn("Thing", thing);
+-        const lean = first_use.leanOnes(&renderer.pipeline);
+-        // What is drawn through is there already, and the lean one comes after.
+-        const built = renderer.pipeline.lit.built;
+-        const first = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+-        try expectEqual(built, renderer.pipeline.lit.built);
+-        try expectEqual(lean, first_use.leanOnes(&renderer.pipeline));
+-        const second = try measured_frame.draw(host, scene.session, first_use.camera.camera(), 64, 48);
+-        try expectEqual(lean + 1, first_use.leanOnes(&renderer.pipeline));
+-        try expectEqual(first.made.pipelines, second.made.pipelines);
+-    }
+-}
+-
+-test "no time that a bench tells holds what is made between two of its pictures" {
+-    var scene: @import("measured_scene_fixture.zig").Scene = try .init();
+-    defer scene.deinit();
+-    _ = try scene.spawn("Crate", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
+-    // Nothing is there that an earlier test has made.
+-    const device = try headless.sharedDevice();
+-    pipeline_share.disable(device.device);
+-    defer pipeline_share.enable(device.device, device.instance) catch {};
+-    // A clock on which a pipeline takes a second, and nothing else any time.
+-    const Slow = struct {
+-        var ns: std.atomic.Value(i64) = .init(0);
+-
+-        fn read(_: *anyopaque) i96 {
+-            return ns.load(.monotonic);
+-        }
+-
+-        fn note(_: []const u8) void {
+-            _ = ns.fetchAdd(std.time.ns_per_s, .monotonic);
+-        }
+-    };
+-    scene.session.setPerfClock(.{ .virtual = .{ .ctx = scene.session, .read = Slow.read } });
+-    defer scene.session.setPerfClock(null);
+-    pipeline_share.before_compile = &Slow.note;
+-    defer pipeline_share.before_compile = null;
+-    const pipeline = &scene.renderer.world.pipeline;
+-    pipeline.leans = true;
+-    const result = try scene.session.ops().bench(allocator, .{ .frames = 4, .render_width = 160, .render_height = 90 });
+-    defer @import("../ops/ops.zig").Session.freeBenchResult(allocator, result);
+-    try expect(pipeline.sparing or first_use.leanOnes(pipeline) > 0);
+-    try expectEqual(0, result.worst_frame_ms);
+-    try expectEqual(0, result.render_ms_per_frame);
+-}
+-
+ test "what a worker has in hand a frame waits for, and nothing is made twice" {
+     var window: Window = undefined;
+     try window.initOn(true);
+@@ -633,42 +512,13 @@ test "the rest is made behind the frames of a live window, which ask for none of
+     try expectEqual(waited, pipeline.builder.waited_for);
+ }
+ 
+-test "a hard sun's lean pipelines are begun once the workers have had nothing else to do for a while, and after a new scene again" {
++test "a window closes while pipelines are made behind its frames" {
+     var window: Window = undefined;
+-    try window.initOn(false);
++    try window.initOn(true);
+     defer window.deinit();
+-    const pipeline = &window.slab.renderer.pipeline;
+-    _ = try window.cube("Plain", math.vec3(0.3, 0.2, 0), gray);
+-    try first_use.hold(&pipeline.builder);
+-    for (1..lit_ahead.quiet_frames) |_| try window.frame();
+-    try expectEqual(0, pipeline.builder.ahead);
+-    // Something that a frame goes without comes first, and the while begins anew once it is there.
+-    try window.slab.wear(first_use.deep(gray));
+-    try window.settle();
+-    try window.rest();
+-    try expect(pipeline.builder.busy());
+-    try expectEqual(0, pipeline.builder.ahead);
+-    pipeline.builder.finish();
+-    for (1..lit_ahead.quiet_frames) |_| try window.frame();
+-    try expectEqual(0, pipeline.builder.ahead);
+-    window.slab.renderer.warmed = .{};
+-    for (1..lit_ahead.quiet_frames) |_| try window.frame();
+-    try expectEqual(0, pipeline.builder.ahead);
+     try window.frame();
+-    try expectEqual(1, pipeline.builder.ahead);
+-}
+-
+-test "a window closes while pipelines are made behind its frames" {
+-    for ([_]bool{ true, false }) |sparing| {
+-        var window: Window = undefined;
+-        try window.initOn(sparing);
+-        defer window.deinit();
+-        // Whether a worker is done with the first of them or not.
+-        try window.frame();
+-        if (sparing) try window.frame() else try window.rest();
+-        const ahead = window.slab.renderer.pipeline.builder.ahead;
+-        try expect(if (sparing) ahead > 0 else ahead == 1);
+-    }
++    try window.frame();
++    try expect(window.slab.renderer.pipeline.builder.ahead > 0);
+ }
+ 
+ test "a screenshot by such a card is the same picture to the byte, from fewer pipelines" {
+diff --git a/src/gpu/measured_frame.zig b/src/gpu/measured_frame.zig
+index bad46352f..d1e31b03f 100644
+--- a/src/gpu/measured_frame.zig
++++ b/src/gpu/measured_frame.zig
+@@ -36,11 +36,8 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
+     };
+     if (host.target.* == null) host.target.* = try ColorTarget.create(host.world.device, width, height);
+     const target = &host.target.*.?;
+-    const outer = session.perfClock();
+-    const asked = outer.now();
+     host.world.pipeline.builder.catchUp();
+     lit_ahead.catchUp(&host.world.pipeline);
+-    const aside = outer.now() - asked;
+     const clock = session.workClock();
+     const began = clock.now();
+     const timers = &host.world.frame_clock;
+@@ -64,7 +61,6 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
+     const stats = host.world.frameStats();
+     return .{
+         .encode_ns = @intCast(@max(encoded, 0)),
+-        .aside_ns = @intCast(@max(aside, 0)),
+         .made = frame_costs.madeBy(host.world),
+         .work = host.world.work.times,
+         .gpu = timers.latest(),
+diff --git a/src/gpu/path_tracer.zig b/src/gpu/path_tracer.zig
+index df35ee09b..d175616c7 100644
+--- a/src/gpu/path_tracer.zig
++++ b/src/gpu/path_tracer.zig
+@@ -233,6 +233,9 @@ pub const PathTracer = struct {
+ 
+     /// Make `picture` and show it in `target`. Answers when it is done.
+     pub fn paint(self: *PathTracer, picture: Picture, target: Target) !void {
++        std.debug.print("PROBE paint begins\n", .{});
++        _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
++        std.debug.print("PROBE what came before it is drawn\n", .{});
+         self.longest_ns = 0;
+         const rows = bandRows(picture);
+         var first_row: u32 = 0;
+@@ -261,6 +264,7 @@ pub const PathTracer = struct {
+         const scene_group = try picture.scene.bindGroup();
+         self.makeRoom(picture.width * rows);
+         if (self.pipeline == null) self.pipeline = trace_pass.pipeline(self.device, "path_tracer", shader, "follow_paths", &.{ self.layout, picture.scene.layout }, &.{.{ .name = "TRACE_SMOOTH", .value = 1 }});
++        std.debug.print("PROBE its pipeline is made\n", .{});
+         const pixels: u64 = @as(u64, picture.width) * rows;
+         return .{
+             .pieces = .{
+@@ -342,8 +346,10 @@ pub const PathTracer = struct {
+             trace_pass.end(pass);
+             if (!submit.submitEncoderChecked(self.queue, encoder, "path_tracer")) continue;
+             // One piece at a time: a queue of them would hold up everything else.
++            std.debug.print("PROBE piece {d},{d} of {d}x{d} is sent\n", .{ frame.corner[0], frame.corner[1], frame.extent[0], frame.extent[1] });
+             _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
+             if (gpu_errors.deviceLost()) break;
++            std.debug.print("PROBE piece done\n", .{});
+             gpu_errors.madeAgain(@intCast(refused));
+             return;
+         }
+diff --git a/src/gpu/pipeline_share.zig b/src/gpu/pipeline_share.zig
+index 2114fb209..c305e621e 100644
+--- a/src/gpu/pipeline_share.zig
++++ b/src/gpu/pipeline_share.zig
+@@ -19,8 +19,7 @@
+ //!
+ //! **A pipeline is compiled outside the lock**: that takes seconds where the
+ //! driver is slow (`lit_ahead.zig`), and only who asks for that same one waits
+-//! for it. **A shader's text is parsed in the lock**, a hundredth of a second for a lit one,
+-//! on a worker too: so a frame that makes nothing must not come near the lock (`locks`).
++//! for it.
+ //!
+ //! **What reads the light that bounces has a twin that doesn't** (`Twin`): the
+ //! share knows the one from the other, and has it made before a frame asks for it.
+@@ -246,11 +245,7 @@ var devices: std.ArrayList(*Device) = .empty;
+ var kept: std.AutoHashMapUnmanaged(usize, *Object) = .empty;
+ var locked: std.atomic.Value(bool) = .init(false);
+ 
+-/// How often this thread has taken the lock, in a test.
+-pub threadlocal var locks: u64 = 0;
+-
+ fn lock() void {
+-    if (builtin.is_test) locks += 1;
+     if (!builtin.single_threaded) {
+         while (locked.swap(true, .acquire)) std.Thread.yield() catch {};
+     }
+diff --git a/src/gpu/shadow_system_tests.zig b/src/gpu/shadow_system_tests.zig
+index e5433868b..ec456aee4 100644
+--- a/src/gpu/shadow_system_tests.zig
++++ b/src/gpu/shadow_system_tests.zig
+@@ -567,32 +567,13 @@ test "what a toon pixel costs: a light's shadow is looked up only where the pict
+     const start = std.mem.find(u8, pbr, "fn shade_lights(").?;
+     const toon = pbr[start..std.mem.findPos(u8, pbr, start, "\n}\n").?];
+     const reach = std.mem.find(u8, toon, "all(radiance == vec3<f32>(0.0))") orelse return error.LightOutOfReachIsLookedUp;
+-    const reads = std.mem.find(u8, toon, "reads = use_ramp || tells > 0.0 ||") orelse return error.ShadowSideIsLookedUp;
++    const reads = std.mem.find(u8, toon, "reads = use_ramp || band > 0.0 ||") orelse return error.ShadowSideIsLookedUp;
+     const lookup = std.mem.find(u8, toon, "light_shadow_tent(").?;
+     try std.testing.expect(reach < reads and reads < lookup);
+     // Nor is the 128-byte style copied into every pixel's registers.
+     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, pbr, "style: StyleParams"));
+ }
+ 
+-test "what a lit pixel costs: what a light's own numbers say is worked out before its shadow is looked up" {
+-    // Whatever is read of a light after the lookup the lookup keeps, and there a pixel needs the most registers. A GPU runs the fewer
+-    // pixels side by side the more they need: with all of the light kept, a toon game's main pass took a tenth longer.
+-    const count = std.mem.count;
+-    const pbr = @embedFile("../shaders/pbr.wgsl");
+-    const start = std.mem.find(u8, pbr, "fn shade_lights(").?;
+-    const loop = pbr[start..std.mem.findPos(u8, pbr, start, "\n}\n").?];
+-    const lookup = std.mem.find(u8, loop, "light_shadow_tent(").?;
+-    for ([_][]const u8{ "calculate_light_pbr(", "light_direction(", "light_radiance(", "light_shadow_texel(", "toon_level(", "styles[style_index].rim.w * 0.5" }) |name| {
+-        errdefer std.debug.print("\n[lit shader] {s}) is asked after the shadow\n", .{name});
+-        try std.testing.expectEqual(@as(usize, 1), count(u8, loop[0..lookup], name));
+-        try std.testing.expectEqual(@as(usize, 0), count(u8, loop[lookup..], name));
+-    }
+-    // And the clouds before the sun's map.
+-    const tent = std.mem.find(u8, pbr, "fn light_shadow_tent(").?;
+-    const inside = pbr[tent..std.mem.findPos(u8, pbr, tent, "\n}\n").?];
+-    try std.testing.expect(std.mem.find(u8, inside, "env_cloud_shade(").? < std.mem.find(u8, inside, "sample_sun_shadow_tent(").?);
+-}
+-
+ test "what a lit shader costs to compile: one copy of the shadow lookup, and one of the atlas in it" {
+     // Every call is a copy, and Direct3D 12's FXC pays more than in proportion:
+     // with a lookup each for toon and plain, a copy of the atlas for each size of
+diff --git a/src/gpu/swapchain_release_tests.zig b/src/gpu/swapchain_release_tests.zig
+index dd881a13b..ffb4a4395 100644
+--- a/src/gpu/swapchain_release_tests.zig
++++ b/src/gpu/swapchain_release_tests.zig
+@@ -60,27 +60,6 @@ test "a frame that never presents gives its image back when the next one is take
+     try guard.expectFlat("ten abandoned frames and one presented");
+ }
+ 
+-test "a surface at its own size is left alone while the graphics card is busy, and set up anew once an idle card gives it nothing for `patience` frames" {
+-    if (comptime @import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
+-    sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
+-    defer sdl3.quit(.{ .video = true });
+-    const handle = sdl3.video.Window.init("zigame busy card test", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
+-    defer handle.deinit();
+-    var window = window_sdl3.Window{ .handle = handle };
+-    var gpu = device_mod.GpuDevice.init(&window) catch return error.SkipZigTest;
+-    defer gpu.deinit();
+-    const patience = device_mod.GpuDevice.patience;
+-    // `resize` forgets the frames without an image when it sets the surface up, and only then.
+-    gpu.timeouts = patience;
+-    gpu.resize(gpu.width, gpu.height);
+-    try std.testing.expectEqual(patience, gpu.timeouts);
+-    gpu.resize(gpu.width + 1, gpu.height);
+-    try std.testing.expectEqual(0, gpu.timeouts);
+-    gpu.timeouts = patience + 1;
+-    gpu.resize(gpu.width, gpu.height);
+-    try std.testing.expectEqual(0, gpu.timeouts);
+-}
+-
+ test "macOS: a window nobody can see is never asked for a texture, so wgpu-native's per-acquire leak never starts" {
+     // wgpu-native's Metal backend leaves one texture object alive for every
+     // `Occluded` acquire (an Apple M5, 2026-11-11: +30 over 30 frames of this
+diff --git a/src/gpu/world_renderer.zig b/src/gpu/world_renderer.zig
+index 14b3d6e62..ae527d1c6 100644
+--- a/src/gpu/world_renderer.zig
++++ b/src/gpu/world_renderer.zig
+@@ -1044,7 +1044,7 @@ pub const WorldRenderer = struct {
+             .environment_maps = environment_maps_mod.EnvironmentMaps.init(allocator, device, queue),
+             .crowd_draw = crowd_draw_mod.CrowdDraw.init(allocator, device, queue),
+             .hiding = .init(device, queue),
+-            .bounced = .{ .behind = .{ .since = began, .kept = pipeline_share.isKept(device) } },
++            .bounced = .{ .behind = .{ .since = began } },
+         };
+     }
+ 
+@@ -1396,7 +1396,6 @@ pub const WorldRenderer = struct {
+             self.pipeline.builder.begin(self.allocator, self.assets.loading == .background or (self.work.clock != null and !self.readback));
+             lit_ahead.begin(&self.pipeline);
+             self.pipeline.watched = lit_ahead.possible and self.assets.loading == .background and !self.measured and !self.readback;
+-            self.pipeline.measured = self.measured;
+             self.pipeline.surfaced.waits = self.pipeline.sparing and !self.measured;
+             // Paths go to what is around by themselves.
+             if (!self.startsPaths()) try self.captureProbes(world, time, settings);
+diff --git a/src/gpu/world_warmup.zig b/src/gpu/world_warmup.zig
+index 0e19da102..bb801fefc 100644
+--- a/src/gpu/world_warmup.zig
++++ b/src/gpu/world_warmup.zig
+@@ -84,12 +84,7 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
+     const has_size = sun.penumbraPerMetre() > 0;
+     self.pipeline.soft_sun = has_size and !self.frame_rate.levelOf(settings).hardSun();
+     if (has_size) _ = self.pipeline.sun_blocks.warmUp(sun.sunMeets(world_lighting.sunMapSize(world)));
+-    if (!seen) {
+-        self.pipeline.new_scene = true;
+-        // What the scene before was drawn through may never be asked for again.
+-        if (self.pipeline.hasLean()) self.pipeline.ahead.expected = .empty;
+-        self.pipeline.ahead.quiet = 0;
+-    }
++    if (!seen) self.pipeline.new_scene = true;
+ 
+     // All of it is asked for before any of it is waited for.
+     builder.gathers = true;
+diff --git a/src/gpu/world_water.zig b/src/gpu/world_water.zig
+index a246f831c..ea2d7e115 100644
+--- a/src/gpu/world_water.zig
++++ b/src/gpu/world_water.zig
+@@ -142,7 +142,7 @@ pub fn isReady(self: *WorldRenderer, water: *const components.Water, surface: ?*
+     // It comes over what stood in for it, which is to be blended by then.
+     if (!isOnItsWay(self, surface) or !surface.?.coming.getPtrConst(.over).solid) return true;
+     const blended = standInOf(owner, hdr, false);
+-    if (owner.lit.drawn(blended) != null) return true;
++    if (owner.lit.standing(blended) != null) return true;
+     lit_ahead.expect(owner, blended);
+     return false;
+ }
+diff --git a/src/harness/perf.zig b/src/harness/perf.zig
+index 6c16ab9cd..31de0e15d 100644
+--- a/src/harness/perf.zig
++++ b/src/harness/perf.zig
+@@ -209,9 +209,6 @@ pub const RenderStats = struct {
+     /// from `Session.workClock`. Null: it never waits (a window), so `ns` is
+     /// all of it.
+     encode_ns: ?u64 = null,
+-    /// What the host made for later pictures before it began this one (`gpu/lit_ahead.zig`), on `Session.perfClock`:
+-    /// whoever times the whole call takes it off, since in a game it is made beside the frames.
+-    aside_ns: u64 = 0,
+     /// Draw commands the renderer issued for the scene: one per mesh draw, one
+     /// per sprite run and one per particle emitter run (shadow and
+     /// post-processing passes are not counted).
+diff --git a/src/ops/bench_ops.zig b/src/ops/bench_ops.zig
+index 3cd9c2ac5..7d11a10eb 100644
+--- a/src/ops/bench_ops.zig
++++ b/src/ops/bench_ops.zig
+@@ -509,7 +509,7 @@ fn benchRender(self: *Session, width: u32, height: u32) api.Error!struct { cpu_n
+         return opsFail("bench: render", @errorName(err), error.RenderFailed);
+     };
+     const elapsed = clock.now() - started;
+-    stats.ns = @as(u64, @intCast(@max(elapsed, 0))) -| stats.aside_ns;
++    stats.ns = if (elapsed > 0) @intCast(elapsed) else 0;
+     self.noteRender(stats);
+     return .{ .cpu_ns = stats.encode_ns orelse stats.ns, .gpu_ns = if (stats.gpu) |timed| timed.span_ns else null };
+ }
+diff --git a/src/ops/frame_trial.zig b/src/ops/frame_trial.zig
+index 2e3204648..467854677 100644
+--- a/src/ops/frame_trial.zig
++++ b/src/ops/frame_trial.zig
+@@ -179,7 +179,7 @@ fn draw(stage: *const Stage) anyerror!Cost {
+     _ = try stage.renderer.renderFrame(stage.session, stage.width, stage.height);
+     const began = clock.now();
+     const stats = try stage.renderer.renderFrame(stage.session, stage.width, stage.height);
+-    const waited = @as(f64, @floatFromInt(clock.now() - began)) - @as(f64, @floatFromInt((stats.encode_ns orelse 0) + stats.aside_ns));
++    const waited = @as(f64, @floatFromInt(clock.now() - began)) - @as(f64, @floatFromInt(stats.encode_ns orelse 0));
+     const unsplit = Cost{ .lit_ns = waited, .own_ns = waited };
+     const frame = stats.gpu orelse return unsplit;
+     var cost = Cost{};
+diff --git a/src/ops/replay_engine_tests.zig b/src/ops/replay_engine_tests.zig
+index ceac6b3fe..316d4b464 100644
+--- a/src/ops/replay_engine_tests.zig
++++ b/src/ops/replay_engine_tests.zig
+@@ -10,7 +10,6 @@ const replay_engine = @import("replay_engine.zig");
+ const harness = @import("../harness/harness.zig");
+ const events = @import("../harness/events.zig");
+ const play = @import("upgrade_ops_play.zig");
+-const Patience = @import("../harness/patience.zig").Patience;
+ const engine_start = @import("../package/engine_store_start.zig");
+ const store_testing = @import("../package/engine_store_testing.zig");
+ const Game = @import("save_on_load_tests.zig").Game;
+@@ -41,12 +40,13 @@ pub const Old = struct {
+     /// What its environment says of the project's trust and of who plays.
+     trust: ?[]const u8 = null,
+     plays_itself: ?[]const u8 = null,
+-    /// It plays until this is true, or it is stopped, which closing the session does too. However long that takes: a test on a slow machine
+-    /// counts frames meanwhile.
++    /// It plays until this is true, or it is stopped; at most `longest_ms`.
+     hold: ?*std.atomic.Value(bool) = null,
+     playing: std.atomic.Value(bool) = .init(false),
+     stopped: std.atomic.Value(bool) = .init(false),
+ 
++    const longest_ms = 3000;
++
+     fn runner(self: *Old) play.Runner {
+         return .{ .context = self, .runFn = run };
+     }
+@@ -58,9 +58,8 @@ pub const Old = struct {
+         _ = self.calls.fetchAdd(1, .acq_rel);
+         if (self.hold) |go_on| {
+             self.playing.store(true, .release);
+-            var patience: Patience = .start(io, "the old version to be let go");
+-            while (!go_on.load(.acquire)) {
+-                _ = patience.due();
++            var waited: usize = 0;
++            while (!go_on.load(.acquire) and waited < longest_ms) : (waited += 1) {
+                 if (stop) |flag| if (flag.load(.acquire)) {
+                     self.stopped.store(true, .release);
+                     return .{ .ok = false, .problem = "stopped" };
+diff --git a/src/runtime/standalone.zig b/src/runtime/standalone.zig
+index f145eb400..cda23a87c 100644
+--- a/src/runtime/standalone.zig
++++ b/src/runtime/standalone.zig
+@@ -443,7 +443,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
+         session.photos.camera = null;
+         session.photos.desktop = null;
+     }
+-    defer if (endsLater(session, &graphics.renderer, gpu.waitsForCard())) window.hide();
++    defer if (endsLater(session, &graphics.renderer)) window.hide();
+     // A recording is shown as a still picture has it, however long that takes.
+     if (options.watch != null) graphics.renderer.bounced.behind.patience = null;
+     if (has_models) lit_ahead.expectModels(&graphics.renderer.pipeline);
+@@ -975,14 +975,13 @@ pub const Halted = struct {
+     }
+ };
+ 
+-/// Whether the end of a run waits: for pipelines that are being made behind the
+-/// frames, each for seconds on a card whose driver is slow, or for a graphics
+-/// card that is busy (`GpuDevice.waitsForCard`). Not in front of a
++/// Whether the end of a run waits for pipelines that are being made behind the
++/// frames, each for seconds on a card whose driver is slow. Not in front of a
+ /// player, who has closed the game: its sound ends here and it leaves its match,
+ /// its window is the caller's to hide.
+-pub fn endsLater(session: *Session, renderer: *const world_renderer.WorldRenderer, card_busy: bool) bool {
++pub fn endsLater(session: *Session, renderer: *const world_renderer.WorldRenderer) bool {
+     const builder = &renderer.pipeline.builder;
+-    if (!card_busy and builder.inHand() == 0 and !builder.busy() and !renderer.bounced.behind.isAtWork()) return false;
++    if (builder.inHand() == 0 and !builder.busy() and !renderer.bounced.behind.isAtWork()) return false;
+     audio_ops.stopAudio(session);
+     session.netLeave();
+     return true;
+diff --git a/src/runtime/standalone_surface_tests.zig b/src/runtime/standalone_surface_tests.zig
+index a82b53b71..0677c603a 100644
+--- a/src/runtime/standalone_surface_tests.zig
++++ b/src/runtime/standalone_surface_tests.zig
+@@ -404,19 +404,14 @@ test "a game that is closed while pipelines are still made is silent at once, an
+     try game.session.ops().playSound(.{ .clip = "assets/coin.wav" });
+     const playing = sound.oneShotCount();
+     try expect(playing > 0);
+-    try expect(!standalone.endsLater(game.session, &graphics.renderer, false));
++    try expect(!standalone.endsLater(game.session, &graphics.renderer));
+     try std.testing.expectEqual(playing, sound.oneShotCount());
+-    // A busy graphics card alone is enough: the window goes, and its sound with it.
+-    try expect(standalone.endsLater(game.session, &graphics.renderer, true));
+-    try std.testing.expectEqual(0, sound.oneShotCount());
+-    try game.session.ops().playSound(.{ .clip = "assets/coin.wav" });
+-    try expect(sound.oneShotCount() > 0);
+ 
+     // The workers are given something, and are never done with it.
+     try first_use.hold(&made.builder);
+     made.builder.begin(allocator, true);
+     try expect(made.builder.sendAhead(.{ .base = made.base(), .module = null, .variant = .{ .toon = true } }));
+-    try expect(standalone.endsLater(game.session, &graphics.renderer, false));
++    try expect(standalone.endsLater(game.session, &graphics.renderer));
+     try std.testing.expectEqual(0, sound.oneShotCount());
+ }
+ 
+@@ -473,7 +468,7 @@ test "a match hears of a game whose frame waits for the driver, and a game that
+     try first_use.hold(&made.builder);
+     made.builder.begin(allocator, true);
+     try expect(made.builder.sendAhead(.{ .base = made.base(), .module = null, .variant = .{ .toon = true } }));
+-    try expect(standalone.endsLater(game.session, &graphics.renderer, false));
++    try expect(standalone.endsLater(game.session, &graphics.renderer));
+     try expect(game.session.net_live == null);
+     network.advance(16);
+     try other.update(now_ms);
+diff --git a/src/shaders/light_picture.wgsl b/src/shaders/light_picture.wgsl
+index 354e3a4f3..631d3c80b 100644
+--- a/src/shaders/light_picture.wgsl
++++ b/src/shaders/light_picture.wgsl
+@@ -819,13 +819,6 @@ const PROBE_FAR_PROBES: vec2<f32> = vec2<f32>(512.0, 33.0);
+ // How many of its rays a place keeps that nothing glowing was close to, once a light beside it leaps: they know the light of before, and with all
+ // of them the wall under the roof over a sign was too dark for half a second after it came on. With none it came back in patches where it blinks.
+ const PROBE_FAR_KEPT: f32 = 24.0;
+-// Of how much of a place beside something that glows its memory has to have been in sight to count in full. What was beyond an edge was brighter.
+-const PROBE_FAR_IN_SIGHT: f32 = 0.95;
+-// And how many rays a place knows at most then of which half was in sight, and the more of it was the more.
+-const PROBE_FAR_HALF_SEEN: f32 = 6.0;
+-// Seen more aslant than this, as the cosine to what it faces, each texel of a wall there counts by where it is alone. ⚠ Not one seen from the front, as the
+-// jamb of a door down a corridor: a texel of it is centimetres wide, and without how many rays each has its light was in bands.
+-const PROBE_FAR_ASLANT: f32 = 0.8;
+ // Outdoors by how many metres smaller the part of a surface gets that a place has its light from: at so many all of it is new. That is
+ // the ground more than a wall, and in a small picture more than in a large one: a wall in the shade needs what it knows on the way too.
+ const PROBE_FAR_SMALLER: f32 = 0.15;
+@@ -957,105 +950,31 @@ struct ProbeFarBefore {
+     counts: f32,
+ };
+ 
+-// How much one of the picture before is of the surface through `there`.
+-fn probe_far_belongs(cell: vec2<i32>, there: vec3<f32>, faces: vec3<f32>) -> f32 {
+-    if (any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(textureDimensions(probe_far_known_before)))) {
+-        return 0.0;
+-    }
+-    let line = textureLoad(probe_far_known_before, cell, 0).x;
+-    // In a row with the floor behind a door is the foot of the wall beside it, a few centimetres above its plane.
+-    if (line <= 0.0 || !probe_far_alike(textureLoad(probe_far_tests_before, cell, 0).y, faces)) {
+-        return 0.0;
+-    }
+-    return probe_far_along(dot(probe_far_was(cell, line) - there, faces), length(there));
+-}
+-
+ // The one left or right (`side` 0 or 1) of `x` in that row, for the surface through `there`.
+ fn probe_far_before(x: f32, row: i32, side: i32, there: vec3<f32>, faces: vec3<f32>) -> ProbeFarBefore {
+-    let across = select(x, (x - f32(row & 1)) * 0.5, probe_far_view.before.screen.z > 0.5);
++    let screen = probe_far_view.before.screen;
++    let across = select(x, (x - f32(row & 1)) * 0.5, screen.z > 0.5);
+     let cell = vec2<i32>(i32(floor(across)) + side, row);
+-    return ProbeFarBefore(cell, saturate(1.0 - abs(across - f32(cell.x))) * probe_far_belongs(cell, there, faces));
+-}
+-
+-// So many rays a place beside something that glows knows then, by those it has its light from (`sure`, of which in the sum over them `unsure` is the
+-// part that each leaves open): as sure as the one that knows least lets it be, and where only `shown` of it was in sight of no more than so many. ⚠ That not where
+-// the light only goes on from the picture before (`cs_probe_far_pick`), nor where the surface ends on both sides (no part of it `beyond` the two texels the
+-// place lies between): half of something a texel across is out of sight in every picture, and the lit edge of something far away fell into light and dark
+-// pieces. ⚠ And it is a limit, never so much less each time: a strip two texels wide knew nothing any more after a few pictures.
+-fn probe_far_sure(sure: f32, unsure: f32, shown: f32, beyond: f32, gathers: bool) -> f32 {
+-    let sight = min(shown / PROBE_FAR_IN_SIGHT, 1.0);
+-    let most = PROBE_FAR_HALF_SEEN * sight / max(1.0 - sight, 1.0e-5);
+-    return min(sure / max(unsure, 1.0e-6), select(1.0e6, most, gathers && beyond > 0.5));
+-}
+-
+-// `probe_far_remembered` for a wall beside something that glows. One sees it aslant, and from side to side one texel of it is decimetres from the next:
+-// so here the two rows it lies between, and four in each of them. ⚠ With two the glow got wider in every picture while one ran, for between two of them
+-// it is never as light as halfway from one to the other: a metre from a torch a wall went from 173 to 220 of 255, and came back a second later.
+-// One seen from the front (`PROBE_FAR_ASLANT`) is mixed of two, each by how many rays it has. ⚠ Here and not as everything else is: where neighbours went
+-// two ways a graphics card took both, for nearly twice as much.
+-fn probe_far_remembered_aside(seen: vec2<f32>, there: vec3<f32>, faces: vec3<f32>, anew: bool, gathers: bool) -> vec4<f32> {
+-    let first = i32(floor(seen.y));
+-    let below = seen.y - f32(first);
+-    let aslant = abs(dot(there, faces)) < PROBE_FAR_ASLANT * length(there);
+-    var of_two = vec4<f32>(0.0);
+-    var unsure = 0.0;
+-    var of_four = vec3<f32>(0.0);
+-    var fewest = 1.0;
+-    var beyond = 0.0;
+-    var shown = vec2<f32>(0.0);
+-    for (var row = first; row < first + 2; row++) {
+-        let share = select(1.0 - below, below, row > first);
+-        let across = select(seen.x, (seen.x - f32(row & 1)) * 0.5, probe_far_view.before.screen.z > 0.5);
+-        let on = across - floor(across);
+-        let off = 1.0 - on;
+-        let plain = vec4<f32>(0.0, off, on, 0.0);
+-        let level = vec4<f32>(0.0, off * off * (1.0 + 2.0 * on), on * on * (1.0 + 2.0 * off), 0.0);
+-        let slope = vec4<f32>(0.0, 0.0, on * off * off, -on * on * off);
+-        var last = vec3<f32>(0.0);
+-        var rose = vec3<f32>(0.0);
+-        for (var side = 0; side < 4; side++) {
+-            let cell = vec2<i32>(i32(floor(across)) + side - 1, row);
+-            let belongs = probe_far_belongs(cell, there, faces);
+-            var light = vec3<f32>(0.0);
+-            var counts = 0.0;
+-            if (belongs > 0.0) {
+-                let was = textureLoad(probe_far_lit_before, cell, 0);
+-                let rays = select(abs(was.w), max(was.w, min(-was.w, PROBE_FAR_KEPT)), anew);
+-                let part = select(rays, min(rays, 1.0), aslant);
+-                let weighs = belongs * plain[side] * share;
+-                of_two += vec4<f32>(was.rgb, 1.0) * (weighs * part);
+-                unsure += weighs * part / max(rays, 1.0e-6);
+-                let shows = belongs * plain[side] * part;
+-                shown += select(vec2<f32>(shows, 0.0), vec2<f32>(0.0, shows), row > first);
+-                light = was.rgb;
+-                counts = belongs * part;
+-            }
+-            fewest = min(fewest, counts);
+-            beyond = max(beyond, select(belongs, 0.0, side == 1 || side == 2));
+-            let rises = light - last;
+-            let steep = select(vec3<f32>(0.0), 2.0 * rose * rises / (rose + rises), rose * rises > vec3<f32>(0.0));
+-            of_four += (light * level[side] + steep * slope[side]) * share;
+-            rose = select(rises, vec3<f32>(0.0), side == 0);
+-            last = light;
++    var before = ProbeFarBefore(cell, 0.0);
++    if (all(cell >= vec2<i32>(0)) && all(cell < vec2<i32>(textureDimensions(probe_far_known_before)))) {
++        let line = textureLoad(probe_far_known_before, cell, 0).x;
++        // In a row with the floor behind a door is the foot of the wall beside it, a few centimetres above its plane.
++        if (line > 0.0 && probe_far_alike(textureLoad(probe_far_tests_before, cell, 0).y, faces)) {
++            let was = probe_far_was(cell, line);
++            before.counts = saturate(1.0 - abs(across - f32(cell.x))) * probe_far_along(dot(was - there, faces), length(there));
+         }
+     }
+-    // What is a texel high, as a step or the front of a shelf, lies in one of the two rows alone: as far as that one shows it it was in sight. ⚠ Not the
+-    // better of two that both show some: at `low` they don't lie below each other, and the strip that a pillar uncovers was too light again.
+-    let sight = select(of_two.w, max(shown.x, shown.y), min(shown.x, shown.y) <= 0.0);
+-    return vec4<f32>(select(of_two.rgb / max(of_two.w, 1.0e-6), max(of_four, vec3<f32>(0.0)), aslant && fewest >= 0.9), probe_far_sure(of_two.w, unsure, sight, beyond, aslant && gathers));
++    return before;
+ }
+ 
+ // The light a place had in the picture before, and .w of how many rays that is: no more than `PROBE_FAR_KEPT` with `anew`, where nothing that
+-// glows was close to it then. `glows` where something that does is close, and `gathers` where the light is put together anew with that, turn or not.
+-fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, glows: bool, anew: bool, gathers: bool) -> vec4<f32> {
++// glows was close to it then.
++fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, anew: bool) -> vec4<f32> {
+     let there = place + probe_far_view.moved.xyz;
+     let seen = probe_far_seen(there);
+     if (seen.z <= 0.0) {
+         return vec4<f32>(0.0);
+     }
+-    if (glows && abs(faces.y) < 0.5) {
+-        return probe_far_remembered_aside(seen.xy, there, faces, anew, gathers);
+-    }
+     // Far away one row of a floor is metres behind the next, and while one walks, turns or looks up a place lies between two of
+     // them in every picture. Mixed of those two each time its light ran on from row to row, and the floor behind a door took on
+     // that before it. So the row on either side of them counts too, where all eight show the surface: between two rows the light
+@@ -1068,10 +987,8 @@ fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, glows: bool, anew: b
+     let slope = vec4<f32>(0.0, 0.0, on * off * off, -on * on * off);
+     var of_two = vec4<f32>(0.0);
+     var weights = 0.0;
+-    var unsure = 0.0;
+     var of_four = vec3<f32>(0.0);
+     var fewest = 1.0;
+-    var beyond = 0.0;
+     var last = vec3<f32>(0.0);
+     var rose = vec3<f32>(0.0);
+     for (var row = 0; row < 4; row++) {
+@@ -1081,15 +998,8 @@ fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, glows: bool, anew: b
+             let before = probe_far_before(seen.x, first + row - 1, side, there, faces);
+             if (before.counts > 0.0) {
+                 let was = textureLoad(probe_far_lit_before, before.cell, 0);
+-                let rays = select(abs(was.w), max(was.w, min(-was.w, PROBE_FAR_KEPT)), anew);
+-                // ⚠ Close to something that glows each counts by where it is alone. By its rays as well a strip of wall beside a torch that a pillar had just
+-                // uncovered, and which knew few, was given its brighter neighbour's light anew in every picture: it was 80 of 255 too light. What has less
+-                // than one ray knows its light from other surfaces, and counts as much less.
+-                let part = select(rays, min(rays, 1.0), glows);
+-                held += before.counts * vec4<f32>(was.rgb, 1.0) * part;
+-                unsure += before.counts * plain[row] * part / max(rays, 1.0e-6);
++                held += before.counts * vec4<f32>(was.rgb, 1.0) * select(abs(was.w), max(was.w, min(-was.w, PROBE_FAR_KEPT)), anew);
+                 counts += before.counts;
+-                beyond = max(beyond, f32(row == 0 || row == 3));
+             }
+         }
+         of_two += held * plain[row];
+@@ -1103,10 +1013,7 @@ fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, glows: bool, anew: b
+         rose = select(rises, vec3<f32>(0.0), row == 0);
+         last = light;
+     }
+-    var rays = of_two.w / max(weights, 1.0e-6);
+-    if (glows) {
+-        rays = probe_far_sure(of_two.w, unsure, of_two.w, beyond, gathers);
+-    }
++    let rays = of_two.w / max(weights, 1.0e-6);
+     return vec4<f32>(select(of_two.rgb / max(of_two.w, 1.0e-6), max(of_four, vec3<f32>(0.0)), fewest >= 0.9), rays);
+ }
+ 
+@@ -1430,7 +1337,7 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
+     var knows = false;
+     if (over && asks && knew.weights > 0.0) {
+         let glows = is_close || is_leapt;
+-        let lit = probe_far_remembered(place, own.faces, glows, glows && probe_far_leapt(place), false);
++        let lit = probe_far_remembered(place, own.faces, glows && probe_far_leapt(place));
+         knows = lit.w > 0.0;
+         let age = probe_far_age(place, own.faces, own.line, reach * mix(1.0, PROBE_FAR_WIDER, probe_far_open(sky, own.faces)), probe_far_within(kind) || probe_far_is_close(kind));
+         let goes_on = probe_far_rounded(vec4<f32>(lit.rgb, lit.w * (1.0 - select(max(age.newest, age.comes), 0.0, glows))), cell, probe_far_view.now.x);
+@@ -1666,7 +1573,7 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
+     let within = probe_far_within(first.x);
+     let due_every = (due_since & 0xffffu) * (1u + (probe_far_share_of(first.x, probe_far[0].z, probe_far[0].w) << 16u));
+     // What was close to nothing that glows knows the light of before, and a light beside it has just leapt.
+-    let known = probe_far_remembered(place, own.faces, glows, has_leapt && glows, true);
++    let known = probe_far_remembered(place, own.faces, has_leapt && glows);
+     let due = due_every & 0xffffu;
+     let every = due_every >> 16u;
+     // Two rays of one picture may meet the same small thing, and the second got past what holds the first back: the ground far down
+@@ -1840,11 +1747,7 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
+     let is_near = !probe_far_on(cell, place, own.faces) || mine.w < PROBE_FAR_ENOUGH;
+     // Seen from indoors what hasn't is asked as far around as the others.
+     let keeps_near = is_near && !within;
+-    // Beside something that glows those right beside it where it is too narrow for that, as what shows between two posts: nobody else would answer for the
+-    // few rays it has, and single rows of a garage were up to 60 of 255 too dark for a picture.
+-    let narrow = is_close && keeps_near && !(cell.x >= 3 && probe_far_on(cell - vec2<i32>(3, 0), place, own.faces))
+-        && !(cell.x + 3 < sides.x && probe_far_on(cell + vec2<i32>(3, 0), place, own.faces));
+-    let step = select(i32(round(select(mix(PROBE_FAR_APART.x, PROBE_FAR_APART.y, open), 3.0, keeps_near))), 1, narrow);
++    let step = i32(round(select(mix(PROBE_FAR_APART.x, PROBE_FAR_APART.y, open), 3.0, keeps_near)));
+     let heard = reach * select(mix(PROBE_FAR_HEARD.x, PROBE_FAR_HEARD.y, open), 1.0, keeps_near);
+     for (var turn = 0; turn < turns; turn += 2) {
+         let by = vec2<i32>(turn % 5, turn / 5) - 2;
+@@ -1916,14 +1819,6 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
+         let count = max(rays, min(rays * PROBE_FAR_WITHIN_COUNTS.x, PROBE_FAR_WITHIN_COUNTS.y));
+         enough = count * (times - 1.0 - log(times)) / PROBE_FAR_WITHIN_CHANCE;
+     }
+-    // ⚠ Beside something that glows the first ray counts in full: what the probes have is several times too much there, and the wall that a pillar uncovered
+-    // beside a torch began with it. ⚠ Not where the surface is narrow: an edge a texel wide is lost and found again in every picture of a turn, and one ray
+-    // that found little made it dark. And what is lighter than they say is believed at once anywhere, also where it is only known from beside it: in a lit
+-    // garage they have far too little, and every second row that a post uncovered was dark, by up to 129 of 255. Not of other surfaces, which count a
+-    // little (`PROBE_FAR_OTHERS`) and have another light.
+-    if (is_close) {
+-        enough = max(enough, select(select(rays, 0.0, narrow), smoothstep(0.1, 0.5, counted), times >= 1.0));
+-    }
+     let share = told.takes.x * of_its_own * saturate(enough);
+     // And from one to the other by how many times as light, not by how much: of what is a thousand times too light a tenth is
+     // still a hundred times.
+diff --git a/src/shaders/pbr.wgsl b/src/shaders/pbr.wgsl
+index 06e8f73ea..6feb9b4f3 100644
+--- a/src/shaders/pbr.wgsl
++++ b/src/shaders/pbr.wgsl
+@@ -553,16 +553,17 @@ fn shadow_atlas_map(entry: i32, latest: bool, spot: bool, world_pos: vec3<f32>,
+ fn shadow_atlas_lit(entry: i32, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
+     let blend = shadow_atlas.lights[entry].position_blend.w;
+     let sizes = select(1u, 2u, blend < 1.0);
+-    var lit: f32 = 1.0;
++    var now: f32 = 1.0;
++    var before: f32 = 1.0;
+     for (var i: u32 = 0u; i < sizes; i = i + 1u) {
+-        let here = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
++        let lit = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
+         if (i == 0u) {
+-            lit = here;
++            now = lit;
+         } else {
+-            lit = mix(here, lit, blend);
++            before = lit;
+         }
+     }
+-    return lit;
++    return select(mix(before, now, blend), now, blend >= 1.0);
+ }
+ 
+ // ─── PBR BRDF Functions ─────────────────────────────────────────────────────
+@@ -725,11 +726,6 @@ fn light_shadow(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, normal: v
+ 
+ /// `light_shadow` with the sun's and spots' tent reach given (`SHADOW_TENT_*`).
+ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>, receives_shadows: bool, tent: i32) -> f32 {
+-    // The clouds stand before every sun, whether or not it has a map. Asked first: after it, the lookup would keep the sun's way for them.
+-    var clouds: f32 = 1.0;
+-    if (env.clouds_cover.w > 0.0 && receives_shadows && u32(light.direction_kind.w) == 0u) {
+-        clouds = env_cloud_shade(world_pos, -normalize(light.direction_kind.xyz));
+-    }
+     var shadow_factor: f32 = 1.0;
+     if (receives_shadows && light.params.z > 0.5) {
+         let kind = u32(light.direction_kind.w);
+@@ -762,7 +758,11 @@ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, norm
+             }
+         }
+     }
+-    return shadow_factor * clouds;
++    // The clouds stand before every sun, whether or not it has a map.
++    if (env.clouds_cover.w > 0.0 && receives_shadows && u32(light.direction_kind.w) == 0u) {
++        shadow_factor = shadow_factor * env_cloud_shade(world_pos, -normalize(light.direction_kind.xyz));
++    }
++    return shadow_factor;
+ }
+ 
+ // ─── Cluster Lookup ─────────────────────────────────────────────────────────
+@@ -1545,8 +1545,9 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
+     // Unlit: the authored colour and nothing else. No lighting, no tone
+     // mapping, no shadow lookups — the caller decides how (or whether) to
+     // clamp/encode it.
++    let fog = fog_factor(in.world_position);
+     if (in.unlit > 0.5) {
+-        return Shaded(albedo + emissive, alpha, true, fog_factor(in.world_position));
++        return Shaded(albedo + emissive, alpha, true, fog);
+     }
+ 
+     var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
+@@ -1598,8 +1599,7 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
+     // a strength above 1 then survives the curve and reads as a glow.
+     color += emissive;
+ 
+-    // Known only now: before the lights they would keep it.
+-    return Shaded(color, alpha, false, fog_factor(in.world_position));
++    return Shaded(color, alpha, false, fog);
+ }
+ 
+ // ─── Toon shading (docs/RENDERING.md -> "Toon shading") ──────────────────────
+@@ -1885,6 +1885,7 @@ fn shade_lights(
+     var lit_max: f32 = 0.0;
+     var use_ramp = false;
+     var face = false;
++    var dot_size: f32 = 0.0;
+     var gloss: f32 = 0.0;
+     var paints_dot = false;
+     // The rim light: a band along the silhouette, brighter on the lit side.
+@@ -1896,8 +1897,9 @@ fn shade_lights(
+             // The map of the face says where it shades itself, so the sun's has to leave it alone: with 1.0's bias it does.
+             sun_shades_itself = true;
+         }
++        dot_size = styles[style_index].rim.w;
+         gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
+-        paints_dot = styles[style_index].rim.w > 0.0 && gloss > 0.0;
++        paints_dot = dot_size > 0.0 && gloss > 0.0;
+         let rim_width = styles[style_index].shadow_tint.w;
+         if (rim_width > 0.0) {
+             let edge = 1.0 - rim_width;
+@@ -1912,19 +1914,13 @@ fn shade_lights(
+         let around = min(unpack2x16float(toon_told.w & 0xffffu).x + own * unpack4x8unorm(toon_told.w).z, HALF_MOST);
+         told_rest = (pack2x16float(vec2<f32>(around, 0.0)) & 0xffffu) | (toon_told.w & 0xffff0000u);
+     }
+-    // ⚠ All that a light's own numbers say is worked out before its shadow is looked up: whatever is read of it after that, the lookup
+-    // keeps, and there every pixel needs the most registers (docs/RENDERING.md -> "What a lit pixel costs").
+     for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
+         let light_idx = cluster_light_indices[cluster.offset + i];
+         let light = lights[light_idx];
+         var light_dir: vec3<f32>;
+-        // For a plain surface all that the light gives it.
+         var radiance: vec3<f32>;
+-        // And for a toon one: where the light stands in its ramp, or else its band; how much of its painted dot lies here; how many of
+-        // the map's texels one pixel spans.
+-        var tells: f32 = 0.0;
+-        var painted: f32 = 0.0;
+-        var texels: f32 = 0.0;
++        var half_lambert: f32 = 0.0;
++        var band: f32 = 0.0;
+         var reads = true;
+         if (toon) {
+             light_dir = light_direction(light, in.world_position);
+@@ -1936,13 +1932,12 @@ fn shade_lights(
+             }
+             // Half-Lambert: 0 facing away, 0.5 at the terminator, 1 facing the
+             // light — or the face map's answer for this light's angle.
+-            var half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
++            half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
+             if (face) {
+                 half_lambert = face_light(style_index, light_dir, in.uv.xy);
+             }
+-            tells = half_lambert;
+             if (!use_ramp) {
+-                tells = toon_level(style_index, half_lambert);
++                band = toon_level(style_index, half_lambert);
+             }
+             // The bands step the light's angle; a cast shadow is its own crisp
+             // edge laid over them (`toon_shadow`), so the bands never threshold
+@@ -1951,27 +1946,7 @@ fn shade_lights(
+             // Looking it up is most of what a light costs, so only where something
+             // below reads it: on the shadow side of a hard-stepped surface the
+             // band is 0 whatever the map says.
+-            reads = use_ramp || tells > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+-            // The stylized specular: a painted dot where the half vector nears the
+-            // normal, its size the share of the lobe painted, its edge as hard as
+-            // asked — only on the lit side, and only on a glossy surface: grass,
+-            // rock and fur carry none.
+-            if (paints_dot) {
+-                let half_dir = normalize(view_dir + light_dir);
+-                let n_dot_h = max(dot(normal, half_dir), 0.0);
+-                let edge = 1.0 - styles[style_index].rim.w * 0.5;
+-                let soft = mix(0.15, 0.002, styles[style_index].specular.x);
+-                painted = smoothstep(edge - soft, edge + soft, n_dot_h) * smoothstep(TOON_DOT_FROM, 0.6, half_lambert);
+-            }
+-            if (reads) {
+-                let middle = unpack2x16float(pixel_sides.y);
+-                let side_x = vec3<f32>(unpack2x16float(pixel_sides.x), middle.x);
+-                let side_y = vec3<f32>(middle.y, unpack2x16float(pixel_sides.z));
+-                texels = shadow_texels_per_pixel(side_x, side_y, light_dir, light_shadow_texel(light, light_idx, in.world_position));
+-            }
+-        } else {
+-            // `f0` anew for each light: kept through the loop and the probes' it takes three registers more, and fewer pixels run side by side.
+-            radiance = calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, mix(vec3<f32>(0.04), albedo, metallic));
++            reads = use_ramp || band > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+         }
+         // ⚠ One lookup for toon and plain surfaces: a toon pipeline shades both,
+         // and with a loop for each it held all of the lookup twice.
+@@ -1980,15 +1955,20 @@ fn shade_lights(
+             shadow = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, select(SHADOW_TENT_PBR, SHADOW_TENT_TOON, toon));
+         }
+         if (!toon) {
+-            color += radiance * shadow;
++            // `f0` anew for each light: kept through the loop and the probes' it takes three registers more, and fewer pixels run side by side.
++            color += calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, mix(vec3<f32>(0.04), albedo, metallic)) * shadow;
+             continue;
+         }
+         if (reads) {
++            let middle = unpack2x16float(pixel_sides.y);
++            let side_x = vec3<f32>(unpack2x16float(pixel_sides.x), middle.x);
++            let side_y = vec3<f32>(middle.y, unpack2x16float(pixel_sides.z));
++            let texels = shadow_texels_per_pixel(side_x, side_y, light_dir, light_shadow_texel(light, light_idx, in.world_position));
+             shadow = toon_shadow(style_index, shadow, texels);
+         }
+         var kept: f32 = 1.0;
+         // At its lightest a surface has nothing of that tone.
+-        if (PROBE_LIT && (use_ramp || tells * shadow < 1.0)) {
++        if (PROBE_LIT && (use_ramp || band * shadow < 1.0)) {
+             let around_here = unpack2x16float(told_rest & 0xffffu).x;
+             let rest = unpack4x8unorm(told_rest).zw;
+             let number = lamp_number(light.params.z);
+@@ -2012,13 +1992,13 @@ fn shade_lights(
+         var level: f32;
+         if (use_ramp) {
+             // The ramp's tone for the angle, down to its darkest end in shadow.
+-            let lit_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(tells, 0.5), 0.0).rgb;
++            let lit_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(half_lambert, 0.5), 0.0).rgb;
+             let dark_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(0.0, 0.5), 0.0).rgb;
+             tone = mix(dark_tone * kept, lit_tone, shadow);
+-            level = tells * shadow;
++            level = half_lambert * shadow;
+         } else {
+             // A shadow pulls the band down into the shadow tone.
+-            level = tells * shadow;
++            level = band * shadow;
+             tone = mix(styles[style_index].shadow_tint.rgb * (TOON_SHADOW_LEAK * kept), vec3<f32>(1.0), level);
+         }
+         lit_max = max(lit_max, level);
+@@ -2026,8 +2006,16 @@ fn shade_lights(
+         // surface at full light is as bright as its PBR twin, so the same
+         // 2.5 sun lights both and a toon scene is not washed out.
+         color = color + albedo * tone * radiance / PI;
++        // The stylized specular: a painted dot where the half vector nears the
++        // normal, its size the share of the lobe painted, its edge as hard as
++        // asked — only on the lit side, and only on a glossy surface: grass,
++        // rock and fur carry none.
+         if (paints_dot) {
+-            let spot = painted * shadow * gloss;
++            let half_dir = normalize(view_dir + light_dir);
++            let n_dot_h = max(dot(normal, half_dir), 0.0);
++            let edge = 1.0 - dot_size * 0.5;
++            let soft = mix(0.15, 0.002, styles[style_index].specular.x);
++            let spot = smoothstep(edge - soft, edge + soft, n_dot_h) * smoothstep(TOON_DOT_FROM, 0.6, half_lambert) * shadow * gloss;
+             color = color + spot * radiance * mix(vec3<f32>(1.0), albedo, metallic);
+         }
+     }
+@@ -2072,11 +2060,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
+     sun_normal_see(surf.world_normal, surf.world_position);
+     sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
+     toon_see(surf);
+-    // What smooths the air's steps (`air_smooth`), so that the lights keep one number and not the pixel's place.
+-    var smooths: f32 = 0.0;
+-    if (!air_none()) {
+-        smooths = air_half_level(in.clip_position.xy);
+-    }
+     let shaded = shade(surf);
+     var color = shaded.color;
+     // Unlit skipped tone mapping before this refactor and still does; `shade`
+@@ -2100,7 +2083,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
+         }
+         color = air_over_shown(color, in.world_position);
+     }
+-    color = pow(saturate(color), vec3<f32>(1.0 / 2.2)) + smooths;
++    color = air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position);
+     return vec4<f32>(color, shaded.alpha);
+ }
+ 
