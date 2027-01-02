@@ -1,0 +1,141 @@
+diff --git a/finger.sh b/finger.sh
+new file mode 100644
+index 000000000..657486fbd
+--- /dev/null
++++ b/finger.sh
+@@ -0,0 +1,9 @@
++# finger.sh: which shader has the stack frame that the stuck ones have (36,944 bytes): draws one kind of thing at a time and looks where the threads are
++echo "on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; e=$(ls -t $(find .zig-cache/o -type f \( -name test.exe -o -name test \)) | head -1); [ -f "$e" ] || { echo "NO PROGRAM"; exit 1; }
++cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; mkdir -p w try-out
++one() { n=$(echo "$1" | tr ',' '-'); KEEP=$1 AFTER=$2 LIT=1 PROBE=1 HLSL=1 $e --world=w/$n --cache-dir=w/$n/c > w/$n.log 2>&1 & p=$!; s=$SECONDS
++  while kill -0 $p 2>/dev/null && ! grep -aq "PROBE frames begin" w/$n.log; do sleep 2; done; echo "$1: frames begin after $((SECONDS - s)) s"
++  while kill -0 $p 2>/dev/null && ! grep -aq "PROBE frames end" w/$n.log; do w=$(cat /proc/$p/winpid); "$cdb" -p $w -pv -c "~*k 12;q" >> try-out/finger-$n.txt 2>&1; sleep 1; done; wait $p; echo "$1: ended with $?, $(grep -a "PROBE frames end" w/$n.log | tr -d '\r')"
++  perl -ne 'if (/^([0-9a-f]{8})`([0-9a-f]{8}) \S+\s+0x/) { $lo = hex $2; next } if (defined $lo && /^([0-9a-f]{8})`([0-9a-f]{8}).*(PixelJITProcessor|ExecuteJIT|Execute\w*)/) { $n{hex($2) - $lo . " " . (/Pixel/ ? "pixel" : "other")}++ } undef $lo; END { print "FRAME '"$1"' $_ seen $n{$_}\n" for sort { $n{$b} <=> $n{$a} } keys %n }' try-out/finger-$n.txt
++  grep -a "enerated shader for" w/$n.log | grep -a Fragment | sed 's/.*for//' | tr -d '\r' | sort | uniq -c | sort -rn | head -30 | sed "s/^/PROGRAMS $1 /"; cp w/$n.log try-out/log-$n.txt; }
++for k in "$@"; do while [ $(jobs -rp | wc -l) -ge 2 ]; do sleep 1; done; one $k 60 & sleep 5; done; wait; grep -l "HLSL BEGIN" try-out/log-*.txt | while read l; do gzip -9 $l; done; true
+diff --git a/src/gpu/d3d12_fxc_frame_tests.zig b/src/gpu/d3d12_fxc_frame_tests.zig
+index abe32753f..fa5ca7f71 100644
+--- a/src/gpu/d3d12_fxc_frame_tests.zig
++++ b/src/gpu/d3d12_fxc_frame_tests.zig
+@@ -120,6 +120,20 @@ fn checkBouncedLight(rig: *fxc.Rig, renderer: *world_renderer.WorldRenderer, wor
+         try renderer.renderWithSettings(world, camera.camera(), &target, 0.25, .{});
+         if (renderer.bounced.live.?.probes.groups_traced > 0) break;
+     }
++    if (std.c.getenv("AFTER")) |text| {
++        const more = std.fmt.parseInt(i64, std.mem.span(text), 10) catch 0;
++        _ = wgpu.wgpuDevicePoll(rig.gpu.device, @intFromBool(true), null);
++        std.debug.print("PROBE frames begin\n", .{});
++        const began = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++        var drawn: usize = 0;
++        while (std.Io.Clock.awake.now(std.testing.io).nanoseconds - began < @as(i96, more) * std.time.ns_per_s) : (drawn += 1) {
++            try renderer.renderWithSettings(world, camera.camera(), &target, 0.25, .{});
++            _ = wgpu.wgpuDevicePoll(rig.gpu.device, @intFromBool(true), null);
++        }
++        std.debug.print("PROBE frames end: {d}\n", .{drawn});
++        checker.close();
++        return;
++    }
+     checker.close();
+     try std.testing.expect(renderer.bounced.live.?.probes.groups_traced > 0);
+ 
+@@ -306,3 +320,67 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
+ 
+     try rig.finish("the frames");
+ }
++
++test "probe_paths: a picture made by following light's paths, in many processes" {
++    const rounds = std.fmt.parseInt(usize, std.mem.span(std.c.getenv("PROBE") orelse return error.SkipZigTest), 10) catch return error.SkipZigTest;
++    const Hear = struct {
++        var said: u32 = 0;
++        fn hear(_: wgpu.WGPULogLevel, message: wgpu.WGPUStringView, _: ?*anyopaque) callconv(.c) void {
++            const all = @as([*]const u8, @ptrCast(message.data))[0..message.length];
++            if (std.mem.indexOf(u8, all, "enerated shader") == null) return;
++            std.debug.print("\nHLSL BEGIN {d}\n{s}\nHLSL END\n", .{ @atomicRmw(u32, &said, .Add, 1, .monotonic), all });
++        }
++    };
++    var rig: fxc.Rig = undefined;
++    try rig.init();
++    defer rig.deinit();
++    const checker = &rig.checker;
++    var renderer: world_renderer.WorldRenderer = undefined;
++    rig.start(&renderer);
++    defer renderer.deinit();
++    try rig.draw(&renderer);
++    if (std.c.getenv("HLSL") != null) {
++        wgpu.wgpuSetLogCallback(Hear.hear, null);
++        wgpu.wgpuSetLogLevel(wgpu.WGPULogLevel_Trace);
++    }
++    var world = World.init(allocator);
++    defer world.deinit();
++    try frameWorld(&world);
++    var crowds = crowd.Crowds.init(allocator, std.testing.io);
++    defer crowds.deinit();
++    crowds.threads = 1;
++    try crowds.sync(&world);
++    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 8, 8), math.vec3(0, 0, 0));
++    const surroundings = try world.createNamedEntity("Surroundings");
++    try world.setComponent(surroundings, components.Environment, .{ .bounced_light = .off, .air = true, .sky = .atmosphere, .atmosphere_model = .full });
++    try world.setComponent(surroundings, components.PostProcess, .{ .ssr = 1, .ssr_max_roughness = 1 });
++    std.debug.print("PROBE ready\n", .{});
++    if (std.c.getenv("LIT") != null) {
++        world.destroyEntity(surroundings);
++        if (std.c.getenv("KEEP")) |kept| {
++            // Only these of the scene's things.
++            for ([_][]const u8{ "Ground", "Ball", "Pond", "Swarm", "Sparks" }) |name| {
++                if (std.mem.indexOf(u8, std.mem.span(kept), name) != null) continue;
++                var all = world.entityIterator();
++                const entity = while (all.next()) |one| {
++                    if (std.mem.eql(u8, world.getName(one) orelse continue, name)) break one;
++                } else continue;
++                world.destroyEntity(entity);
++            }
++        }
++        try checkBouncedLight(&rig, &renderer, &world, camera);
++        return rig.finish("the lit frame");
++    }
++    for (0..rounds) |round| {
++        checker.open("a path-traced picture", .{});
++        const before = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++        renderer.path_traced = .{ .samples = 1 };
++        const pixels = try headless.renderToPixels(allocator, &renderer, rig.gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
++        defer allocator.free(pixels);
++        var sum: u64 = 0;
++        for (pixels) |byte| sum += byte;
++        std.debug.print("PROBE round {d}: {d} ms, sum {d}\n", .{ round, @divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - before, std.time.ns_per_ms), sum });
++        checker.close();
++    }
++    try rig.finish("the paths");
++}
+diff --git a/src/gpu/path_tracer.zig b/src/gpu/path_tracer.zig
+index df35ee09b..d175616c7 100644
+--- a/src/gpu/path_tracer.zig
++++ b/src/gpu/path_tracer.zig
+@@ -233,6 +233,9 @@ pub const PathTracer = struct {
+ 
+     /// Make `picture` and show it in `target`. Answers when it is done.
+     pub fn paint(self: *PathTracer, picture: Picture, target: Target) !void {
++        std.debug.print("PROBE paint begins\n", .{});
++        _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
++        std.debug.print("PROBE what came before it is drawn\n", .{});
+         self.longest_ns = 0;
+         const rows = bandRows(picture);
+         var first_row: u32 = 0;
+@@ -261,6 +264,7 @@ pub const PathTracer = struct {
+         const scene_group = try picture.scene.bindGroup();
+         self.makeRoom(picture.width * rows);
+         if (self.pipeline == null) self.pipeline = trace_pass.pipeline(self.device, "path_tracer", shader, "follow_paths", &.{ self.layout, picture.scene.layout }, &.{.{ .name = "TRACE_SMOOTH", .value = 1 }});
++        std.debug.print("PROBE its pipeline is made\n", .{});
+         const pixels: u64 = @as(u64, picture.width) * rows;
+         return .{
+             .pieces = .{
+@@ -342,8 +346,10 @@ pub const PathTracer = struct {
+             trace_pass.end(pass);
+             if (!submit.submitEncoderChecked(self.queue, encoder, "path_tracer")) continue;
+             // One piece at a time: a queue of them would hold up everything else.
++            std.debug.print("PROBE piece {d},{d} of {d}x{d} is sent\n", .{ frame.corner[0], frame.corner[1], frame.extent[0], frame.extent[1] });
+             _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
+             if (gpu_errors.deviceLost()) break;
++            std.debug.print("PROBE piece done\n", .{});
+             gpu_errors.madeAgain(@intCast(refused));
+             return;
+         }
