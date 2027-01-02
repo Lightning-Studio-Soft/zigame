@@ -2,12 +2,19 @@
 //! (docs/RENDERING.md → "Pipelines made once a device").
 const std = @import("std");
 const wgpu = @import("wgpu");
+const adapter_class = @import("adapter_class.zig");
+const crowd_draw = @import("crowd_draw.zig");
+const custom_module = @import("custom_module.zig");
 const forward = @import("forward_pipeline.zig");
 const headless = @import("headless.zig");
 const compute = @import("compute.zig");
 const meanwhile = @import("meanwhile.zig");
 const pipeline_share = @import("pipeline_share.zig");
+const software_surface = @import("software_surface.zig");
 const world_renderer = @import("world_renderer.zig");
+const World = @import("../ecs/world.zig").World;
+const components = @import("../components/mod.zig");
+const math = @import("../math/vec.zig");
 
 test "a second renderer on the shared device compiles no pipeline and no shader the first one has" {
     // Every `WorldRenderer.init` made its pipelines again, and the driver
@@ -75,6 +82,96 @@ test "a shader wgpu refuses still reaches the caller's error scope, every time, 
         if (module != null) pipeline_share.releaseShaderModule(module);
     }
     try std.testing.expectEqual(held, pipeline_share.counts(device.device).held.get(.shader_module));
+}
+
+/// What a device may have been made on: Windows' software driver, or what a page drawn in software is taken for, and then the rest.
+const software_adapters = [_]adapter_class.Adapter{
+    .{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_D3D12 },
+    .{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_WebGPU },
+};
+const other_adapters = [_]adapter_class.Adapter{
+    .{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_Vulkan },
+    .{ .type = wgpu.WGPUAdapterType_DiscreteGPU, .backend = wgpu.WGPUBackendType_D3D12 },
+    .{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = wgpu.WGPUBackendType_D3D12 },
+    .{ .type = wgpu.WGPUAdapterType_DiscreteGPU, .backend = wgpu.WGPUBackendType_Vulkan },
+    .{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = wgpu.WGPUBackendType_Metal },
+    .{ .type = wgpu.WGPUAdapterType_Unknown, .backend = wgpu.WGPUBackendType_WebGPU },
+};
+
+test "Windows' software driver is given a surface shader of its own, which a device takes, and every other one the shader as it is" {
+    const allocator = std.testing.allocator;
+    const device = try headless.sharedDevice();
+    const real = adapter_class.current();
+    const made_on = software_surface.driver.load(.acquire);
+    defer {
+        adapter_class.note(real);
+        software_surface.driver.store(made_on, .release);
+    }
+    adapter_class.madeOn(other_adapters[0]);
+    const custom = try custom_module.compose(allocator, "fn surface(s: Surface) -> vec4f { return vec4f(s.base_color, 1.0); }\n", false, .both);
+    defer allocator.free(custom);
+    for ([_][]const u8{ forward.main_shader_src, forward.skin_main_shader_src, crowd_draw.main_source, custom }) |source| {
+        const older = try software_surface.textOf(allocator, source) orelse return error.NoSurfaceShader;
+        defer allocator.free(older);
+        adapter_class.madeOn(other_adapters[0]);
+        const scope = compute.ErrorScope.push(device.device, device.instance);
+        // The share keeps a module by its text, so the same module was the same text.
+        const todays = crowd_draw.createShaderModule(device.device, "surface", source);
+        defer pipeline_share.releaseShaderModule(todays);
+        const software = crowd_draw.createShaderModule(device.device, "surface", older);
+        defer pipeline_share.releaseShaderModule(software);
+        try std.testing.expectEqual(@as(usize, 0), scope.pop());
+        try std.testing.expect(todays != null and software != null and todays != software);
+        for (software_adapters ++ other_adapters, 0..) |adapter, index| {
+            adapter_class.madeOn(adapter);
+            const given = crowd_draw.createShaderModule(device.device, "surface", source);
+            defer pipeline_share.releaseShaderModule(given);
+            try std.testing.expectEqual(if (index < software_adapters.len) software else todays, given);
+        }
+    }
+}
+
+test "a renderer begun on Windows' software driver draws with its shader, and one begun before the driver is named draws nothing" {
+    const allocator = std.testing.allocator;
+    const device = try headless.sharedDevice();
+    const real = adapter_class.current();
+    const made_on = software_surface.driver.load(.acquire);
+    defer {
+        adapter_class.note(real);
+        software_surface.driver.store(made_on, .release);
+    }
+    var world = World.init(allocator);
+    defer world.deinit();
+    const sun = try world.createNamedEntity("Sun");
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .shadow_softness = 0.5 });
+    const ball = try world.createNamedEntity("Ball");
+    var mesh = components.MeshRenderer{};
+    mesh.setMesh("sphere");
+    mesh.setMaterial("white");
+    try world.setComponent(ball, components.MeshRenderer, mesh);
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1, 3), math.vec3(0, 0, 0));
+    const older = try software_surface.textOf(allocator, forward.main_shader_src) orelse return error.NoSurfaceShader;
+    defer allocator.free(older);
+    const own = forward.createShaderModule(device.device, "main_shader", older);
+    defer pipeline_share.releaseShaderModule(own);
+
+    var target = try world_renderer.ColorTarget.create(device.device, 32, 32);
+    defer target.deinit();
+    software_surface.driver.store(.unnamed, .release);
+    var early: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+    defer early.deinit();
+    for ([_]bool{ false, true }) |named| {
+        if (named) adapter_class.madeOn(software_adapters[0]);
+        try std.testing.expectError(error.BegunOnAnotherDriver, early.renderWithSettings(&world, camera.camera(), &target, 0, .{}));
+    }
+    // What a test says it draws on is not what the device was made on.
+    for ([_]adapter_class.Adapter{ software_adapters[0], other_adapters[1] }) |said| {
+        adapter_class.note(said);
+        var renderer: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 32, 32, 0, null));
+        for ([_]bool{ false, true }) |probes| try std.testing.expectEqual(own, renderer.pipeline.litModule(.{ .toon = true, .probes = probes, .soft_sun = true }));
+    }
 }
 
 test "the same description is one object, a different label another, and each caller's reference is its own" {

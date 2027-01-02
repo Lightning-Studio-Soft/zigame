@@ -31,6 +31,7 @@ const meanwhile = @import("meanwhile.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const whole_file = @import("../util/whole_file.zig");
 const shader_files = @import("shader_files.zig");
+const software_surface = @import("software_surface.zig");
 
 /// The kinds of object the share keeps.
 pub const Kind = enum(u8) { shader_module, bind_group_layout, pipeline_layout, render_pipeline, compute_pipeline };
@@ -371,23 +372,22 @@ fn writeText(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDe
     try whole_file.replace(io, path, text, .{});
 }
 
-/// `wgpuDeviceCreateShaderModule`, kept per device by its source.
+/// `wgpuDeviceCreateShaderModule`, kept per device by its source. Windows' software driver has a surface shader of its own
+/// (`software_surface.zig`).
 pub fn shaderModule(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDescriptor) wgpu.WGPUShaderModule {
-    if (builtin.is_test) writeText(device, descriptor) catch |err| std.debug.panic("ZIGAME_SHADER_TEXTS: {t}", .{err});
-    if (comptime shader_files.on) {
-        const chain = descriptor.nextInChain;
-        if (chain != null and chain.*.sType == wgpu.WGPUSType_ShaderSourceWGSL) {
-            var wgsl = @as(*const wgpu.WGPUShaderSourceWGSL, @ptrCast(@alignCast(chain))).*;
-            if (shader_files.current(wgsl.code.data[0..wgsl.code.length])) |text| {
-                defer shader_files.free(text);
-                wgsl.code = .{ .data = text.ptr, .length = text.len };
-                var edited = descriptor.*;
-                edited.nextInChain = @ptrCast(&wgsl);
-                return obtain(.shader_module, device, &edited);
-            }
-        }
-    }
-    return obtain(.shader_module, device, descriptor);
+    const chain = descriptor.nextInChain;
+    if (chain == null or chain.*.sType != wgpu.WGPUSType_ShaderSourceWGSL) return obtain(.shader_module, device, descriptor);
+    var wgsl = @as(*const wgpu.WGPUShaderSourceWGSL, @ptrCast(@alignCast(chain))).*;
+    var given = descriptor.*;
+    given.nextInChain = @ptrCast(&wgsl);
+    const edited = shader_files.current(wgsl.code.data[0..wgsl.code.length]);
+    defer if (edited) |text| shader_files.free(text);
+    if (edited) |text| wgsl.code = .{ .data = text.ptr, .length = text.len };
+    const own = software_surface.ofDriver(allocator, wgsl.code.data[0..wgsl.code.length]);
+    defer if (own) |text| allocator.free(text);
+    if (own) |text| wgsl.code = .{ .data = text.ptr, .length = text.len };
+    if (builtin.is_test) writeText(device, &given) catch |err| std.debug.panic("ZIGAME_SHADER_TEXTS: {t}", .{err});
+    return obtain(.shader_module, device, &given);
 }
 
 /// `wgpuDeviceCreateBindGroupLayout`, kept per device by its entries.
