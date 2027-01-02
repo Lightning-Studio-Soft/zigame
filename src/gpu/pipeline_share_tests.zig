@@ -318,7 +318,7 @@ test "who asks for a pipeline that wgpu refuses hears of it, though another thre
     while (asked < 200 or (asked < 4000 and Other.made.load(.monotonic) < 40_000)) : (asked += 1) {
         const answer = try forward.ShaderAnswer.create(std.testing.allocator);
         defer answer.release();
-        forward.ShaderAnswer.push(device.device);
+        answer.push(device.device);
         const refused = probe.make("refused_beside", "no_such_entry");
         answer.pop(device.device, device.instance);
         silent += @intFromBool(answer.isIn() and answer.problem() == null);

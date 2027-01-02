@@ -8,6 +8,8 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const compute = @import("../../gpu/compute.zig");
+const gpu_errors = @import("../../gpu/gpu_errors.zig");
+const log = @import("../../util/log.zig").scoped(.procgen);
 
 /// SDF evaluation parameters matching the GPU uniform layout.
 /// Must be kept in sync with `shaders/compute/sdf_eval.wgsl`.
@@ -75,10 +77,11 @@ pub const SdfEvaluator = struct {
         // **The WGSL is the user's, so it can be wrong** — and wgpu answers a
         // broken shader with a NON-NULL module and an *uncaptured* error, which
         // its default handler turns into an aborted process (a Rust panic and an
-        // exit code, never a diagnostic anyone can catch). Inside an error scope
+        // exit code, never a diagnostic anyone can catch). Heard by this thread
         // the same typo is `error.ShaderCompileFailed`, which is what lets
         // `TerrainBackend` fall back to the CPU instead of taking the host down.
-        const scope = compute.ErrorScope.push(device, instance);
+        var errors: gpu_errors.Aside = .{};
+        errors.begin();
         var pipeline = compute.ComputePipeline.init(
             device,
             "sdf_eval",
@@ -86,7 +89,9 @@ pub const SdfEvaluator = struct {
             "main",
             &layout_entries,
         );
-        if (scope.pop() != 0) {
+        errors.end();
+        if (errors.len > 0) {
+            log.warn("the shader of a shape does not compile, so the processor works it out: {s}", .{errors.message()});
             pipeline.deinit();
             return error.ShaderCompileFailed;
         }

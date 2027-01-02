@@ -82,10 +82,16 @@ release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderP
   share made. A chained extension or a handle made elsewhere is made as asked, not kept.
 - **A pipeline is compiled outside the share's lock**, so whoever asks for another one meanwhile
   has it at once; who asks for the same one waits for that one alone.
-- **Errors are not kept:** the caller's scope hears of a description wgpu refuses each time. wgpu
-  has one pile of error scopes for all of a device's threads and gives a refused pipeline a handle
-  like any other, so the share asks a new one for its bind group layout before it keeps it, and all
-  scopes go on that pile through `pipeline_share.pushScope` and `popScope`.
+- **Errors are not kept:** the caller hears of a description wgpu refuses each time.
+- **A thread hears its own errors, and no other's.** wgpu has one pile of error scopes for all of a
+  device's threads: an error goes to the one on top, so a scope left open over a build is told of a
+  shader that another thread has refused, and the wrong file is magenta until it changes. So no
+  scope is open while a shader is built: wgpu calls our handler on the thread that made the mistake,
+  and `gpu_errors.Aside` keeps it there (`ShaderAnswer`). In a browser, which has one thread, the
+  answer is a scope's (`pipeline_share.pushScope`).
+- **A refused pipeline has a handle like any other**, so a handle says nothing. The share asks a new
+  one for its bind group layout, which a refused one doesn't have, in a scope of its own in the lock.
+  What that scope hears of another thread is told by the call that wgpu names, and it asks again.
 - **`headless.census` leaves out** the pipelines and modules the share keeps that no caller
   holds, so a leak test counts what its code holds.
 
@@ -8392,7 +8398,7 @@ has a function of the name a file gave its own helper, the module that file is c
 of the two something else (`gpu/custom_module.zig`), on the same line.
 
 `WorldRenderer.customFor` reads the file through the asset cache (`readText`), runs the contract
-check, and compiles the module under an error scope
+check, and compiles the module
 (`ForwardPipeline.buildCustomPipelines`, whose `ShaderAnswer` holds what the compiler says of it)
 into an LDR and an HDR pipeline, plus the reflection pipeline when requested. All use the
 same vertex stage, unskinned with the vertex colours

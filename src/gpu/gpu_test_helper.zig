@@ -93,12 +93,7 @@ pub const GpuTestDevice = struct {
                 .userdata1 = null,
                 .userdata2 = null,
             },
-            .uncapturedErrorCallbackInfo = .{
-                .nextInChain = null,
-                .callback = null,
-                .userdata1 = null,
-                .userdata2 = null,
-            },
+            .uncapturedErrorCallbackInfo = @import("gpu_errors.zig").uncapturedErrorCallbackInfo(),
         };
 
         _ = wgpu.wgpuAdapterRequestDevice(adapter, &device_desc, .{

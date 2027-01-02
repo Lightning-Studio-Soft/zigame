@@ -29,7 +29,7 @@ pub const Making = struct {
     pipeline: wgpu.WGPURenderPipeline = null,
 
     pub fn make(self: *Making) void {
-        forward.ShaderAnswer.push(self.recipe.device);
+        self.answer.push(self.recipe.device);
         self.pipeline = self.recipe.make();
         self.answer.pop(self.recipe.device, null);
     }
@@ -119,18 +119,11 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, kinds: [2]bool)
     return makings.items;
 }
 
-/// Whether the compiler refused any. Threads may share one scope for what goes wrong,
-/// so it may have been another shader that was made beside them (`custom_ahead.end`).
-pub fn anyRefused(makings: []const Making) bool {
-    for (makings) |making| if (!making.answer.isIn() or making.answer.problem() != null) return true;
-    return false;
-}
-
-/// All of `makings` are made: draw with them, or, when any was `refused`, with none,
-/// since only the draw that asks for one alone learns which it was.
-pub fn end(makings: []Making, refused: bool) void {
+/// All of `makings` are made: draw with each that the compiler takes.
+pub fn end(makings: []Making) void {
     for (makings) |*making| {
+        const is_taken = making.answer.isIn() and making.answer.problem() == null;
         making.answer.release();
-        if (refused) pipeline_share.releaseRenderPipeline(making.pipeline) else making.slot.pipeline = making.pipeline;
+        if (is_taken) making.slot.pipeline = making.pipeline else pipeline_share.releaseRenderPipeline(making.pipeline);
     }
 }
