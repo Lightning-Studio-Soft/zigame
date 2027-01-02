@@ -1,0 +1,143 @@
+diff --git a/crowd9.sh b/crowd9.sh
+new file mode 100644
+index 000000000..7db394fff
+--- /dev/null
++++ b/crowd9.sh
+@@ -0,0 +1,9 @@
++# crowd9.sh: a world with only a crowd on Windows in software: frames sent without waiting, paced like a window, and the real game in its window
++echo "on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; mkdir -p w try-out; e=$(ls -t $(find .zig-cache/o -name test.exe) | head -1); cp "$e" trial.exe
++mem() { powershell -NoProfile -Command "\$p = Get-Process -Id $1 -ErrorAction SilentlyContinue; if (\$p) { [int](\$p.PrivateMemorySize64 / 1MB) }" | tr -d '\r'; }
++watch() { # <name> <seconds> <pid>: its memory every ten seconds
++  s=$SECONDS; n=0; while kill -0 $3 2>/dev/null; do sleep 10; w=$(cat /proc/$3/winpid 2>/dev/null) || break; m=$(mem $w); n=$((n + 1)); [ $((n % 3)) = 1 ] && echo "MEM $1 $((SECONDS - s)) s: $m MB; $(grep -a "TRIAL" w/$1.log | tail -1 | tr -d '\r' | cut -c1-150)"; [ "${m:-0}" -gt 13000 ] && { echo "MEM $1: $m MB, ended by me"; taskkill //F //PID $w > /dev/null; }; [ $((SECONDS - s)) -gt $2 ] && { echo "TIME $1: $2 s are over"; taskkill //F //PID $w > /dev/null; break; }; done; wait $3; echo "ENDED $1 with $? after $((SECONDS - s)) s; $(grep -a "TRIAL\|panicked\|emory left\|kind:" w/$1.log | tail -4 | tr -d '\r' | cut -c1-170 | paste -sd';')"; cp w/$1.log try-out/; }
++t() { KEEP=$2 PACED=$3 FRAMES=2000 ./trial.exe --world=w/$1 --cache-dir=w/$1/c > w/$1.log 2>&1 & watch $1 $4 $!; }
++t alone-free Swarm no 900; t ground-free Ground,Swarm no 900; t alone-paced Swarm yes 1200
++g=$(ls zig-out/bin/zigame.exe) || exit 1; "$g" run lone --seconds 900 > w/game.log 2>&1 & watch game 960 $!; tail -12 w/game.log | cut -c1-220
++"$g" lone > w/editor.log 2>&1 & watch editor 600 $!; tail -12 w/editor.log | cut -c1-220; true
+diff --git a/lone/project.json b/lone/project.json
+new file mode 100644
+index 000000000..d7cfb4be8
+--- /dev/null
++++ b/lone/project.json
+@@ -0,0 +1 @@
++{ "name": "lone-crowd", "engine": "1.1.0-rc.4", "default_scene": "scenes/main.json" }
+diff --git a/lone/scenes/main.json b/lone/scenes/main.json
+new file mode 100644
+index 000000000..95214ae54
+--- /dev/null
++++ b/lone/scenes/main.json
+@@ -0,0 +1,17 @@
++{
++  "zigame_scene": 1,
++  "entities": [
++    { "id": 0, "name": "Camera", "parent": null, "components": {
++      "Transform": { "position": [0, 8, 8], "rotation": [-0.38268343, 0, 0, 0.9238795], "scale": [1, 1, 1] },
++      "Camera": { "mode": "perspective", "fov": 60, "active": true },
++      "PostProcess": { "enabled": true, "ssr": 1, "ssr_max_roughness": 1 } } },
++    { "id": 1, "name": "Sun", "parent": null, "components": {
++      "Transform": { "position": [0, 10, 0], "rotation": [-0.5646425, 0, 0, 0.8253356], "scale": [1, 1, 1] },
++      "Light": { "kind": "directional", "intensity": 3, "shadow_softness": 0.5 } } },
++    { "id": 2, "name": "Surroundings", "parent": null, "components": {
++      "Environment": { "sky": "atmosphere", "air": true, "bounced_light": "low" } } },
++    { "id": 3, "name": "Swarm", "parent": null, "components": {
++      "Transform": { "position": [-3, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] },
++      "Crowd": { "capacity": 256, "spawn_at_start": 32, "spawn_radius": 2, "region_size": 40, "radius": 0.4, "unit_height": 1, "material": "red" } } }
++  ]
++}
+diff --git a/src/gpu/crowd_alone_trial_tests.zig b/src/gpu/crowd_alone_trial_tests.zig
+new file mode 100644
+index 000000000..911053137
+--- /dev/null
++++ b/src/gpu/crowd_alone_trial_tests.zig
+@@ -0,0 +1,82 @@
++//! TRIAL, never commit: a world with only a crowd in it, drawn for many frames, paced like a window or not at all.
++const std = @import("std");
++const wgpu = @import("wgpu");
++const headless = @import("headless.zig");
++const submit = @import("submit.zig");
++const world_renderer = @import("world_renderer.zig");
++const World = @import("../ecs/world.zig").World;
++const components = @import("../components/mod.zig");
++const Transform = @import("../math/transform.zig").Transform;
++const math = @import("../math/vec.zig");
++const crowd = @import("../crowd/crowd.zig");
++
++const allocator = std.testing.allocator;
++
++var finished: std.atomic.Value(u32) = .init(0);
++
++fn countDrawn(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
++    _ = finished.fetchAdd(1, .release);
++}
++
++fn env(comptime name: [*:0]const u8, default: []const u8) []const u8 {
++    return std.mem.span(std.c.getenv(name) orelse return default);
++}
++
++test "crowd_alone_trial: many frames of a world" {
++    const keep = env("KEEP", "");
++    if (keep.len == 0) return error.SkipZigTest;
++    const most = try std.fmt.parseInt(usize, env("FRAMES", "2000"), 10);
++    const paced = std.mem.eql(u8, env("PACED", "no"), "yes");
++    const device = try headless.sharedDevice();
++    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
++    defer renderer.deinit();
++    renderer.setInstance(device.instance);
++    var world = World.init(allocator);
++    defer world.deinit();
++    const sun = try world.createNamedEntity("Sun");
++    try world.setComponent(sun, Transform, .{ .position = math.vec3(0, 10, 0), .rotation = math.quatFromNormAxisAngle(math.vec3(1, 0, 0), -1.2) });
++    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 3, .shadow_softness = 0.5 });
++    if (std.mem.indexOf(u8, keep, "Ground") != null) {
++        const ground = try world.createNamedEntity("Ground");
++        try world.setComponent(ground, Transform, .{ .position = math.vec3(0, 0, 0) });
++        var floor = components.MeshRenderer{};
++        floor.setMesh("plane");
++        floor.setMaterial("white");
++        try world.setComponent(ground, components.MeshRenderer, floor);
++    }
++    if (std.mem.indexOf(u8, keep, "Swarm") != null) {
++        const swarm = try world.createNamedEntity("Swarm");
++        try world.setComponent(swarm, Transform, .{ .position = math.vec3(-3, 0, 0) });
++        var settings = components.Crowd{ .capacity = 256, .spawn_at_start = 32, .spawn_radius = 2, .region_size = 40, .radius = 0.4, .unit_height = 1 };
++        const material = "red";
++        @memcpy(settings.material[0..material.len], material);
++        settings.material[material.len] = 0;
++        settings.material_len = material.len;
++        try world.setComponent(swarm, components.Crowd, settings);
++    }
++    var crowds = crowd.Crowds.init(allocator, std.testing.io);
++    defer crowds.deinit();
++    crowds.threads = 1;
++    try crowds.sync(&world);
++    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 8, 8), math.vec3(0, 0, 0));
++    const surroundings = try world.createNamedEntity("Surroundings");
++    try world.setComponent(surroundings, components.Environment, .{ .bounced_light = .low, .air = true, .sky = .atmosphere, .atmosphere_model = .full });
++    try world.setComponent(surroundings, components.PostProcess, .{ .ssr = 1, .ssr_max_roughness = 1 });
++    var target = try world_renderer.ColorTarget.create(device.device, 96, 64);
++    defer target.deinit();
++    var ahead: [2]?wgpu.WGPUSubmissionIndex = .{ null, null };
++    const began = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++    for (0..most) |frame| {
++        try renderer.renderWithSettings(&world, camera.camera(), &target, 0.25, .{});
++        _ = wgpu.wgpuQueueOnSubmittedWorkDone(device.queue, .{ .nextInChain = null, .mode = wgpu.WGPUCallbackMode_AllowSpontaneous, .callback = &countDrawn, .userdata1 = null, .userdata2 = null });
++        if (paced) {
++            // As a window's swapchain does: no more than two frames are on their way.
++            const empty = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{});
++            const index = submit.submitEncoderForIndex(device.queue, empty, "trial");
++            if (ahead[0]) |oldest| _ = wgpu.wgpuDevicePoll(device.device, @intFromBool(true), &oldest);
++            ahead = .{ ahead[1], index };
++        }
++        if (frame % 20 == 0 or frame + 1 == most) std.debug.print("TRIAL {s} paced={} frame {d}, {d} of them not drawn yet, {d} ms, light traced {d}\n", .{ keep, paced, frame + 1, frame + 1 - finished.load(.acquire), @divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - began, std.time.ns_per_ms), if (renderer.bounced.live) |live| live.probes.groups_traced else 0 });
++    }
++    std.debug.print("TRIAL {s} paced={}: ended well\n", .{ keep, paced });
++}
+diff --git a/src/gpu/crowd_draw.zig b/src/gpu/crowd_draw.zig
+index c9ec9fbf0..1eee0f207 100644
+--- a/src/gpu/crowd_draw.zig
++++ b/src/gpu/crowd_draw.zig
+@@ -2145,4 +2145,5 @@ fn createLitPipeline(
+ 
+ test {
+     _ = @import("crowd_draw_tests.zig");
++    _ = @import("crowd_alone_trial_tests.zig");
+ }

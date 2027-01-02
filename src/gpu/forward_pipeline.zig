@@ -70,6 +70,7 @@ const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
 const adapter_class = @import("adapter_class.zig");
 const lit_ahead = @import("lit_ahead.zig");
+const software_surface = @import("software_surface.zig");
 const sun_asks = @import("sun_asks.zig");
 const sun_blocks_mod = @import("sun_blocks.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
@@ -784,6 +785,8 @@ pub const ForwardPipeline = struct {
     /// Windows draws in software: its driver gets a soft sun's rays wrong in some shaders of a game's own
     /// (`keepsHardSun`), and in the ground's (`height_ground.sunsOf`).
     misreads_rays: bool = false,
+    /// What the device was made on as this was begun (`software_surface.fits`).
+    begun_on: software_surface.Driver = .unnamed,
     ahead: lit_ahead.Plan = .{},
     /// The picture that is drawn now goes through post-processing
     /// (`WorldRenderer.render` says): the kind of a custom material it needs.
@@ -1312,6 +1315,7 @@ pub const ForwardPipeline = struct {
             .height = height,
         };
         self.misreads_rays = adapter_class.current().isWindowsSoftware();
+        self.begun_on = software_surface.driver.load(.acquire);
         self.sparing = lit_ahead.possible and adapter_class.current().compilesSlowly();
         if (self.sparing) self.builder.least = lit_ahead.least_crew;
         self.leans = adapter_class.current().gainsByLean();
