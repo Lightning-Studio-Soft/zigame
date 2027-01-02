@@ -1,0 +1,72 @@
+name: try
+on:
+  push:
+    branches: ["proof/**"]
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  try:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "mend sizes", os: windows-latest, backend: d3d12, step: "test:engine", filters: "-Dtest-filter=d3d12_fxc_size -Dtest-filter=few_registers ", flags: "", patch: ".github/try/1.patch" }
+          - { name: "mend behind", os: windows-latest, backend: d3d12, step: "test:engine", filters: "-Dtest-filter=light_behind -Dtest-filter=sun_hard_render ", flags: "", patch: ".github/try/2.patch" }
+          - { name: "mend picture", os: windows-latest, backend: d3d12, step: "test:engine", filters: "-Dtest-filter=light_picture -Dtest-filter=light_probes -Dtest-filter=light_contact -Dtest-filter=light_keep -Dtest-filter=light_far -Dtest-filter=light_depth -Dtest-filter=light_follow -Dtest-filter=light_night -Dtest-filter=light_even -Dtest-filter=light_table -Dtest-filter=light_toon -Dtest-filter=light_shelf -Dtest-filter=light_gate -Dtest-filter=light_figure ", flags: "", patch: ".github/try/3.patch" }
+          - { name: "mend paths", os: windows-latest, backend: d3d12, step: "test:engine", filters: "-Dtest-filter=path_tracer -Dtest-filter=path_job -Dtest-filter=path_pieces -Dtest-filter=path_trace -Dtest-filter=lightning_render -Dtest-filter=air_shafts_render -Dtest-filter=d3d12_fxc_frame ", flags: "", patch: ".github/try/4.patch" }
+          - { name: "mend photo", os: windows-latest, backend: d3d12, step: "test:engine", filters: "-Dtest-filter=player_photo_light -Dtest-filter=custom_material_render -Dtest-filter=water_detail -Dtest-filter=water_coming -Dtest-filter=first_use_render ", flags: "", patch: ".github/try/5.patch" }
+          - { name: "mend bounced", os: windows-latest, backend: d3d12, step: "test:engine", filters: "-Dtest-filter=bounced_light -Dtest-filter=effects_bounced ", flags: "", patch: ".github/try/6.patch" }
+          - { name: "mend lit 1", os: windows-latest, backend: d3d12, step: "!zig build test:engine -Dtest-filter=probe_paths --summary new -j4 $FLAGS; LIT=1 bash lit.sh 3 105", filters: "", flags: "", patch: ".github/try/7.patch" }
+          - { name: "mend lit 2", os: windows-latest, backend: d3d12, step: "!zig build test:engine -Dtest-filter=probe_paths --summary new -j4 $FLAGS; LIT=1 bash lit.sh 3 105", filters: "", flags: "", patch: ".github/try/8.patch" }
+          - { name: "mend lit 3", os: windows-latest, backend: d3d12, step: "!zig build test:engine -Dtest-filter=probe_paths --summary new -j4 $FLAGS; LIT=1 bash lit.sh 3 105", filters: "", flags: "", patch: ".github/try/9.patch" }
+          - { name: "mend lit 4", os: windows-latest, backend: d3d12, step: "!zig build test:engine -Dtest-filter=probe_paths --summary new -j4 $FLAGS; LIT=1 bash lit.sh 3 105", filters: "", flags: "", patch: ".github/try/10.patch" }
+          - { name: "mend lit 5", os: windows-latest, backend: d3d12, step: "!zig build test:engine -Dtest-filter=probe_paths --summary new -j4 $FLAGS; LIT=1 bash lit.sh 3 105", filters: "", flags: "", patch: ".github/try/11.patch" }
+          - { name: "mend lit 6", os: windows-latest, backend: d3d12, step: "!zig build test:engine -Dtest-filter=probe_paths --summary new -j4 $FLAGS; LIT=1 bash lit.sh 3 105", filters: "", flags: "", patch: ".github/try/12.patch" }
+    env:
+      ZIGAME_ADAPTER: software
+      ZIGAME_BACKEND: ${{ matrix.backend }}
+      SDL_VIDEO_DRIVER: ${{ startsWith(matrix.os, 'macos') && 'dummy' || 'offscreen' }}
+      GALLIVM_PERF: no_aos_sampling
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Mesa's software Vulkan driver (lavapipe)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - id: zig
+        uses: ./.github/actions/zig-setup
+      - name: A change to try
+        if: matrix.patch != ''
+        shell: bash
+        run: git apply --verbose "${{ matrix.patch }}"
+      - name: Run
+        shell: bash
+        env:
+          STEP: ${{ matrix.step }}
+          FILTERS: ${{ matrix.filters }}
+          MORE: ${{ matrix.flags }}
+          FLAGS: ${{ steps.zig.outputs.flags }}
+        run: |
+          case "$STEP" in
+            '!'*) bash -c "${STEP#!}" ;;
+            *) bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 $FILTERS $MORE $FLAGS ;;
+          esac
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-${{ strategy.job-index }}
+          path: |
+            .zig-cache/ui-review
+            tests/ui/*.actual.png
+            tests/ui/*.diff.png
+            try-out
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 5

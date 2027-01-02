@@ -1,0 +1,818 @@
+diff --git a/docs/RENDERING.md b/docs/RENDERING.md
+index 16d4df865..274be9ac1 100644
+--- a/docs/RENDERING.md
++++ b/docs/RENDERING.md
+@@ -8971,13 +8971,20 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
+   those rays (`light_picture.findsFar`), as it gets no surface with everything at once (`surface_pipeline.isDrawnFlat`). A hang or a wrong
+   picture that only this driver has says nothing about a graphics card. One has been tried through Direct3D 12, an NVIDIA RTX 4080 SUPER:
+   it ran these rays right, in an earlier state of their shader and with a limit on every loop, which none of them reached.
++- ⚠ **For that driver what a shader holds through a long loop goes into memory.** The two passes that ask the probes had 97 and 112
++  registers there and the path tracer 75, and a frame with bounced light stood still now and then, with every processor busy until
++  somebody ended the program. It gets the same text with those numbers in arrays (`gpu/few_registers.zig`), which makes it 61, 64 and 66. What is
++  computed stays the same, and every other driver has the text as it is. FXC sees through an array where it knows the place, and
++  then nothing is won: so each number is written at 0 and read at `id.z`, which is 0 too, and only we know it. A new one that waits through the
++  loops of `probe_light` belongs on the list there. `gpu/d3d12_fxc_size_tests.zig` fails with the first program of more than 73 registers, and
++  names all from 59 on.
+ - ⚠ **Windows' software driver can't draw a large shader of water one sees into.** The picture is there without the water, the frame never
+   ends, or the program is gone (a segmentation fault in `d3d10warp.dll`), now this and now that. What counts here is how many instructions
+   FXC makes of it (`D3DDisassemble` calls them slots): four forms with 7,246 to 8,606 were right in every round, and those from 8,608 on
+   were not, with 51 or 52 registers all of them. So one more line in any function of it can take it over, and a soft sun (about 1,700) or
+   light that bounces (about 1,050) does. Version 10.0.26100 of the driver does that, which Windows Server 2025 has; Microsoft's newest,
+   1.0.23, draws the larger ones too. So Windows' software driver gets the smallest whatever the frame asks for, and under a hard sun
+-  (`water_pipeline.Look`): 6,856, or 7,435 with light that bounces. `water_detail_render_tests.zig` draws it under both suns and in both lights.
++  (`water_pipeline.Look`): 7,969, or 8,547 with light that bounces, 61 under the smallest that failed. `water_detail_render_tests.zig` draws it under both suns and in both lights.
+   A page whose browser draws in software gets the same: it learns that much and not whose driver it is.
+ - ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
+   structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
+diff --git a/src/gpu/d3d12_fxc_size_tests.zig b/src/gpu/d3d12_fxc_size_tests.zig
+new file mode 100644
+index 000000000..f3ae63be7
+--- /dev/null
++++ b/src/gpu/d3d12_fxc_size_tests.zig
+@@ -0,0 +1,259 @@
++//! How large the programs are that Windows' software driver gets: with too many registers it may never
++//! end a frame (docs/RENDERING.md → "Traps"). The renderer makes its pipelines as for that driver on Direct3D 12
++//! through FXC (`d3d12_fxc_fixture.zig`), and each program that wgpu hands the compiler is compiled here once
++//! more, for its listing says how many registers it has. Nothing is drawn.
++const std = @import("std");
++const builtin = @import("builtin");
++const wgpu = @import("wgpu");
++const adapter_class = @import("adapter_class.zig");
++const bounced_light = @import("bounced_light.zig");
++const components = @import("../components/mod.zig");
++const few_registers = @import("few_registers.zig");
++const fxc = @import("d3d12_fxc_fixture.zig");
++const library = @import("../native/library.zig");
++const light_picture = @import("light_picture.zig");
++const light_probes = @import("light_probes.zig");
++const path_tracer = @import("path_tracer.zig");
++const water_pipeline = @import("water_pipeline.zig");
++const world_renderer = @import("world_renderer.zig");
++
++const allocator = std.testing.allocator;
++
++/// It asks for the light twice, as one with two layers does.
++const own_surface = "fn surface(in: Surface) -> vec4<f32> { var bed = in; bed.world_position.y -= 0.1; return vec4<f32>(0.5 * (direct_light(in) + direct_light(bed)), in.alpha); }\n";
++
++/// The programs wgpu makes, as it says them to its log, on whatever thread.
++const Heard = struct {
++    locked: std.atomic.Value(bool) = .init(false),
++    /// `Naga generated shader for "cs_probe_few" at Compute:`, and its text in the next line.
++    texts: std.ArrayList([]u8) = .empty,
++    /// What they come to, for many pipelines are made from one and the same.
++    sums: std.ArrayList(u64) = .empty,
++    lost: bool = false,
++
++    fn begin(self: *Heard) void {
++        wgpu.wgpuSetLogCallback(&hear, self);
++        wgpu.wgpuSetLogLevel(wgpu.WGPULogLevel_Debug);
++    }
++
++    fn end() void {
++        wgpu.wgpuSetLogLevel(wgpu.WGPULogLevel_Off);
++        wgpu.wgpuSetLogCallback(null, null);
++    }
++
++    fn hear(_: wgpu.WGPULogLevel, message: wgpu.WGPUStringView, userdata: ?*anyopaque) callconv(.c) void {
++        const self: *Heard = @ptrCast(@alignCast(userdata));
++        const text = @as([*]const u8, @ptrCast(message.data orelse return))[0..message.length];
++        if (std.mem.indexOf(u8, text[0..@min(text.len, 200)], "generated shader for ") == null) return;
++        while (self.locked.swap(true, .acquire)) std.Thread.yield() catch {};
++        defer self.locked.store(false, .release);
++        const sum = std.hash.Wyhash.hash(0, text);
++        if (std.mem.indexOfScalar(u64, self.sums.items, sum) != null) return;
++        self.sums.append(allocator, sum) catch {
++            self.lost = true;
++            return;
++        };
++        const copy = allocator.dupe(u8, text) catch {
++            self.lost = true;
++            return;
++        };
++        self.texts.append(allocator, copy) catch {
++            allocator.free(copy);
++            self.lost = true;
++        };
++    }
++
++    fn deinit(self: *Heard) void {
++        for (self.texts.items) |text| allocator.free(text);
++        self.texts.deinit(allocator);
++        self.sums.deinit(allocator);
++    }
++};
++
++/// Direct3D's old compiler, as wgpu asks it.
++const Compiler = struct {
++    library: library.Library,
++    compile: *const Compile,
++    disassemble: *const Disassemble,
++
++    const Blob = extern struct {
++        calls: *const extern struct {
++            query: *const anyopaque,
++            add: *const anyopaque,
++            release: *const fn (*Blob) callconv(.winapi) u32,
++            pointer: *const fn (*Blob) callconv(.winapi) [*]const u8,
++            size: *const fn (*Blob) callconv(.winapi) usize,
++        },
++
++        fn bytes(self: *Blob) []const u8 {
++            return self.calls.pointer(self)[0..self.calls.size(self)];
++        }
++    };
++    const Compile = fn (text: [*]const u8, size: usize, name: ?[*:0]const u8, defines: ?*anyopaque, include: ?*anyopaque, entry: [*:0]const u8, profile: [*:0]const u8, flags: u32, more: u32, code: *?*Blob, errors: *?*Blob) callconv(.winapi) i32;
++    const Disassemble = fn (code: [*]const u8, size: usize, flags: u32, comments: ?[*:0]const u8, listing: *?*Blob) callconv(.winapi) i32;
++    const strict: u32 = 1 << 11;
++
++    fn open() !Compiler {
++        var opened = try library.Library.open("d3dcompiler_47.dll");
++        errdefer opened.close();
++        return .{
++            .library = opened,
++            .compile = opened.lookup(*const Compile, "D3DCompile") orelse return error.NoCompiler,
++            .disassemble = opened.lookup(*const Disassemble, "D3DDisassemble") orelse return error.NoCompiler,
++        };
++    }
++
++    fn sizeOf(self: *const Compiler, program: Program) !Size {
++        var entry: [64:0]u8 = undefined;
++        _ = try std.fmt.bufPrintSentinel(&entry, "{s}", .{program.entry}, 0);
++        var code: ?*Blob = null;
++        var errors: ?*Blob = null;
++        _ = self.compile(program.text.ptr, program.text.len, null, null, null, &entry, program.profile, strict, 0, &code, &errors);
++        defer if (errors) |said| {
++            _ = said.calls.release(said);
++        };
++        const made = code orelse return error.DoesNotCompile;
++        defer _ = made.calls.release(made);
++        var listing: ?*Blob = null;
++        if (self.disassemble(made.bytes().ptr, made.bytes().len, 0, null, &listing) < 0) return error.NoListing;
++        defer _ = listing.?.calls.release(listing.?);
++        return .of(listing.?.bytes());
++    }
++};
++
++/// What a program's listing says of it.
++const Size = struct {
++    registers: u32,
++    instructions: u32,
++
++    fn of(listing: []const u8) Size {
++        return .{ .registers = numberAfter(listing, "dcl_temps "), .instructions = numberAfter(listing, "// Approximately ") };
++    }
++
++    /// 0 where it doesn't say: a program without any has no such line.
++    fn numberAfter(listing: []const u8, words: []const u8) u32 {
++        const at = (std.mem.indexOf(u8, listing, words) orelse return 0) + words.len;
++        var end = at;
++        while (end < listing.len and std.ascii.isDigit(listing[end])) end += 1;
++        return std.fmt.parseInt(u32, listing[at..end], 10) catch 0;
++    }
++};
++
++const Program = struct {
++    entry: []const u8,
++    profile: [:0]const u8,
++    text: []const u8,
++
++    /// What the log said, taken apart.
++    fn of(said: []const u8) !Program {
++        const line = std.mem.indexOfScalar(u8, said, '\n') orelse return error.UnknownLogLine;
++        const begins = (std.mem.indexOfScalar(u8, said[0..line], '"') orelse return error.UnknownLogLine) + 1;
++        const ends = std.mem.indexOfScalarPos(u8, said[0..line], begins, '"') orelse return error.UnknownLogLine;
++        const stage = said[ends..line];
++        return .{
++            .entry = said[begins..ends],
++            .profile = if (std.mem.indexOf(u8, stage, "Compute") != null) "cs_5_1" else if (std.mem.indexOf(u8, stage, "Fragment") != null) "ps_5_1" else "vs_5_1",
++            .text = said[line + 1 ..],
++        };
++    }
++};
++
++/// Every program's size, taken by as many threads as there are processors: one takes up to a minute.
++const Sizes = struct {
++    compiler: Compiler,
++    texts: []const []u8,
++    next: std.atomic.Value(usize) = .init(0),
++    too_large: std.atomic.Value(u32) = .init(0),
++    unread: std.atomic.Value(u32) = .init(0),
++
++    fn take(self: *Sizes) void {
++        while (true) {
++            const index = self.next.fetchAdd(1, .monotonic);
++            if (index >= self.texts.len) return;
++            self.takeOne(self.texts[index]) catch |err| {
++                _ = self.unread.fetchAdd(1, .monotonic);
++                std.debug.print("FXC: {s}: {t}\n", .{ self.texts[index][0..@min(self.texts[index].len, 100)], err });
++            };
++        }
++    }
++
++    fn takeOne(self: *Sizes, said: []const u8) !void {
++        const program: Program = try .of(said);
++        const size = try self.compiler.sizeOf(program);
++        if (size.registers > few_registers.most_registers) _ = self.too_large.fetchAdd(1, .monotonic);
++        // And what comes near, for whoever makes it larger.
++        if (size.registers + 15 > few_registers.most_registers) std.debug.print("FXC: {s} has {d} registers and {d} instructions\n", .{ program.entry, size.registers, size.instructions });
++    }
++};
++
++test "on Direct3D 12 no program that Windows' software driver gets has more registers than it comes to the end of" {
++    if (builtin.os.tag != .windows) return error.SkipZigTest;
++    var rig: fxc.Rig = undefined;
++    try rig.init();
++    defer rig.deinit();
++    const checker = &rig.checker;
++    // Whatever draws here: this is about what that driver is given.
++    adapter_class.note(.{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_D3D12 });
++    var heard: Heard = .{};
++    defer heard.deinit();
++    heard.begin();
++    defer Heard.end();
++    var renderer: world_renderer.WorldRenderer = undefined;
++    rig.start(&renderer);
++    defer renderer.deinit();
++
++    for ([_]components.EnvironmentBouncedLight{ .low, .high }) |quality| {
++        checker.open("the passes of bounced light, {t}", .{quality});
++        const field = try bounced_light.newField(&renderer, quality, .live);
++        defer field.destroy();
++        const scene = field.collector.scene.layout;
++        for (0..light_probes.LightProbes.pipeline_count) |number| field.probes.makePipeline(scene, number);
++        var picture: light_picture.LightPicture = .init(&renderer.pipeline, scene);
++        defer picture.deinit();
++        picture.ensurePipelines(&renderer.pipeline, true, true, field.probes.shape.asks.apart);
++        var tracer: path_tracer.PathTracer = .init(allocator, renderer.device, renderer.queue);
++        defer tracer.deinit();
++        tracer.ensurePipeline(scene);
++        checker.close();
++    }
++    checker.open("what a surface is lit through, with bounced light", .{});
++    renderer.pipeline.useProbes(true);
++    renderer.warmUp();
++    checker.close();
++    checker.open("water, with bounced light", .{});
++    for (std.enums.values(water_pipeline.Side)) |side| try std.testing.expect(renderer.pipeline.water.own(&renderer.pipeline, side, true) != null);
++    checker.close();
++    // What a game's author writes may be larger than this, and nobody here can know.
++    checker.open("a game's own surface in a weather, with bounced light", .{});
++    renderer.pipeline.weathered = .full;
++    var own = try renderer.pipeline.buildCustomPipelines(allocator, own_surface, false, false, rig.gpu.instance);
++    defer own.deinit();
++    checker.close();
++    if (own.answer.problem()) |text| {
++        std.debug.print("FXC: {s}\n", .{text});
++        return error.DoesNotCompile;
++    }
++    try rig.finish("what Windows' software driver gets");
++    Heard.end();
++
++    try std.testing.expect(!heard.lost);
++    var sizes: Sizes = .{ .compiler = try .open(), .texts = heard.texts.items };
++    defer sizes.compiler.library.close();
++    var threads: [16]std.Thread = undefined;
++    var begun: usize = 0;
++    while (begun < @min(threads.len, std.Thread.getCpuCount() catch 1)) : (begun += 1) threads[begun] = try .spawn(.{}, Sizes.take, .{&sizes});
++    for (threads[0..begun]) |thread| thread.join();
++    std.debug.print("FXC: {d} programs, {d} with more than {d} registers\n", .{ heard.texts.items.len, sizes.too_large.raw, few_registers.most_registers });
++    // Or the log says it in other words now, and this says nothing.
++    var found: usize = 0;
++    for ([_][]const u8{ "\"cs_probe_asks\"", "\"cs_probe_few\"", "\"follow_paths\"", "\"trace_probes\"", "\"fs_main", "\"fs_water", "\"fs_custom" }) |entry| {
++        for (heard.texts.items) |text| {
++            if (std.mem.indexOf(u8, text[0..@min(text.len, 200)], entry) == null) continue;
++            found += 1;
++            break;
++        }
++    }
++    try std.testing.expectEqual(7, found);
++    try std.testing.expectEqual(0, sizes.unread.raw);
++    try std.testing.expectEqual(0, sizes.too_large.raw);
++}
+diff --git a/src/gpu/few_registers.zig b/src/gpu/few_registers.zig
+new file mode 100644
+index 000000000..9edc63e90
+--- /dev/null
++++ b/src/gpu/few_registers.zig
+@@ -0,0 +1,220 @@
++//! **A shader for Windows' software driver, whose waiting numbers lie in memory.** That driver never
++//! ends a frame with some programs that Microsoft's FXC gives more than 73 registers, and keeps the
++//! processor busy for as long (docs/RENDERING.md → "Traps"). What fills them is what waits through a
++//! long loop: where the surface is, what the loops before found. `inMemory` writes the same text with
++//! those numbers in arrays, which take no register. What is computed stays the same, step for step.
++//!
++//! Every other driver gets the text as it is: a graphics card's own compiler counts registers its own
++//! way, and memory is slow there.
++//!
++//! FXC sees through an array where it knows the place, and keeps the number in a register after all. So
++//! each is written at 0 and read at `id.z`, which is 0 in a pass one group deep, and only we know that.
++const std = @import("std");
++const wgpu = @import("wgpu");
++const adapter_class = @import("adapter_class.zig");
++const log = @import("../util/log.zig").scoped(.gpu);
++const pipeline_share = @import("pipeline_share.zig");
++const trace_pass = @import("trace_pass.zig");
++
++const Allocator = std.mem.Allocator;
++
++/// How many registers a program may have at most: none with so many ever hung, one with 82 did.
++pub const most_registers = 73;
++
++/// Values of one type that a function keeps in memory: parameters, or what it declares once.
++pub const Kept = struct {
++    function: []const u8,
++    type: []const u8,
++    names: []const []const u8,
++};
++
++/// What `probe_light` (light_probes.wgsl) holds while it asks one probe after another. Without them
++/// the pass over every texel has 97 registers and the one over the few that look again 112; with them 61 and 64.
++pub const light_picture = [_]Kept{
++    .{ .function = "probe_light", .type = "vec3<f32>", .names = &.{ "position", "face", "mirror", "back", "asks", "first", "finds" } },
++    .{ .function = "probe_light", .type = "vec2<f32>", .names = &.{ "at_normal", "off", "inside", "least", "tilts", "doubtful", "certain", "again", "of_eight" } },
++    .{ .function = "probe_light", .type = "vec2<u32>", .names = &.{ "matte_before", "mirror_before", "sides_before", "sure_before", "others_before", "place_before" } },
++    .{ .function = "probe_light", .type = "u32", .names = &.{"weights_before"} },
++    .{ .function = "probe_light", .type = "ProbeLight", .names = &.{"total"} },
++    .{ .function = "probe_light", .type = "f32", .names = &.{ "turn", "turns", "sofar", "weights", "looked_past", "level", "spacing", "far", "warily", "farthest", "lift", "goes", "known", "clear", "plain", "share", "last", "ahead" } },
++    .{ .function = "probe_light", .type = "bool", .names = &.{ "beyond", "on_way" } },
++};
++
++/// What a path holds while its next ray looks for what it meets (path_tracer.wgsl): 75 registers
++/// without them, 66 with them.
++pub const paths = [_]Kept{
++    .{ .function = "follow_paths", .type = "vec4<f32>", .names = &.{ "sum", "seen" } },
++    .{ .function = "follow_on", .type = "vec3<f32>", .names = &.{ "begins", "leaving", "along", "light", "carried" } },
++    .{ .function = "follow_on", .type = "f32", .names = &.{ "first", "blunt", "fog" } },
++    .{ .function = "follow_on", .type = "TraceHit", .names = &.{"hit"} },
++    .{ .function = "follow_on", .type = "bool", .names = &.{"seen"} },
++    .{ .function = "straight_light", .type = "vec3<f32>", .names = &.{ "total", "chosen_light" } },
++    .{ .function = "straight_light", .type = "f32", .names = &.{ "weights", "pick" } },
++};
++
++pub const Error = error{
++    /// The text has no such function.
++    NoFunction,
++    /// The function has no such parameter and declares no such value.
++    NoName,
++    /// The function declares it twice, or one hides the other: which of them a line means takes more than reading it.
++    TwoOfAName,
++    /// The pass doesn't begin with `@builtin(global_invocation_id) id: vec3<u32>`.
++    NoEntry,
++} || Allocator.Error;
++
++/// The pipeline of a pass that has too many registers for Windows' software driver: there with what `kept` names in
++/// memory, on every other driver `trace_pass.pipeline` of `source` as it is.
++pub fn pipeline(
++    device: wgpu.WGPUDevice,
++    label: []const u8,
++    source: []const u8,
++    entry: []const u8,
++    kept: []const Kept,
++    layouts: []const wgpu.WGPUBindGroupLayout,
++    constants: []const trace_pass.Constant,
++) wgpu.WGPUComputePipeline {
++    if (!adapter_class.current().isWindowsSoftware()) return trace_pass.pipeline(device, label, source, entry, layouts, constants);
++    const allocator = pipeline_share.allocator;
++    // Every name is there, or the tests were red: this is for want of memory.
++    const text = inMemory(allocator, source, entry, kept) catch |err| {
++        log.err("{s} stays as large as it is, and Windows may never end it: {t}", .{ entry, err });
++        return trace_pass.pipeline(device, label, source, entry, layouts, constants);
++    };
++    defer allocator.free(text);
++    return trace_pass.pipeline(device, label, text, entry, layouts, constants);
++}
++
++/// `source` with what `kept` names in memory, for its pass `entry`. The caller frees it.
++pub fn inMemory(allocator: Allocator, source: []const u8, entry: []const u8, kept: []const Kept) Error![]u8 {
++    var text = try std.mem.concat(allocator, u8, &.{ source, "\nvar<private> kept_from: u32;\n" });
++    errdefer allocator.free(text);
++    for (kept, 0..) |values, group| {
++        const next = try withKept(allocator, text, values, group);
++        allocator.free(text);
++        text = next;
++    }
++    const begins = try std.fmt.allocPrint(allocator, "\nfn {s}(@builtin(global_invocation_id) id: vec3<u32>) {{\n", .{entry});
++    defer allocator.free(begins);
++    const at = (std.mem.indexOf(u8, text, begins) orelse return error.NoEntry) + begins.len;
++    const whole = try std.mem.concat(allocator, u8, &.{ text[0..at], "    kept_from = id.z;\n", text[at..] });
++    allocator.free(text);
++    return whole;
++}
++
++/// `text` with one group of values in an array of their type.
++fn withKept(allocator: Allocator, text: []const u8, values: Kept, group: usize) Error![]u8 {
++    const begins = try std.fmt.allocPrint(allocator, "\nfn {s}(", .{values.function});
++    defer allocator.free(begins);
++    const head = (std.mem.indexOf(u8, text, begins) orelse return error.NoFunction) + 1;
++    const body = (std.mem.indexOfPos(u8, text, head, "{\n") orelse return error.NoFunction) + 2;
++    const end = std.mem.indexOfPos(u8, text, body, "\n}\n") orelse return error.NoFunction;
++
++    var out: std.ArrayList(u8) = .empty;
++    errdefer out.deinit(allocator);
++    try out.appendSlice(allocator, text[0..body]);
++    for (values.names, 0..) |name, index| {
++        const given = hasParameter(text[head..body], name);
++        const declared = countDeclared(text[body..end], name);
++        if (declared + @intFromBool(given) > 1) return error.TwoOfAName;
++        if (given) try out.print(allocator, "    kept_{d}[{d}][0] = {s};\n", .{ group, index, name }) else if (declared == 0) return error.NoName;
++    }
++    try keepIn(allocator, &out, text[body..end], values.names, group);
++    try out.appendSlice(allocator, text[end..]);
++    try out.print(allocator, "var<private> kept_{d}: array<array<{s}, 2>, {d}>;\n", .{ group, values.type, values.names.len });
++    return out.toOwnedSlice(allocator);
++}
++
++/// Append `body` to `out`, each of `names` as its place in memory.
++fn keepIn(allocator: Allocator, out: *std.ArrayList(u8), body: []const u8, names: []const []const u8, group: usize) Allocator.Error!void {
++    var words: Words = .{ .text = body };
++    var copied: usize = 0;
++    while (words.next()) |word| {
++        const index = indexOfName(names, word.of(body)) orelse continue;
++        const declares = word.declares(body);
++        try out.appendSlice(allocator, body[copied..if (declares) word.begin - "let ".len else word.begin]);
++        const writes = declares or isWritten(body[word.end..]);
++        try out.print(allocator, "kept_{d}[{d}][{s}]", .{ group, index, if (writes) "0" else "kept_from" });
++        copied = word.end;
++        // The array has the type already.
++        if (declares and body[copied] == ':') copied = std.mem.indexOfPos(u8, body, copied, " = ") orelse copied;
++    }
++    try out.appendSlice(allocator, body[copied..]);
++}
++
++/// The names in a piece of WGSL that stand for values: no comment, no number, no field and no function.
++const Words = struct {
++    text: []const u8,
++    at: usize = 0,
++
++    const Word = struct {
++        begin: usize,
++        end: usize,
++
++        fn of(self: Word, text: []const u8) []const u8 {
++            return text[self.begin..self.end];
++        }
++
++        fn declares(self: Word, text: []const u8) bool {
++            const before = text[0..self.begin];
++            return std.mem.endsWith(u8, before, " let ") or std.mem.endsWith(u8, before, " var ") or std.mem.endsWith(u8, before, "(var ");
++        }
++    };
++
++    fn next(self: *Words) ?Word {
++        while (self.at < self.text.len) {
++            const begin = self.at;
++            const letter = self.text[begin];
++            if (std.mem.startsWith(u8, self.text[begin..], "//")) {
++                self.at = std.mem.indexOfScalarPos(u8, self.text, begin, '\n') orelse self.text.len;
++                continue;
++            }
++            self.at += 1;
++            if (!isOfName(letter)) continue;
++            while (self.at < self.text.len and isOfName(self.text[self.at])) self.at += 1;
++            if (std.ascii.isDigit(letter)) continue;
++            if (begin > 0 and self.text[begin - 1] == '.') continue;
++            if (self.at < self.text.len and self.text[self.at] == '(') continue;
++            return .{ .begin = begin, .end = self.at };
++        }
++        return null;
++    }
++};
++
++fn isOfName(letter: u8) bool {
++    return std.ascii.isAlphanumeric(letter) or letter == '_';
++}
++
++fn indexOfName(names: []const []const u8, word: []const u8) ?usize {
++    for (names, 0..) |name, index| if (std.mem.eql(u8, name, word)) return index;
++    return null;
++}
++
++/// Whether what follows a name gives it a value, or a field of it: ` = `, `.rgb += `.
++fn isWritten(after: []const u8) bool {
++    var at: usize = 0;
++    while (at < after.len and (isOfName(after[at]) or after[at] == '.')) at += 1;
++    if (at == after.len or after[at] != ' ') return false;
++    at += 1;
++    if (at < after.len and std.mem.indexOfScalar(u8, "+-*/", after[at]) != null) at += 1;
++    return std.mem.startsWith(u8, after[at..], "= ");
++}
++
++fn hasParameter(head: []const u8, name: []const u8) bool {
++    var words: Words = .{ .text = head };
++    while (words.next()) |word| {
++        if (std.mem.eql(u8, word.of(head), name) and head[word.end] == ':') return true;
++    }
++    return false;
++}
++
++fn countDeclared(body: []const u8, name: []const u8) usize {
++    var words: Words = .{ .text = body };
++    var count: usize = 0;
++    while (words.next()) |word| count += @intFromBool(word.declares(body) and std.mem.eql(u8, word.of(body), name));
++    return count;
++}
++
++test {
++    _ = @import("few_registers_tests.zig");
++}
+diff --git a/src/gpu/few_registers_tests.zig b/src/gpu/few_registers_tests.zig
+new file mode 100644
+index 000000000..c98aca85c
+--- /dev/null
++++ b/src/gpu/few_registers_tests.zig
+@@ -0,0 +1,93 @@
++//! What `few_registers.zig` makes of a shader's text. How many registers that leaves is counted on
++//! Windows (`d3d12_fxc_size_tests.zig`), and that the picture stays the same in `light_picture_tests.zig`.
++const std = @import("std");
++const few_registers = @import("few_registers.zig");
++const light_picture = @import("light_picture.zig");
++const path_tracer = @import("path_tracer.zig");
++
++const testing = std.testing;
++const allocator = testing.allocator;
++
++const sample =
++    \\struct Sum { light: f32, share: f32 }
++    \\
++    \\// What light( has.
++    \\fn light(place: vec3<f32>, wide: f32) -> f32 {
++    \\    var total = Sum(0.0, 1.0);
++    \\    let near: f32 = wide * 2.0e-3;
++    \\    for (var turn = 0.0; turn <= near; turn += 1.0) {
++    \\        // total is what the loop has so far, near or not.
++    \\        total.light += place.x * total.share;
++    \\        if (total.light == near) {
++    \\            total = Sum(near, turn);
++    \\        }
++    \\    }
++    \\    return total.light + near(place) + other.near;
++    \\}
++    \\
++    \\@compute @workgroup_size(8, 8)
++    \\fn main(@builtin(global_invocation_id) id: vec3<u32>) {
++    \\    let near = light(vec3<f32>(id), 1.0);
++    \\}
++    \\
++;
++
++test "what a function keeps in memory is written at one place and read at another, and nothing else changes" {
++    const made = try few_registers.inMemory(allocator, sample, "main", &.{
++        .{ .function = "light", .type = "f32", .names = &.{ "near", "turn" } },
++        .{ .function = "light", .type = "Sum", .names = &.{"total"} },
++        .{ .function = "light", .type = "vec3<f32>", .names = &.{"place"} },
++    });
++    defer allocator.free(made);
++    try testing.expectEqualStrings(
++        \\struct Sum { light: f32, share: f32 }
++        \\
++        \\// What light( has.
++        \\fn light(place: vec3<f32>, wide: f32) -> f32 {
++        \\    kept_2[0][0] = place;
++        \\    kept_1[0][0] = Sum(0.0, 1.0);
++        \\    kept_0[0][0] = wide * 2.0e-3;
++        \\    for (kept_0[1][0] = 0.0; kept_0[1][kept_from] <= kept_0[0][kept_from]; kept_0[1][0] += 1.0) {
++        \\        // total is what the loop has so far, near or not.
++        \\        kept_1[0][0].light += kept_2[0][kept_from].x * kept_1[0][kept_from].share;
++        \\        if (kept_1[0][kept_from].light == kept_0[0][kept_from]) {
++        \\            kept_1[0][0] = Sum(kept_0[0][kept_from], kept_0[1][kept_from]);
++        \\        }
++        \\    }
++        \\    return kept_1[0][kept_from].light + near(kept_2[0][kept_from]) + other.near;
++        \\}
++        \\
++        \\@compute @workgroup_size(8, 8)
++        \\fn main(@builtin(global_invocation_id) id: vec3<u32>) {
++        \\    kept_from = id.z;
++        \\    let near = light(vec3<f32>(id), 1.0);
++        \\}
++        \\
++        \\var<private> kept_from: u32;
++        \\var<private> kept_0: array<array<f32, 2>, 2>;
++        \\var<private> kept_1: array<array<Sum, 2>, 1>;
++        \\var<private> kept_2: array<array<vec3<f32>, 2>, 1>;
++        \\
++    , made);
++}
++
++test "a name that isn't there, and one that stands for two values, is refused" {
++    const Case = struct { few_registers.Error, []const u8, few_registers.Kept };
++    const twice = "\nfn light(wide: f32) {\n    let goes = wide;\n    if (goes > 0.0) {\n        let goes = 1.0;\n        let wide = 2.0;\n    }\n}\n\nfn main(@builtin(global_invocation_id) id: vec3<u32>) {\n}\n";
++    for ([_]Case{
++        .{ error.NoFunction, "main", .{ .function = "dark", .type = "f32", .names = &.{"goes"} } },
++        .{ error.NoName, "main", .{ .function = "light", .type = "f32", .names = &.{"come"} } },
++        .{ error.TwoOfAName, "main", .{ .function = "light", .type = "f32", .names = &.{"goes"} } },
++        .{ error.TwoOfAName, "main", .{ .function = "light", .type = "f32", .names = &.{"wide"} } },
++        .{ error.NoEntry, "other", .{ .function = "light", .type = "f32", .names = &.{} } },
++    }) |case| {
++        try testing.expectError(case[0], few_registers.inMemory(allocator, twice, case[1], &.{case[2]}));
++    }
++}
++
++test "the passes that Windows' software driver gets from memory have all that is kept for them" {
++    for ([_][]const u8{ "cs_probe_asks", "cs_probe_few" }) |entry| {
++        allocator.free(try few_registers.inMemory(allocator, light_picture.source, entry, &few_registers.light_picture));
++    }
++    allocator.free(try few_registers.inMemory(allocator, path_tracer.shader, "follow_paths", &few_registers.paths));
++}
+diff --git a/src/gpu/light_behind_tests.zig b/src/gpu/light_behind_tests.zig
+index 906b1000c..d53ccd6ca 100644
+--- a/src/gpu/light_behind_tests.zig
++++ b/src/gpu/light_behind_tests.zig
+@@ -478,6 +478,8 @@ test "light_behind: a picture beside the frames waits a second for the light at
+     // From the moment on that it is asked for, before a frame is drawn with it.
+     room.turn(.low);
+     const made = pipeline_share.counts(renderer.device).made;
++    // The picture before may have taken a slow machine longer than a window that is looked at goes without a frame.
++    room.behind().drawn_at += std.time.ns_per_hour;
+     try expect(!light_behind.reaches(renderer, .low));
+     const early = try room.asWindow();
+     defer early.deinit();
+diff --git a/src/gpu/light_picture.zig b/src/gpu/light_picture.zig
+index cc6ccedcc..4776efa77 100644
+--- a/src/gpu/light_picture.zig
++++ b/src/gpu/light_picture.zig
+@@ -24,6 +24,7 @@ const blocking_io = @import("../util/blocking_io.zig");
+ const compute = @import("compute.zig");
+ const env_uniforms = @import("../environment/uniforms.zig");
+ const far_parts = @import("far_parts.zig");
++const few_registers = @import("few_registers.zig");
+ const forward = @import("forward_pipeline.zig");
+ const light_depth = @import("light_depth.zig");
+ const light_keep = @import("light_keep.zig");
+@@ -732,7 +733,7 @@ pub const LightPicture = struct {
+     /// The same of another text than `source`, for a test.
+     pub fn askPipelineOf(self: *const LightPicture, text: []const u8, plain: bool, apart: bool) wgpu.WGPUComputePipeline {
+         const constants = [_]trace_pass.Constant{ .{ .name = "PROBE_LIT", .value = 1 }, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_PLAIN", .value = @floatFromInt(@intFromBool(plain)) }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(apart)) }, self.farRaysAnswer() };
+-        return trace_pass.pipeline(self.device, "light_picture", text, "cs_probe_asks", &.{ self.probes_layout, self.asks_layout }, &constants);
++        return few_registers.pipeline(self.device, "light_picture", text, "cs_probe_asks", &few_registers.light_picture, &.{ self.probes_layout, self.asks_layout }, &constants);
+     }
+ 
+     /// Whether what asks the probes may leave the light past the last of them to rays. Where none go out the sky would have it, in a closed hall as well.
+@@ -749,7 +750,7 @@ pub const LightPicture = struct {
+             .keeps => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_picture", &.{ self.told_layout, self.keeps_layout }, &.{}),
+             .asks, .asks_apart => self.askPipeline(true, step == .asks_apart),
+             .groups => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few_groups", &.{ self.told_layout, self.groups_layout }, &.{}),
+-            .few, .few_apart => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_few", &.{ self.probes_layout, self.few_layout }, &.{ lit, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(step == .few_apart)) }, self.farRaysAnswer() }),
++            .few, .few_apart => few_registers.pipeline(self.device, "light_picture", source, "cs_probe_few", &few_registers.light_picture, &.{ self.probes_layout, self.few_layout }, &.{ lit, .{ .name = "PROBE_PICTURE", .value = 1 }, .{ .name = "PROBE_APART", .value = @floatFromInt(@intFromBool(step == .few_apart)) }, self.farRaysAnswer() }),
+             .far_test => trace_pass.pipeline(self.device, "light_far", far_source, "cs_probe_far_test", &.{ self.sky_layout, self.rays_layout, self.far_test_layout }, &.{}),
+             .far_pick => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_far_pick", &.{ self.told_layout, self.far_pick_layout }, &.{}),
+             .far_groups => trace_pass.pipeline(self.device, "light_picture", source, "cs_probe_far_groups", &.{ self.told_layout, self.far_groups_layout }, &.{}),
+@@ -1199,6 +1200,7 @@ pub const LightPicture = struct {
+ test {
+     _ = @import("together.zig");
+     _ = @import("light_picture_tests.zig");
++    _ = few_registers;
+     _ = @import("light_keep.zig");
+     _ = @import("light_contact_render_tests.zig");
+ }
+diff --git a/src/gpu/light_picture_tests.zig b/src/gpu/light_picture_tests.zig
+index fd5002e01..87f44e9c7 100644
+--- a/src/gpu/light_picture_tests.zig
++++ b/src/gpu/light_picture_tests.zig
+@@ -4,6 +4,7 @@
+ //! `bounced_light_tests.zig`.
+ const std = @import("std");
+ const wgpu = @import("wgpu");
++const adapter_class = @import("adapter_class.zig");
+ const compute = @import("compute.zig");
+ const headless = @import("headless.zig");
+ const light_picture = @import("light_picture.zig");
+@@ -1270,6 +1271,54 @@ test "light_picture: where a graphics card loses how well a place is seen, the p
+     }
+ }
+ 
++test "light_picture: what asks the probes finds the same with its numbers in memory, as Windows' software driver has it" {
++    const real = adapter_class.current();
++    // There it has no other form.
++    if (real.isWindowsSoftware()) return error.SkipZigTest;
++    defer adapter_class.note(real);
++    const device = try headless.sharedDevice();
++    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(3.4, 1.5, 3.3), math.vec3(0, 1, 1.4));
++    for ([_]components.EnvironmentBouncedLight{ .low, .high }) |quality| {
++        var renderer = WorldRenderer.init(allocator, device.device, device.queue);
++        defer renderer.deinit();
++        renderer.bounced.rounds = 4;
++        var world = World.init(allocator);
++        defer world.deinit();
++        try roomWithDoor(&world);
++        try world.setComponent(try world.createEntity(), components.Environment, .{ .sky = .gradient, .bounced_light = quality });
++        // The first picture lets the light settle, and has the pipelines made.
++        allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null));
++        const light = &renderer.light_picture.?;
++        var pictures: [2][]u8 = undefined;
++        var drawn: usize = 0;
++        defer for (pictures[0..drawn]) |picture| allocator.free(picture);
++        for (&pictures, [_]bool{ false, true }) |*picture, in_memory| {
++            if (in_memory) {
++                adapter_class.note(.{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_D3D12 });
++                defer adapter_class.note(real);
++                for (if (quality == .low) [_]light_picture.Step{ .asks_apart, .few_apart } else [_]light_picture.Step{ .asks, .few }) |step| {
++                    const plain = light.pipelines.get(step).?;
++                    light.makePipeline(renderer.pipeline.base(), @backingInt(step));
++                    // Or this compares a pass with itself.
++                    try testing.expect(light.pipelines.get(step).? != plain);
++                    pipeline_share.releaseComputePipeline(plain);
++                }
++            }
++            picture.* = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
++            drawn += 1;
++        }
++        var off: usize = 0;
++        var most: u8 = 0;
++        for (pictures[0], pictures[1]) |one, other| {
++            most = @max(most, @max(one, other) - @min(one, other));
++            off += @intFromBool(one != other);
++        }
++        errdefer std.debug.print("{t}: {d} bytes differ, by {d} at most\n", .{ quality, off, most });
++        // Two programs may round the last bit another way, here and there.
++        try testing.expect(most <= 1 and off <= pictures[0].len / 100);
++    }
++}
++
+ test "light_picture: the plain looks tell the light of nearly every place in a room, whatever compiles them" {
+     // No card is needed for it: Direct3D 12's FXC had dropped the branch that leads to the plain looks, in Windows' software driver as well. All of the
+     // texels were asked with all looks from the beginning, and the picture was right.
+diff --git a/src/gpu/path_tracer.zig b/src/gpu/path_tracer.zig
+index df35ee09b..dc9794adb 100644
+--- a/src/gpu/path_tracer.zig
++++ b/src/gpu/path_tracer.zig
+@@ -12,6 +12,7 @@ const wgpu = @import("wgpu");
+ const zm = @import("zmath");
+ const blocking_io = @import("../util/blocking_io.zig");
+ const compute = @import("compute.zig");
++const few_registers = @import("few_registers.zig");
+ const pipeline_share = @import("pipeline_share.zig");
+ const passes = @import("passes.zig");
+ const submit = @import("submit.zig");
+@@ -255,12 +256,17 @@ pub const PathTracer = struct {
+         while (try self.step(picture, &band)) |_| {}
+     }
+ 
++    /// What follows the paths through a scene of this layout, made if it isn't there yet.
++    pub fn ensurePipeline(self: *PathTracer, scene: wgpu.WGPUBindGroupLayout) void {
++        if (self.pipeline == null) self.pipeline = few_registers.pipeline(self.device, "path_tracer", shader, "follow_paths", &few_registers.paths, &.{ self.layout, scene }, &.{.{ .name = "TRACE_SMOOTH", .value = 1 }});
++    }
++
+     /// Get ready to sum the samples of the picture's rows from `first_row` on:
+     /// `step` does, until it answers null. One band at a time.
+     pub fn begin(self: *PathTracer, picture: Picture, first_row: u32, rows: u32) !Band {
+         const scene_group = try picture.scene.bindGroup();
+         self.makeRoom(picture.width * rows);
+-        if (self.pipeline == null) self.pipeline = trace_pass.pipeline(self.device, "path_tracer", shader, "follow_paths", &.{ self.layout, picture.scene.layout }, &.{.{ .name = "TRACE_SMOOTH", .value = 1 }});
++        self.ensurePipeline(picture.scene.layout);
+         const pixels: u64 = @as(u64, picture.width) * rows;
+         return .{
+             .pieces = .{
+diff --git a/src/gpu/path_tracer_tests.zig b/src/gpu/path_tracer_tests.zig
+index 8c3e3d687..3dd0213a8 100644
+--- a/src/gpu/path_tracer_tests.zig
++++ b/src/gpu/path_tracer_tests.zig
+@@ -6,6 +6,7 @@
+ const std = @import("std");
+ const wgpu = @import("wgpu");
+ const zm = @import("zmath");
++const adapter_class = @import("adapter_class.zig");
+ const headless = @import("headless.zig");
+ const support = @import("trace_test_support.zig");
+ const trace_scene = @import("trace_scene.zig");
+@@ -245,6 +246,28 @@ test "path_tracer: the same picture comes out however the work is cut" {
+     }
+ }
+ 
++test "path_tracer: the same picture comes out with what waits for the rays in memory, as Windows' software driver has it" {
++    const real = adapter_class.current();
++    // There it has no other form, and is compared with a card's answers by every test here.
++    if (real.isWindowsSoftware()) return error.SkipZigTest;
++    defer adapter_class.note(real);
++    var sums: [2][][4]f32 = undefined;
++    var drawn: usize = 0;
++    defer for (sums[0..drawn]) |held| allocator.free(held);
++    for (&sums, [_]adapter_class.Adapter{ real, .{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_D3D12 } }) |*held, adapter| {
++        var stage = try Stage.init();
++        defer stage.deinit();
++        adapter_class.note(adapter);
++        defer adapter_class.note(real);
++        try stage.lightUp(0.7);
++        try stage.stand(.{ -4, -1, -4 }, .{ 4, 0, 4 }, .{ .base = .{ 0.8, 0.3, 0.2 }, .roughness = 0.4 });
++        try stage.stand(.{ -0.5, 0, -0.5 }, .{ 0.5, 1, 0.5 }, .{ .base = .{ 0.9, 0.9, 0.9 }, .metallic = 1, .roughness = 0.2 });
++        held.* = try stage.sumsOf(.{ 2, 2, 3 }, .{ 0, 0.3, 0 }, 0.8, 96, .{ .samples = 16 });
++        drawn += 1;
++    }
++    try expectSameSums(sums[0], sums[1]);
++}
++
+ test "path_tracer: a GPU error leaves no hole in a picture, and a lost graphics card ends it" {
+     var stage = try Stage.init();
+     defer stage.deinit();
+diff --git a/src/gpu/world_renderer.zig b/src/gpu/world_renderer.zig
+index 14b3d6e62..638d13e06 100644
+--- a/src/gpu/world_renderer.zig
++++ b/src/gpu/world_renderer.zig
+@@ -2732,6 +2732,7 @@ test {
+     _ = @import("d3d12_fxc_water_tests.zig");
+     _ = @import("d3d12_fxc_fur_tests.zig");
+     _ = @import("d3d12_fxc_frame_tests.zig");
++    _ = @import("d3d12_fxc_size_tests.zig");
+     // A second renderer on one device compiles nothing the first has
+     // (docs/RENDERING.md -> "Pipelines made once a device").
+     _ = @import("pipeline_share.zig");
