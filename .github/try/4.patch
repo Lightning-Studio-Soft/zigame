@@ -1,0 +1,72 @@
+diff --git a/src/gpu/d3d12_fxc_frame_tests.zig b/src/gpu/d3d12_fxc_frame_tests.zig
+index abe32753f..52585a6fc 100644
+--- a/src/gpu/d3d12_fxc_frame_tests.zig
++++ b/src/gpu/d3d12_fxc_frame_tests.zig
+@@ -133,6 +133,7 @@ fn checkBouncedLight(rig: *fxc.Rig, renderer: *world_renderer.WorldRenderer, wor
+ const sphere_sdf = "fn sdf_distance(p: vec3f) -> f32 { return length(p) - 1.0; }\n";
+ 
+ test "on Direct3D 12 through FXC the passes and the frames of a world with everything in it compile" {
++    if (std.c.getenv("PROBE") == null) return error.SkipZigTest;
+     var rig: fxc.Rig = undefined;
+     try rig.init();
+     defer rig.deinit();
+@@ -259,6 +260,7 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
+     checker.close();
+ 
+     try checkBouncedLight(&rig, &renderer, &world, camera);
++    if (std.c.getenv("PROBE") != null) return rig.finish("the frames up to the paths");
+     // What falls, each way it is shown: with the scene, over a picture smoothed
+     // over time, over one that was enlarged and over one that was rebuilt; as
+     // light and as what the screen shows. And the ground it lies on.
+diff --git a/src/gpu/path_tracer.zig b/src/gpu/path_tracer.zig
+index df35ee09b..d175616c7 100644
+--- a/src/gpu/path_tracer.zig
++++ b/src/gpu/path_tracer.zig
+@@ -233,6 +233,9 @@ pub const PathTracer = struct {
+ 
+     /// Make `picture` and show it in `target`. Answers when it is done.
+     pub fn paint(self: *PathTracer, picture: Picture, target: Target) !void {
++        std.debug.print("PROBE paint begins\n", .{});
++        _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
++        std.debug.print("PROBE what came before it is drawn\n", .{});
+         self.longest_ns = 0;
+         const rows = bandRows(picture);
+         var first_row: u32 = 0;
+@@ -261,6 +264,7 @@ pub const PathTracer = struct {
+         const scene_group = try picture.scene.bindGroup();
+         self.makeRoom(picture.width * rows);
+         if (self.pipeline == null) self.pipeline = trace_pass.pipeline(self.device, "path_tracer", shader, "follow_paths", &.{ self.layout, picture.scene.layout }, &.{.{ .name = "TRACE_SMOOTH", .value = 1 }});
++        std.debug.print("PROBE its pipeline is made\n", .{});
+         const pixels: u64 = @as(u64, picture.width) * rows;
+         return .{
+             .pieces = .{
+@@ -342,8 +346,10 @@ pub const PathTracer = struct {
+             trace_pass.end(pass);
+             if (!submit.submitEncoderChecked(self.queue, encoder, "path_tracer")) continue;
+             // One piece at a time: a queue of them would hold up everything else.
++            std.debug.print("PROBE piece {d},{d} of {d}x{d} is sent\n", .{ frame.corner[0], frame.corner[1], frame.extent[0], frame.extent[1] });
+             _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
+             if (gpu_errors.deviceLost()) break;
++            std.debug.print("PROBE piece done\n", .{});
+             gpu_errors.madeAgain(@intCast(refused));
+             return;
+         }
+diff --git a/whole.sh b/whole.sh
+new file mode 100644
+index 000000000..c74707f67
+--- /dev/null
++++ b/whole.sh
+@@ -0,0 +1,13 @@
++# whole.sh <side by side> <minutes>: the real test up to its path-traced picture, in one process after the other until the minutes are over; one that
++# writes nothing for too long is asked where it stands, and ended
++e=$(ls -t $(find .zig-cache/o -type f \( -name test.exe -o -name test \)) | head -1); [ -f "$e" ] || { echo "NO PROGRAM"; exit 1; }; echo "program $e on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"
++cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; ls "$cdb"; mkdir -p w try-out; ends=$((SECONDS + $2 * 60)); : > w/all
++one() { i=$1; mkdir -p w/$i; s=$SECONDS; PROBE=1 $e --world=w/$i --cache-dir=w/$i/c > w/$i.log 2>&1 & p=$!; last=0; quiet=$SECONDS; how=
++  while kill -0 $p 2>/dev/null; do sleep 3; n=$(wc -c < w/$i.log); [ $n != $last ] && { last=$n; quiet=$SECONDS; }; lim=900; tail -1 w/$i.log | grep -q "PROBE\|bounced light, refl" && lim=400
++    if [ $((SECONDS - quiet)) -gt $lim ]; then w=$(cat /proc/$p/winpid); how=STANDS; echo "[$i] silent for $lim s, process $w, last: $(tail -1 w/$i.log | tr -d '\r')"
++      for k in 1 2; do "$cdb" -p $w -pv -c "~*k 40;!runaway;~*e r rip;q" > try-out/stacks-$i-$k.txt 2>&1; grep -a "warp!\|d3dcompiler\|test!\|wgpu\|D3D12" try-out/stacks-$i-$k.txt | sed 's/^[0-9a-f` ]*//;s/+0x.*//' | sort | uniq -c | sort -rn | head -14 | sed "s/^/[$i.$k] /"; grep -a -A8 "User Mode Time" try-out/stacks-$i-$k.txt | sed "s/^/[$i.$k] /"; sleep 15; done
++      cp w/$i.log try-out/log-$i.txt; taskkill //F //PID $w > /dev/null; break; fi; done
++  wait $p; x=$?; [ -z "$how" ] && { how=ok; [ $x = 0 ] || { how="ENDED-$x"; cp w/$i.log try-out/log-$i.txt; tail -5 w/$i.log; }; }
++  echo "ONE $i $how $((SECONDS - s)) s | $(grep -a 'FXC: a path-traced' w/$i.log | tr -d '\r')" | tee -a w/all; rm -rf w/$i; }
++i=0; while [ $SECONDS -lt $ends ]; do while [ $(jobs -rp | wc -l) -ge $1 ]; do sleep 1; done; [ $SECONDS -lt $ends ] || break; i=$((i + 1)); one $i & sleep 20; done; wait
++echo "RESULT $(wc -l < w/all) processes, $(grep -c ' STANDS ' w/all) stood still, $(grep -c ' ENDED-' w/all) ended early, $(grep -c ' ok ' w/all) whole"; true
