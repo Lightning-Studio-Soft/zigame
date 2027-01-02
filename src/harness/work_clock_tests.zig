@@ -141,8 +141,11 @@ test "work clock: what the thread waits for by itself is the game's, on the real
     defer work.deinit();
     const clock = work.clock();
     const began = clock.now();
-    // As a read from a slow disk would.
-    try std.Io.sleep(testing.io, .fromMilliseconds(5), .awake);
+    // As a read from a slow disk would. Windows wakes a sleeper at a beat of its timer, which may
+    // come sooner than it asked for: on until the wall's clock says that the time is over.
+    const wall: bench.Clock = .{ .real = testing.io };
+    const slept = wall.now();
+    while (wall.now() - slept < 5 * ms) try std.Io.sleep(testing.io, .fromMilliseconds(5), .awake);
     try testing.expect(clock.now() - began >= 5 * ms - ms);
     // The system's own count was read, where there is one.
     if (builtin.os.tag == .linux and work.count != null) {

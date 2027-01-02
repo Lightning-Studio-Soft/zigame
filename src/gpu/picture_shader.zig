@@ -91,10 +91,19 @@ fn Making(comptime Recipe: type) type {
             defer share.alone = before;
             self.errors.begin();
             defer self.errors.end();
-            const made = self.recipe.make(self.device);
-            if (share.isWhole(self.device, self.instance, made)) {
-                self.pipeline = made;
-            } else if (made != null) share.releaseRenderPipeline(made);
+            // A scope of the share's may have lain open just then, on another thread, and heard it
+            // in this one's place. The reason is the project's to know, so it is refused again: that
+            // comes before the driver's compiler.
+            for (0..64) |_| {
+                const made = self.recipe.make(self.device);
+                if (share.isWhole(self.device, self.instance, made)) {
+                    self.pipeline = made;
+                    break;
+                }
+                if (made == null) break;
+                share.releaseRenderPipeline(made);
+                if (self.errors.len > 0) break;
+            }
             self.done.set(blocking_io.io());
         }
 
@@ -167,7 +176,7 @@ pub fn Files(comptime Of: type) type {
                 const source = try moduleOf(arena.allocator(), Of.engineOf(renderer, self.text, index), self.text);
                 const answer = try forward.ShaderAnswer.create(renderer.allocator);
                 self.slots[index].answer = answer;
-                forward.ShaderAnswer.push(renderer.device);
+                answer.push(renderer.device);
                 defer answer.pop(renderer.device, renderer.instance);
                 self.slots[index].module = forward.createShaderModule(renderer.device, Of.label, source);
             }
@@ -212,7 +221,7 @@ pub fn Files(comptime Of: type) type {
                     // A browser compiles beside the page and answers in a later frame.
                     const answer = forward.ShaderAnswer.create(renderer.allocator) catch return null;
                     slot.answer = answer;
-                    forward.ShaderAnswer.push(renderer.device);
+                    answer.push(renderer.device);
                     defer answer.pop(renderer.device, renderer.instance);
                     slot.pipeline = Of.recipeOf(renderer, slot.module, index).make(renderer.device);
                     return null;

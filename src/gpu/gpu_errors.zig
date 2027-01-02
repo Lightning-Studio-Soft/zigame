@@ -134,7 +134,7 @@ pub fn takeSuspect() bool {
 /// callback's body, and the door a test uses to stand in for a driver.
 pub fn report(kind: []const u8, message: []const u8) void {
     defer if (std.mem.indexOf(u8, message, lost_words) != null) markLost(lost_words);
-    if (Aside.current) |aside| return aside.hear(message);
+    if (Aside.heard(message)) return;
     const number = errors.fetchAdd(1, .acq_rel) + 1;
     suspect.store(true, .release);
     keep(message);
@@ -154,9 +154,12 @@ pub fn report(kind: []const u8, message: []const u8) void {
 
 /// **What goes wrong on a thread that records nothing**, but makes a pipeline for later: it
 /// spoils no frame's work, so none is dropped for it, and whoever made the pipeline tells of
-/// it. For as long as `begin` to `end`, on that thread alone.
+/// it. For as long as `begin` to `end`, on that thread alone: wgpu calls back on the thread that
+/// made the mistake. **No scope may lie open on the device meanwhile** (`pipeline_share.pushScope`):
+/// an error goes to that one first, whoever laid it there.
 pub const Aside = struct {
-    storage: [max_message_bytes]u8 = undefined,
+    /// The engine's text stands around a project's, so the words may be many.
+    storage: [4096]u8 = undefined,
     len: usize = 0,
     before: ?*Aside = null,
 
@@ -169,6 +172,25 @@ pub const Aside = struct {
 
     pub fn end(self: *Aside) void {
         current = self.before;
+    }
+
+    /// Whether somebody on this thread hears of it: then it is no one else's. For a device's handler.
+    pub fn heard(words: []const u8) bool {
+        const aside = current orelse return false;
+        aside.hear(words);
+        return true;
+    }
+
+    /// Whoever hears this thread's errors now: for one that works in its place (`lend`).
+    pub fn listening() ?*Aside {
+        return current;
+    }
+
+    /// Have this thread's errors heard by `other`, which stands still meanwhile. What it gives
+    /// back is lent again when the work is done.
+    pub fn lend(other: ?*Aside) ?*Aside {
+        defer current = other;
+        return current;
     }
 
     /// The first thing that went wrong; empty for nothing.

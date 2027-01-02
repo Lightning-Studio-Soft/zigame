@@ -546,9 +546,8 @@ const Walk = struct {
         const makings: []custom_ahead.Making = custom_ahead.begin(renderer, self.arena, self.shaders.items, kinds, self.pictures.mirrors > 0) catch &.{};
         const waters: []water_ahead.Making = if (self.has_water and renderer.measured) water_ahead.begin(renderer, self.arena, kinds) catch &.{} else &.{};
         lit_ahead.makeWith(&renderer.pipeline, &self.shown, makings, waters);
-        const refused = custom_ahead.anyRefused(makings) or water_ahead.anyRefused(waters);
-        water_ahead.end(waters, refused);
-        const mirrors = custom_ahead.end(renderer, makings, refused);
+        water_ahead.end(waters);
+        const mirrors = custom_ahead.end(renderer, makings);
         // The only glossy thing in view may have a shader of its own.
         if (mirrors and self.pictures.mirrors > 0 and renderer.reflections == null)
             renderer.reflections = .init(renderer.device, renderer.queue);
