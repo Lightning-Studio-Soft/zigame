@@ -1,0 +1,186 @@
+diff --git a/clock.sh b/clock.sh
+new file mode 100644
+index 000000000..3160a86ac
+--- /dev/null
++++ b/clock.sh
+@@ -0,0 +1,3 @@
++# clock.sh <rounds> <side by side>: the light test again and again, and when it was where
++e=$(ls -t $(find .zig-cache/o -type f \( -name test.exe -o -name test \)) | head -1); echo "program $e on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; mkdir -p w
++for r in $(seq $1); do for i in $(seq $2); do ( mkdir -p w/$r.$i; $e --world=w/$r.$i --cache-dir=w/$r.$i/c > w/$r.$i.log 2>&1; x=$?; grep -a "PROBE" w/$r.$i.log | sed "s/^.*PROBE/[$r.$i of $2 beside] /"; echo "ONE $r.$i exit $x" ) & done; wait; done; true
+diff --git a/paths.sh b/paths.sh
+new file mode 100644
+index 000000000..cdc9e8f07
+--- /dev/null
++++ b/paths.sh
+@@ -0,0 +1,13 @@
++# paths.sh <silent seconds> <rounds> <side by side> <minutes>: the probe in one process after the other until the minutes are over; one that
++# writes nothing for so long is asked where it stands, and ended
++e=$(ls -t $(find .zig-cache/o -type f \( -name test.exe -o -name test \)) | head -1); echo "program $e on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"
++cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; ls "$cdb"; mkdir -p w try-out; ends=$((SECONDS + $4 * 60)); : > w/all
++one() { i=$1; mkdir -p w/$i; s=$SECONDS; PROBE=$2 $e --world=w/$i --cache-dir=w/$i/c > w/$i.log 2>&1 & p=$!; last=0; quiet=$SECONDS; how=
++  while kill -0 $p 2>/dev/null; do sleep 2; n=$(wc -c < w/$i.log); [ $n != $last ] && { last=$n; quiet=$SECONDS; }
++    if [ $((SECONDS - quiet)) -gt $3 ]; then w=$(cat /proc/$p/winpid); how=STANDS; echo "[$i] silent for $3 s, process $w, last: $(tail -1 w/$i.log | tr -d '\r')"
++      for k in 1 2; do "$cdb" -p $w -pv -c "~*k 40;!runaway;q" > try-out/stacks-$i-$k.txt 2>&1; grep -a "warp!\|d3dcompiler\|test!\|wgpu\|D3D12" try-out/stacks-$i-$k.txt | sed 's/^[0-9a-f` ]*//;s/+0x.*//' | sort | uniq -c | sort -rn | head -14 | sed "s/^/[$i.$k] /"; sleep 15; done
++      cp w/$i.log try-out/log-$i.txt; taskkill //F //PID $w > /dev/null; break; fi; done
++  wait $p; x=$?; [ -z "$how" ] && { how=ok; [ $x = 0 ] || { how="ENDED-$x"; cp w/$i.log try-out/log-$i.txt; tail -5 w/$i.log; }; }
++  echo "ONE $i $how $((SECONDS - s)) s | $(grep -a 'PROBE round' w/$i.log | sed 's/.*PROBE round //' | tr -d '\r' | tr '\n' ';')" | tee -a w/all; rm -rf w/$i; }
++i=0; while [ $SECONDS -lt $ends ]; do while [ $(jobs -rp | wc -l) -ge $3 ]; do sleep 1; done; i=$((i + 1)); one $i $2 $1 & sleep 3; done; wait
++echo "RESULT $(wc -l < w/all) processes, $(grep -c ' STANDS ' w/all) stood still, $(grep -c ' ENDED-' w/all) ended early, $(grep -c ' ok ' w/all) whole"; true
+diff --git a/regs.sh b/regs.sh
+new file mode 100644
+index 000000000..6dcef44c0
+--- /dev/null
++++ b/regs.sh
+@@ -0,0 +1,7 @@
++# regs.sh: the registers of every program that the path-traced picture of the probe is drawn through, as Direct3D's old compiler makes them
++e=$(ls -t $(find .zig-cache/o -type f \( -name test.exe -o -name test \)) | head -1); fxc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/fxc.exe | tail -1); mkdir -p w try-out/hlsl
++HLSL=1 PROBE=1 timeout 1500 $e --world=w/a --cache-dir=w/c > w/all.txt 2>&1; grep -a PROBE w/all.txt
++perl -ne 'if (/HLSL BEGIN (\d+)/) { $n = $1; $open = 1; next } if ($open && /for "?(\w+)"? at (\w+)/) { open F, ">try-out/hlsl/$n-$2-$1.hlsl"; $on = 1; $open = 0; next } $on = 0 if /HLSL END/; print F $_ if $on' w/all.txt; ls try-out/hlsl | wc -l; grep -a -A1 "HLSL BEGIN 0" w/all.txt | cut -c1-200
++one() { s=$1; b=$(basename $s .hlsl); n=${b##*-}; t=$(echo $b | cut -d- -f2); case $t in Compute) p=cs_5_1;; Fragment) p=ps_5_1;; *) p=vs_5_1;; esac; n=$(echo $b | cut -d- -f3-); f=$(cygpath -w $s)
++  MSYS2_ARG_CONV_EXCL='*' timeout 900 "$fxc" /nologo /T $p /E $n /Ges /Fc "$f.asm" "$f" > $s.out 2>&1; echo "SIZE $b temps $(grep -a "dcl_temps" $s.asm | tr -dc 0-9) slots $(grep -a -o "Approximately [0-9]*" $s.asm | tr -dc 0-9) loops $(grep -a -c "^ *loop" $s.asm) $(grep -a -m1 error $s.out | cut -c1-120)"; }
++for s in try-out/hlsl/*.hlsl; do while [ $(jobs -rp | wc -l) -ge 4 ]; do sleep 1; done; one $s & done; wait; rm -f try-out/hlsl/*.out; true
+diff --git a/src/gpu/d3d12_fxc_frame_tests.zig b/src/gpu/d3d12_fxc_frame_tests.zig
+index abe32753f..b6dcff1c3 100644
+--- a/src/gpu/d3d12_fxc_frame_tests.zig
++++ b/src/gpu/d3d12_fxc_frame_tests.zig
+@@ -306,3 +306,51 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
+ 
+     try rig.finish("the frames");
+ }
++
++test "probe_paths: a picture made by following light's paths, in many processes" {
++    const rounds = std.fmt.parseInt(usize, std.mem.span(std.c.getenv("PROBE") orelse return error.SkipZigTest), 10) catch return error.SkipZigTest;
++    const Hear = struct {
++        var said: u32 = 0;
++        fn hear(_: wgpu.WGPULogLevel, message: wgpu.WGPUStringView, _: ?*anyopaque) callconv(.c) void {
++            const all = @as([*]const u8, @ptrCast(message.data))[0..message.length];
++            if (std.mem.indexOf(u8, all, "enerated shader") == null) return;
++            std.debug.print("\nHLSL BEGIN {d}\n{s}\nHLSL END\n", .{ @atomicRmw(u32, &said, .Add, 1, .monotonic), all });
++        }
++    };
++    var rig: fxc.Rig = undefined;
++    try rig.init();
++    defer rig.deinit();
++    const checker = &rig.checker;
++    var renderer: world_renderer.WorldRenderer = undefined;
++    rig.start(&renderer);
++    defer renderer.deinit();
++    try rig.draw(&renderer);
++    if (std.c.getenv("HLSL") != null) {
++        wgpu.wgpuSetLogCallback(Hear.hear, null);
++        wgpu.wgpuSetLogLevel(wgpu.WGPULogLevel_Trace);
++    }
++    var world = World.init(allocator);
++    defer world.deinit();
++    try frameWorld(&world);
++    var crowds = crowd.Crowds.init(allocator, std.testing.io);
++    defer crowds.deinit();
++    crowds.threads = 1;
++    try crowds.sync(&world);
++    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 8, 8), math.vec3(0, 0, 0));
++    const surroundings = try world.createNamedEntity("Surroundings");
++    try world.setComponent(surroundings, components.Environment, .{ .bounced_light = .off, .air = true, .sky = .atmosphere, .atmosphere_model = .full });
++    try world.setComponent(surroundings, components.PostProcess, .{ .ssr = 1, .ssr_max_roughness = 1 });
++    std.debug.print("PROBE ready\n", .{});
++    for (0..rounds) |round| {
++        checker.open("a path-traced picture", .{});
++        const before = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++        renderer.path_traced = .{ .samples = 1 };
++        const pixels = try headless.renderToPixels(allocator, &renderer, rig.gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
++        defer allocator.free(pixels);
++        var sum: u64 = 0;
++        for (pixels) |byte| sum += byte;
++        std.debug.print("PROBE round {d}: {d} ms, sum {d}\n", .{ round, @divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - before, std.time.ns_per_ms), sum });
++        checker.close();
++    }
++    try rig.finish("the paths");
++}
+diff --git a/src/gpu/light_behind_tests.zig b/src/gpu/light_behind_tests.zig
+index 906b1000c..348b825db 100644
+--- a/src/gpu/light_behind_tests.zig
++++ b/src/gpu/light_behind_tests.zig
+@@ -462,25 +462,36 @@ test "light_behind: a window that is closed or asks for something else meanwhile
+     try expect(room.behind().isAtWork());
+ }
+ 
+-test "light_behind: a picture beside the frames waits a second for the light at most, and then has what the window shows" {
++test "light_behind: probe_clock a picture beside the frames waits a second for the light at most, and then has what the window shows" {
++    const probe_began = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
+     var room: Room = undefined;
+     try room.init(.off);
+     defer room.deinit();
+     const renderer = &room.window.slab.renderer;
++    std.debug.print("PROBE the room stands at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - probe_began, std.time.ns_per_ms)});
+     try first_use.hold(&renderer.pipeline.builder);
+     // Before its first frame it isn't taken for a hidden one.
+     try expectEqual(0, room.behind().drawn_at);
+     try expect(!light_behind.reaches(renderer, .low));
++    std.debug.print("PROBE the first answer is there at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - probe_began, std.time.ns_per_ms)});
+     try room.window.frame();
++    std.debug.print("PROBE the frame is drawn at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - probe_began, std.time.ns_per_ms)});
+     const without = try room.window.readBack(renderer);
+     defer without.deinit();
++    std.debug.print("PROBE the picture is read back at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - probe_began, std.time.ns_per_ms)});
+     try expect(light_behind.reaches(renderer, .off));
+     // From the moment on that it is asked for, before a frame is drawn with it.
+     room.turn(.low);
+     const made = pipeline_share.counts(renderer.device).made;
+-    try expect(!light_behind.reaches(renderer, .low));
++    {
++        const asked = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++        const held = room.behind();
++        const says = light_behind.reaches(renderer, .low);
++        std.debug.print("PROBE line 481: {d} ms since the frame, answer {}, kept {}, alone {}, measured {}, readback {}, paths {}, loading {t}, live {}, coming {}, handed {d}\n", .{ @divTrunc(asked - held.drawn_at, std.time.ns_per_ms), says, held.kept, renderer.pipeline.builder.alone, renderer.measured, renderer.readback, renderer.path_traced != null, renderer.assets.loading, renderer.bounced.live != null, held.coming != null, if (held.coming) |one| one.handed else 0 });
++    }
+     const early = try room.asWindow();
+     defer early.deinit();
++    std.debug.print("PROBE the second picture is read back at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - probe_began, std.time.ns_per_ms)});
+     try expectEqual(0, farthest(without, early));
+     try expectEqual(made, pipeline_share.counts(renderer.device).made);
+     try room.window.frame();
+@@ -492,10 +503,12 @@ test "light_behind: a picture beside the frames waits a second for the light at
+     room.behind().drawn_at = drawn;
+     // All is there before the window shows any of it.
+     light_behind.finish(renderer);
++    std.debug.print("PROBE all of the light is made at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - probe_began, std.time.ns_per_ms)});
+     try expect(light_behind.reaches(renderer, .low));
+     try expectEqual(Quality.off, room.behind().shown);
+     const whole = try room.window.readBack(renderer);
+     defer whole.deinit();
++    std.debug.print("PROBE the whole picture is there at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - probe_began, std.time.ns_per_ms)});
+     try expect(farthest(without, whole) > 10);
+ }
+ 
+diff --git a/src/gpu/path_tracer.zig b/src/gpu/path_tracer.zig
+index df35ee09b..d175616c7 100644
+--- a/src/gpu/path_tracer.zig
++++ b/src/gpu/path_tracer.zig
+@@ -233,6 +233,9 @@ pub const PathTracer = struct {
+ 
+     /// Make `picture` and show it in `target`. Answers when it is done.
+     pub fn paint(self: *PathTracer, picture: Picture, target: Target) !void {
++        std.debug.print("PROBE paint begins\n", .{});
++        _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
++        std.debug.print("PROBE what came before it is drawn\n", .{});
+         self.longest_ns = 0;
+         const rows = bandRows(picture);
+         var first_row: u32 = 0;
+@@ -261,6 +264,7 @@ pub const PathTracer = struct {
+         const scene_group = try picture.scene.bindGroup();
+         self.makeRoom(picture.width * rows);
+         if (self.pipeline == null) self.pipeline = trace_pass.pipeline(self.device, "path_tracer", shader, "follow_paths", &.{ self.layout, picture.scene.layout }, &.{.{ .name = "TRACE_SMOOTH", .value = 1 }});
++        std.debug.print("PROBE its pipeline is made\n", .{});
+         const pixels: u64 = @as(u64, picture.width) * rows;
+         return .{
+             .pieces = .{
+@@ -342,8 +346,10 @@ pub const PathTracer = struct {
+             trace_pass.end(pass);
+             if (!submit.submitEncoderChecked(self.queue, encoder, "path_tracer")) continue;
+             // One piece at a time: a queue of them would hold up everything else.
++            std.debug.print("PROBE piece {d},{d} of {d}x{d} is sent\n", .{ frame.corner[0], frame.corner[1], frame.extent[0], frame.extent[1] });
+             _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
+             if (gpu_errors.deviceLost()) break;
++            std.debug.print("PROBE piece done\n", .{});
+             gpu_errors.madeAgain(@intCast(refused));
+             return;
+         }
