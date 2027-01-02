@@ -1,0 +1,1049 @@
+diff --git a/flip.patch b/flip.patch
+new file mode 100644
+index 000000000..39c179793
+--- /dev/null
++++ b/flip.patch
+@@ -0,0 +1,872 @@
++diff --git a/src/core.zig b/src/core.zig
++index b58764197..7645215d0 100644
++--- a/src/core.zig
+++++ b/src/core.zig
++@@ -563,6 +563,7 @@ test {
++     _ = @import("project/shader_check.zig");
++     // The module such a shader is compiled in: text, and only the renderer (not in this tier) compiles it.
++     _ = @import("gpu/custom_module.zig");
+++    _ = @import("gpu/software_surface.zig");
++     _ = @import("gpu/shader_steps.zig");
++     _ = @import("gpu/sun_asks.zig");
++     _ = @import("gpu/wgsl.zig");
++diff --git a/src/gpu/adapter_class.zig b/src/gpu/adapter_class.zig
++index 0ee777524..da5003ca6 100644
++--- a/src/gpu/adapter_class.zig
+++++ b/src/gpu/adapter_class.zig
++@@ -6,6 +6,7 @@
++ //! (`wgpuDeviceGetAdapterInfo` is not there).
++ const std = @import("std");
++ const wgpu = @import("wgpu");
+++const software_surface = @import("software_surface.zig");
++ 
++ /// An adapter's kind and what drives it.
++ pub const Adapter = struct {
++@@ -21,8 +22,9 @@ pub const Adapter = struct {
++ 
++     /// Whether a hard sun is drawn faster without a soft one's rays in the shader (`LitVariant.lean`). On an M5 a toon surface took a
++     /// twentieth longer without them, and a plain one as long.
+++    /// Windows in software has the surface shader from before those (`software_surface.zig`), and no second one beside it.
++     pub fn gainsByLean(self: Adapter) bool {
++-        return self.backend != wgpu.WGPUBackendType_Metal;
+++        return self.backend != wgpu.WGPUBackendType_Metal and !self.isWindowsSoftware();
++     }
++ 
++     /// Windows drawing in software: a processor that plays a card for Direct3D. A page is told that it is
++@@ -41,7 +43,14 @@ pub const Adapter = struct {
++ var kind = std.atomic.Value(wgpu.WGPUAdapterType).init(wgpu.WGPUAdapterType_Unknown);
++ var driver = std.atomic.Value(wgpu.WGPUBackendType).init(wgpu.WGPUBackendType_Undefined);
++ 
++-/// A device was made on this adapter.
+++/// A device was made on this adapter: what whoever opens one says, before the first renderer on it.
+++pub fn madeOn(adapter: Adapter) void {
+++    software_surface.driver.store(if (adapter.isWindowsSoftware()) .windows_software else .other, .release);
+++    note(adapter);
+++}
+++
+++/// From now on everything is chosen as for this adapter, but for the surface shader: that goes by what the device was made on.
+++/// So a test sees what another one is given.
++ pub fn note(adapter: Adapter) void {
++     kind.store(adapter.type, .release);
++     driver.store(adapter.backend, .release);
++@@ -52,7 +61,7 @@ pub fn noteOf(adapter: wgpu.WGPUAdapter) void {
++     var info: wgpu.WGPUAdapterInfo = .{};
++     if (wgpu.wgpuAdapterGetInfo(adapter, &info) != wgpu.WGPUStatus_Success) return;
++     defer wgpu.wgpuAdapterInfoFreeMembers(info);
++-    note(.{ .type = info.adapterType, .backend = info.backendType });
+++    madeOn(.{ .type = info.adapterType, .backend = info.backendType });
++ }
++ 
++ /// The adapter this process draws on; one of no known kind while nobody has said, and in a page that
++@@ -130,11 +139,14 @@ test "only a card of its own counts as one" {
++     }
++ }
++ 
++-test "all but Apple's cards gain by a lean shader" {
+++test "all but Apple's cards gain by a lean shader, and Windows in software has none" {
++     for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_Vulkan, wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_WebGPU, wgpu.WGPUBackendType_Metal }, [_]bool{ true, true, true, false }) |backend, gains| {
++         const card = Adapter{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = backend };
++         try std.testing.expectEqual(gains, card.gainsByLean());
++     }
+++    for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_WebGPU }) |backend| {
+++        try std.testing.expect(!(Adapter{ .type = wgpu.WGPUAdapterType_CPU, .backend = backend }).gainsByLean());
+++    }
++ }
++ 
++ test "a page drawn in software is taken for Windows' own driver, and one on a card is not" {
++diff --git a/src/gpu/custom_module.zig b/src/gpu/custom_module.zig
++index a51e146cf..adf430605 100644
++--- a/src/gpu/custom_module.zig
+++++ b/src/gpu/custom_module.zig
++@@ -15,6 +15,7 @@
++ //! `surface/shader_names.zig`.
++ const std = @import("std");
++ const shader_check = @import("../project/shader_check.zig");
+++const software_surface = @import("software_surface.zig");
++ const sun_asks = @import("sun_asks.zig");
++ const wgsl = @import("wgsl.zig");
++ 
++@@ -67,11 +68,14 @@ pub fn compose(allocator: Allocator, file: []const u8, skinned: bool, suns: sun_
++     return composeWith(allocator, .material(file, skinned, suns), file);
++ }
++ 
++-pub fn composeWith(allocator: Allocator, engine: Engine, file: []const u8) error{OutOfMemory}![]u8 {
+++pub fn composeWith(allocator: Allocator, given: Engine, file: []const u8) error{OutOfMemory}![]u8 {
++     const source = wgsl.withoutByteOrderMark(file);
++     var arena_state: std.heap.ArenaAllocator = .init(allocator);
++     defer arena_state.deinit();
++     const arena = arena_state.allocator();
+++    // Before any name is changed: the way to that driver's shader goes by whole lines of ours.
+++    var engine = given;
+++    if (software_surface.ofDriver(arena, given.before)) |before| engine.before = before;
++ 
++     var in_engine: std.ArrayList(wgsl.Rename) = .empty;
++     var in_file: std.ArrayList(wgsl.Rename) = .empty;
++diff --git a/src/gpu/d3d12_fxc_fixture.zig b/src/gpu/d3d12_fxc_fixture.zig
++index e9f561a04..f6f0740ca 100644
++--- a/src/gpu/d3d12_fxc_fixture.zig
+++++ b/src/gpu/d3d12_fxc_fixture.zig
++@@ -25,6 +25,7 @@ const wgpu = @import("wgpu");
++ const adapter_class = @import("adapter_class.zig");
++ const headless = @import("headless.zig");
++ const passes = @import("passes.zig");
+++const software_surface = @import("software_surface.zig");
++ const world_renderer = @import("world_renderer.zig");
++ const forward = @import("forward_pipeline.zig");
++ const surface_layers = @import("../assets/surface_layers.zig");
++@@ -40,8 +41,9 @@ pub const Rig = struct {
++     gpu: headless.HeadlessDevice,
++     checker: Checker,
++     guard: std.Io.Future(void),
++-    /// The adapter the process drew on before.
+++    /// The adapter the process drew on before, and what its device was made on.
++     before: adapter_class.Adapter,
+++    driver_before: software_surface.Driver,
++ 
++     pub fn init(self: *Rig) !void {
++         if (builtin.os.tag != .windows) return error.SkipZigTest;
++@@ -56,12 +58,14 @@ pub const Rig = struct {
++         // Of a driver with faults the renderer asks less (`misreads_rays`), and here every form has to compile,
++         // whatever a test before this one drew on.
++         self.before = adapter_class.current();
++-        adapter_class.note(.{ .type = wgpu.WGPUAdapterType_Unknown, .backend = wgpu.WGPUBackendType_Undefined });
+++        self.driver_before = software_surface.driver.load(.acquire);
+++        adapter_class.madeOn(.{ .type = wgpu.WGPUAdapterType_Unknown, .backend = wgpu.WGPUBackendType_Undefined });
++     }
++ 
++     pub fn deinit(self: *Rig) void {
++         self.guard.cancel(std.testing.io);
++         adapter_class.note(self.before);
+++        software_surface.driver.store(self.driver_before, .release);
++         self.gpu.deinit();
++     }
++ 
++@@ -75,14 +79,14 @@ pub const Rig = struct {
++         self.checker.close();
++     }
++ 
++-    /// From here on `renderer` draws, and is told on what, as in a game: with some
++-    /// shaders Windows' software driver never ends a frame.
++-    pub fn draw(self: *const Rig, renderer: *world_renderer.WorldRenderer) !void {
+++    /// A renderer that draws; the caller ends it. It is begun on the driver there is, as in a game, and not on one of no known kind like
+++    /// that of `start`: with some shaders Windows' software driver never ends a frame, and a renderer makes its first as it begins.
+++    pub fn draw(self: *Rig, renderer: *world_renderer.WorldRenderer) !void {
++         var info: wgpu.WGPUAdapterInfo = .{};
++         if (wgpu.wgpuAdapterGetInfo(self.gpu.adapter, &info) != wgpu.WGPUStatus_Success) return error.NoAdapterInfo;
++         defer wgpu.wgpuAdapterInfoFreeMembers(info);
++-        adapter_class.note(.{ .type = info.adapterType, .backend = info.backendType });
++-        renderer.pipeline.misreads_rays = adapter_class.current().isWindowsSoftware();
+++        adapter_class.madeOn(.{ .type = info.adapterType, .backend = info.backendType });
+++        self.start(renderer);
++     }
++ 
++     /// Fail unless every step so far compiled.
++diff --git a/src/gpu/device.zig b/src/gpu/device.zig
++index 6a6e03b47..04cc054ac 100644
++--- a/src/gpu/device.zig
+++++ b/src/gpu/device.zig
++@@ -287,7 +287,7 @@ pub const GpuDevice = struct {
++ 
++         var info: wgpu.WGPUAdapterInfo = .{};
++         if (wgpu.wgpuAdapterGetInfo(adapter, &info) == wgpu.WGPUStatus_Success) {
++-            @import("adapter_class.zig").note(.{ .type = info.adapterType, .backend = info.backendType });
+++            @import("adapter_class.zig").madeOn(.{ .type = info.adapterType, .backend = info.backendType });
++             defer wgpu.wgpuAdapterInfoFreeMembers(info);
++             std.log.info("wgpu adapter: {s} ({s}), backend {d}", .{
++                 info.device.data[0..info.device.length],
++diff --git a/src/gpu/forward_pipeline.zig b/src/gpu/forward_pipeline.zig
++index ab0b9defd..59c553e4a 100644
++--- a/src/gpu/forward_pipeline.zig
+++++ b/src/gpu/forward_pipeline.zig
++@@ -70,6 +70,7 @@ const submit = @import("submit.zig");
++ const jobs = @import("../util/jobs.zig");
++ const adapter_class = @import("adapter_class.zig");
++ const lit_ahead = @import("lit_ahead.zig");
+++const software_surface = @import("software_surface.zig");
++ const sun_asks = @import("sun_asks.zig");
++ const sun_blocks_mod = @import("sun_blocks.zig");
++ const layered_pipeline = @import("layered_pipeline.zig");
++@@ -784,6 +785,8 @@ pub const ForwardPipeline = struct {
++     /// Windows draws in software: its driver gets a soft sun's rays wrong in some shaders of a game's own
++     /// (`keepsHardSun`), and in the ground's (`height_ground.sunsOf`).
++     misreads_rays: bool = false,
+++    /// What the device was made on as this was begun (`software_surface.fits`).
+++    begun_on: software_surface.Driver = .unnamed,
++     ahead: lit_ahead.Plan = .{},
++     /// The picture that is drawn now goes through post-processing
++     /// (`WorldRenderer.render` says): the kind of a custom material it needs.
++@@ -1312,6 +1315,7 @@ pub const ForwardPipeline = struct {
++             .height = height,
++         };
++         self.misreads_rays = adapter_class.current().isWindowsSoftware();
+++        self.begun_on = software_surface.driver.load(.acquire);
++         self.sparing = lit_ahead.possible and adapter_class.current().compilesSlowly();
++         if (self.sparing) self.builder.least = lit_ahead.least_crew;
++         self.leans = adapter_class.current().gainsByLean();
++diff --git a/src/gpu/headless.zig b/src/gpu/headless.zig
++index 68451a274..0159fa2a2 100644
++--- a/src/gpu/headless.zig
+++++ b/src/gpu/headless.zig
++@@ -147,7 +147,7 @@ pub const HeadlessDevice = struct {
++             defer wgpu.wgpuAdapterInfoFreeMembers(info);
++             software = info.adapterType == wgpu.WGPUAdapterType_CPU;
++             repeats = info.backendType != wgpu.WGPUBackendType_Metal;
++-            adapter_class.note(.{ .type = info.adapterType, .backend = info.backendType });
+++            adapter_class.madeOn(.{ .type = info.adapterType, .backend = info.backendType });
++             log.info("adapter: {s} ({s}), backend {d}{s}", .{
++                 info.device.data[0..info.device.length],
++                 info.description.data[0..info.description.length],
++diff --git a/src/gpu/light_behind_tests.zig b/src/gpu/light_behind_tests.zig
++index 906b1000c..d53ccd6ca 100644
++--- a/src/gpu/light_behind_tests.zig
+++++ b/src/gpu/light_behind_tests.zig
++@@ -478,6 +478,8 @@ test "light_behind: a picture beside the frames waits a second for the light at
++     // From the moment on that it is asked for, before a frame is drawn with it.
++     room.turn(.low);
++     const made = pipeline_share.counts(renderer.device).made;
+++    // The picture before may have taken a slow machine longer than a window that is looked at goes without a frame.
+++    room.behind().drawn_at += std.time.ns_per_hour;
++     try expect(!light_behind.reaches(renderer, .low));
++     const early = try room.asWindow();
++     defer early.deinit();
++diff --git a/src/gpu/pipeline_share.zig b/src/gpu/pipeline_share.zig
++index 2114fb209..119e2a58f 100644
++--- a/src/gpu/pipeline_share.zig
+++++ b/src/gpu/pipeline_share.zig
++@@ -31,6 +31,7 @@ const meanwhile = @import("meanwhile.zig");
++ const blocking_io = @import("../util/blocking_io.zig");
++ const whole_file = @import("../util/whole_file.zig");
++ const shader_files = @import("shader_files.zig");
+++const software_surface = @import("software_surface.zig");
++ 
++ /// The kinds of object the share keeps.
++ pub const Kind = enum(u8) { shader_module, bind_group_layout, pipeline_layout, render_pipeline, compute_pipeline };
++@@ -371,23 +372,22 @@ fn writeText(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDe
++     try whole_file.replace(io, path, text, .{});
++ }
++ 
++-/// `wgpuDeviceCreateShaderModule`, kept per device by its source.
+++/// `wgpuDeviceCreateShaderModule`, kept per device by its source. Windows' software driver has a surface shader of its own
+++/// (`software_surface.zig`).
++ pub fn shaderModule(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUShaderModuleDescriptor) wgpu.WGPUShaderModule {
++-    if (builtin.is_test) writeText(device, descriptor) catch |err| std.debug.panic("ZIGAME_SHADER_TEXTS: {t}", .{err});
++-    if (comptime shader_files.on) {
++-        const chain = descriptor.nextInChain;
++-        if (chain != null and chain.*.sType == wgpu.WGPUSType_ShaderSourceWGSL) {
++-            var wgsl = @as(*const wgpu.WGPUShaderSourceWGSL, @ptrCast(@alignCast(chain))).*;
++-            if (shader_files.current(wgsl.code.data[0..wgsl.code.length])) |text| {
++-                defer shader_files.free(text);
++-                wgsl.code = .{ .data = text.ptr, .length = text.len };
++-                var edited = descriptor.*;
++-                edited.nextInChain = @ptrCast(&wgsl);
++-                return obtain(.shader_module, device, &edited);
++-            }
++-        }
++-    }
++-    return obtain(.shader_module, device, descriptor);
+++    const chain = descriptor.nextInChain;
+++    if (chain == null or chain.*.sType != wgpu.WGPUSType_ShaderSourceWGSL) return obtain(.shader_module, device, descriptor);
+++    var wgsl = @as(*const wgpu.WGPUShaderSourceWGSL, @ptrCast(@alignCast(chain))).*;
+++    var given = descriptor.*;
+++    given.nextInChain = @ptrCast(&wgsl);
+++    const edited = shader_files.current(wgsl.code.data[0..wgsl.code.length]);
+++    defer if (edited) |text| shader_files.free(text);
+++    if (edited) |text| wgsl.code = .{ .data = text.ptr, .length = text.len };
+++    const own = software_surface.ofDriver(allocator, wgsl.code.data[0..wgsl.code.length]);
+++    defer if (own) |text| allocator.free(text);
+++    if (own) |text| wgsl.code = .{ .data = text.ptr, .length = text.len };
+++    if (builtin.is_test) writeText(device, &given) catch |err| std.debug.panic("ZIGAME_SHADER_TEXTS: {t}", .{err});
+++    return obtain(.shader_module, device, &given);
++ }
++ 
++ /// `wgpuDeviceCreateBindGroupLayout`, kept per device by its entries.
++diff --git a/src/gpu/pipeline_share_tests.zig b/src/gpu/pipeline_share_tests.zig
++index 9165f2c15..671326278 100644
++--- a/src/gpu/pipeline_share_tests.zig
+++++ b/src/gpu/pipeline_share_tests.zig
++@@ -2,12 +2,19 @@
++ //! (docs/RENDERING.md → "Pipelines made once a device").
++ const std = @import("std");
++ const wgpu = @import("wgpu");
+++const adapter_class = @import("adapter_class.zig");
+++const crowd_draw = @import("crowd_draw.zig");
+++const custom_module = @import("custom_module.zig");
++ const forward = @import("forward_pipeline.zig");
++ const headless = @import("headless.zig");
++ const compute = @import("compute.zig");
++ const meanwhile = @import("meanwhile.zig");
++ const pipeline_share = @import("pipeline_share.zig");
+++const software_surface = @import("software_surface.zig");
++ const world_renderer = @import("world_renderer.zig");
+++const World = @import("../ecs/world.zig").World;
+++const components = @import("../components/mod.zig");
+++const math = @import("../math/vec.zig");
++ 
++ test "a second renderer on the shared device compiles no pipeline and no shader the first one has" {
++     // Every `WorldRenderer.init` made its pipelines again, and the driver
++@@ -77,6 +84,96 @@ test "a shader wgpu refuses still reaches the caller's error scope, every time,
++     try std.testing.expectEqual(held, pipeline_share.counts(device.device).held.get(.shader_module));
++ }
++ 
+++/// What a device may have been made on: Windows' software driver, or what a page drawn in software is taken for, and then the rest.
+++const software_adapters = [_]adapter_class.Adapter{
+++    .{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_D3D12 },
+++    .{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_WebGPU },
+++};
+++const other_adapters = [_]adapter_class.Adapter{
+++    .{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_Vulkan },
+++    .{ .type = wgpu.WGPUAdapterType_DiscreteGPU, .backend = wgpu.WGPUBackendType_D3D12 },
+++    .{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = wgpu.WGPUBackendType_D3D12 },
+++    .{ .type = wgpu.WGPUAdapterType_DiscreteGPU, .backend = wgpu.WGPUBackendType_Vulkan },
+++    .{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = wgpu.WGPUBackendType_Metal },
+++    .{ .type = wgpu.WGPUAdapterType_Unknown, .backend = wgpu.WGPUBackendType_WebGPU },
+++};
+++
+++test "Windows' software driver is given a surface shader of its own, which a device takes, and every other one the shader as it is" {
+++    const allocator = std.testing.allocator;
+++    const device = try headless.sharedDevice();
+++    const real = adapter_class.current();
+++    const made_on = software_surface.driver.load(.acquire);
+++    defer {
+++        adapter_class.note(real);
+++        software_surface.driver.store(made_on, .release);
+++    }
+++    adapter_class.madeOn(other_adapters[0]);
+++    const custom = try custom_module.compose(allocator, "fn surface(s: Surface) -> vec4f { return vec4f(s.base_color, 1.0); }\n", false, .both);
+++    defer allocator.free(custom);
+++    for ([_][]const u8{ forward.main_shader_src, forward.skin_main_shader_src, crowd_draw.main_source, custom }) |source| {
+++        const older = try software_surface.textOf(allocator, source) orelse return error.NoSurfaceShader;
+++        defer allocator.free(older);
+++        adapter_class.madeOn(other_adapters[0]);
+++        const scope = compute.ErrorScope.push(device.device, device.instance);
+++        // The share keeps a module by its text, so the same module was the same text.
+++        const todays = crowd_draw.createShaderModule(device.device, "surface", source);
+++        defer pipeline_share.releaseShaderModule(todays);
+++        const software = crowd_draw.createShaderModule(device.device, "surface", older);
+++        defer pipeline_share.releaseShaderModule(software);
+++        try std.testing.expectEqual(@as(usize, 0), scope.pop());
+++        try std.testing.expect(todays != null and software != null and todays != software);
+++        for (software_adapters ++ other_adapters, 0..) |adapter, index| {
+++            adapter_class.madeOn(adapter);
+++            const given = crowd_draw.createShaderModule(device.device, "surface", source);
+++            defer pipeline_share.releaseShaderModule(given);
+++            try std.testing.expectEqual(if (index < software_adapters.len) software else todays, given);
+++        }
+++    }
+++}
+++
+++test "a renderer begun on Windows' software driver draws with its shader, and one begun before the driver is named draws nothing" {
+++    const allocator = std.testing.allocator;
+++    const device = try headless.sharedDevice();
+++    const real = adapter_class.current();
+++    const made_on = software_surface.driver.load(.acquire);
+++    defer {
+++        adapter_class.note(real);
+++        software_surface.driver.store(made_on, .release);
+++    }
+++    var world = World.init(allocator);
+++    defer world.deinit();
+++    const sun = try world.createNamedEntity("Sun");
+++    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .shadow_softness = 0.5 });
+++    const ball = try world.createNamedEntity("Ball");
+++    var mesh = components.MeshRenderer{};
+++    mesh.setMesh("sphere");
+++    mesh.setMaterial("white");
+++    try world.setComponent(ball, components.MeshRenderer, mesh);
+++    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1, 3), math.vec3(0, 0, 0));
+++    const older = try software_surface.textOf(allocator, forward.main_shader_src) orelse return error.NoSurfaceShader;
+++    defer allocator.free(older);
+++    const own = forward.createShaderModule(device.device, "main_shader", older);
+++    defer pipeline_share.releaseShaderModule(own);
+++
+++    var target = try world_renderer.ColorTarget.create(device.device, 32, 32);
+++    defer target.deinit();
+++    software_surface.driver.store(.unnamed, .release);
+++    var early: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+++    defer early.deinit();
+++    for ([_]bool{ false, true }) |named| {
+++        if (named) adapter_class.madeOn(software_adapters[0]);
+++        try std.testing.expectError(error.BegunOnAnotherDriver, early.renderWithSettings(&world, camera.camera(), &target, 0, .{}));
+++    }
+++    // What a test says it draws on is not what the device was made on.
+++    for ([_]adapter_class.Adapter{ software_adapters[0], other_adapters[1] }) |said| {
+++        adapter_class.note(said);
+++        var renderer: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+++        defer renderer.deinit();
+++        allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 32, 32, 0, null));
+++        for ([_]bool{ false, true }) |probes| try std.testing.expectEqual(own, renderer.pipeline.litModule(.{ .toon = true, .probes = probes, .soft_sun = true }));
+++    }
+++}
+++
++ test "the same description is one object, a different label another, and each caller's reference is its own" {
++     const device = try headless.sharedDevice();
++     const entries = [_]wgpu.WGPUBindGroupLayoutEntry{.{
++diff --git a/src/gpu/software_surface.zig b/src/gpu/software_surface.zig
++new file mode 100644
++index 000000000..965201fed
++--- /dev/null
+++++ b/src/gpu/software_surface.zig
++@@ -0,0 +1,109 @@
+++//! **The surface shader for Windows' software driver**, in the form it comes to the end of. Since the shader works out all that
+++//! a light says before it looks up its shadow, which every graphics card gains by (docs/RENDERING.md → "What a lit pixel
+++//! costs"), that driver stood still in one of twenty-five starts of a program, in a pixel that is never done, or crashed (→ "Traps").
+++//! With the order it had before it never did. `pbr_software.diff` is the way back, as `git diff` writes it: what begins with
+++//! `-` is the shader's, and that driver has the lines with `+` in place of it. Every other driver gets the shader as it is.
+++const std = @import("std");
+++const log = @import("../util/log.zig").scoped(.gpu);
+++
+++const Allocator = std.mem.Allocator;
+++
+++/// What this process's device was made on.
+++pub const Driver = enum(u8) { unnamed, windows_software, other };
+++
+++/// As `adapter_class.madeOn` says it: what makes a text needs no wgpu and can't ask there. ⚠ Nothing that a test only says it
+++/// draws on changes it, for that driver may not come to the end of today's shader whoever asks.
+++pub var driver = std.atomic.Value(Driver).init(.unnamed);
+++
+++/// Whether a renderer begun on `begun` may draw: one begun before its device's driver was named, or on another, has surfaces
+++/// whose shaders are not this driver's. Every frame of a test asks.
+++pub fn fits(begun: Driver) bool {
+++    return begun != .unnamed and begun == driver.load(.acquire);
+++}
+++
+++const way_back = @embedFile("../shaders/pbr_software.diff");
+++
+++/// What the way back takes out first of all: a text with it has the surface shader in it, and not yet in that driver's form.
+++const sign = "All that a light's own numbers say is worked out before its shadow is looked up";
+++
+++pub const Error = error{
+++    /// The shader isn't any more what the way back begins with: a line of it was changed.
+++    Changed,
+++} || Allocator.Error;
+++
+++/// `text` for the driver this process draws on, or null where that takes it as it is. The caller frees it.
+++pub fn ofDriver(allocator: Allocator, text: []const u8) ?[]u8 {
+++    if (driver.load(.acquire) != .windows_software) return null;
+++    return textOf(allocator, text) catch |err| {
+++        // The tests hold the shader and its way back together, so this is for want of memory, or whoever edits the shader sees it.
+++        log.warn("Windows' software driver gets a surface shader it may never come to the end of: {t}", .{err});
+++        return null;
+++    };
+++}
+++
+++/// `text` with the surface shader as Windows' software driver has it, in as many lines and letters as before: a compiler's message
+++/// about what comes after it is looked up by its line (`custom_module.tell`). Null for a text without that shader, and for one that
+++/// has it in that form. The caller frees it.
+++pub fn textOf(allocator: Allocator, text: []const u8) Error!?[]u8 {
+++    if (std.mem.indexOf(u8, text, sign) == null) return null;
+++    return try turnedBack(allocator, text, way_back);
+++}
+++
+++/// `text` with every part of `diff` in it, and after the last as much of nothing as that made shorter.
+++fn turnedBack(allocator: Allocator, text: []const u8, diff: []const u8) Error![]u8 {
+++    var out: std.ArrayList(u8) = .empty;
+++    errdefer out.deinit(allocator);
+++    var there: std.ArrayList(u8) = .empty;
+++    defer there.deinit(allocator);
+++    var wanted: std.ArrayList(u8) = .empty;
+++    defer wanted.deinit(allocator);
+++    // The parts are in the order of the shader, after what `git` writes ahead of them.
+++    var copied: usize = 0;
+++    var lines = std.mem.splitScalar(u8, diff[std.mem.indexOf(u8, diff, "@@") orelse diff.len ..], '\n');
+++    while (true) {
+++        const line = lines.next();
+++        if (line == null or std.mem.startsWith(u8, line.?, "@@")) {
+++            if (there.items.len > 0) {
+++                const at = std.mem.indexOfPos(u8, text, copied, there.items) orelse return error.Changed;
+++                try out.appendSlice(allocator, text[copied..at]);
+++                try out.appendSlice(allocator, wanted.items);
+++                copied = at + there.items.len;
+++            }
+++            there.clearRetainingCapacity();
+++            wanted.clearRetainingCapacity();
+++            if (line == null) break;
+++            continue;
+++        }
+++        if (line.?.len == 0) continue;
+++        const sides: []const *std.ArrayList(u8) = switch (line.?[0]) {
+++            '-' => &.{&there},
+++            '+' => &.{&wanted},
+++            else => &.{ &there, &wanted },
+++        };
+++        for (sides) |side| {
+++            try side.appendSlice(allocator, line.?[1..]);
+++            try side.append(allocator, '\n');
+++        }
+++    }
+++    const before = text[0..copied];
+++    const fewer = std.mem.countScalar(u8, before, '\n') -| std.mem.countScalar(u8, out.items, '\n');
+++    try out.appendNTimes(allocator, ' ', before.len -| (out.items.len + fewer));
+++    try out.appendNTimes(allocator, '\n', fewer);
+++    try out.appendSlice(allocator, text[copied..]);
+++    return out.toOwnedSlice(allocator);
+++}
+++
+++test "a diff is carried out part by part, and one that doesn't fit any more is refused" {
+++    const allocator = std.testing.allocator;
+++    const text = "one\ntwo\nthree\n\nfour\nfive\ntwo\nsix\nseven\n";
+++    const diff = "--- a/text\n+++ b/text\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n@@ -6,3 +6,1 @@ five\n-five\n-two\n+5\n six\n";
+++    const made = try turnedBack(allocator, text, diff);
+++    defer allocator.free(made);
+++    try std.testing.expectEqualStrings("one\n2\nthree\n\nfour\n5\nsix\n        \nseven\n", made);
+++    try std.testing.expectError(error.Changed, turnedBack(allocator, "one\nthree\nfive\ntwo\nsix\n", diff));
+++    try std.testing.expectEqual(null, try textOf(allocator, text));
+++}
+++
+++test {
+++    _ = @import("software_surface_tests.zig");
+++}
++diff --git a/src/gpu/software_surface_tests.zig b/src/gpu/software_surface_tests.zig
++new file mode 100644
++index 000000000..5ab4b422f
++--- /dev/null
+++++ b/src/gpu/software_surface_tests.zig
++@@ -0,0 +1,67 @@
+++//! The surface shader that Windows' software driver has: `pbr_software.diff` goes into the shader as it is now, and what comes
+++//! of it fits everything around it. What a device is given on it is `pipeline_share_tests.zig`'s.
+++const std = @import("std");
+++const custom_module = @import("custom_module.zig");
+++const software_surface = @import("software_surface.zig");
+++const wgsl = @import("wgsl.zig");
+++
+++const testing = std.testing;
+++const shader = @embedFile("../shaders/pbr.wgsl");
+++
+++/// What each of the two looks up a light's shadow before or after: all that the light gives a plain surface.
+++const after_all = "            color += radiance * shadow;\n";
+++const before_it = "metallic)) * shadow;\n";
+++
+++test "Windows' software driver has the surface shader in its older order, in the lines and letters of today's" {
+++    const made = try software_surface.textOf(testing.allocator, shader) orelse return error.NothingTakenBack;
+++    defer testing.allocator.free(made);
+++    try testing.expectEqual(1, std.mem.count(u8, shader, after_all));
+++    try testing.expectEqual(0, std.mem.count(u8, shader, before_it));
+++    try testing.expectEqual(0, std.mem.count(u8, made, after_all));
+++    try testing.expectEqual(1, std.mem.count(u8, made, before_it));
+++    try testing.expectEqual(shader.len, made.len);
+++    try testing.expectEqual(std.mem.count(u8, shader, "\n"), std.mem.count(u8, made, "\n"));
+++    // Once is all: a module made of it goes by the same place again.
+++    try testing.expectEqual(null, try software_surface.textOf(testing.allocator, made));
+++    // Both declare the same, so neither takes a name from a project's own shader that the other leaves it.
+++    var ours: wgsl.Declarations = .{ .tokens = .{ .text = shader } };
+++    var theirs: wgsl.Declarations = .{ .tokens = .{ .text = made } };
+++    while (ours.next()) |one| {
+++        const other = theirs.next() orelse return error.LessDeclared;
+++        try testing.expectEqualStrings(one.name, other.name);
+++        try testing.expectEqual(one.kind, other.kind);
+++    }
+++    try testing.expectEqual(null, theirs.next());
+++}
+++
+++test "a project's own shader has that driver's surface shader before it, also where it has a name of ours" {
+++    const was = software_surface.driver.load(.acquire);
+++    defer software_surface.driver.store(was, .release);
+++    // A name that the lines taken back have, too.
+++    const file = "fn air_smooth(x: f32) -> f32 { return x; }\nfn surface(s: Surface) -> vec4f { return vec4f(s.base_color, air_smooth(1.0)); }\n";
+++    for ([_]bool{ false, true }) |skinned| {
+++        software_surface.driver.store(.other, .release);
+++        const plain = try custom_module.compose(testing.allocator, file, skinned, .both);
+++        defer testing.allocator.free(plain);
+++        try testing.expectEqual(1, std.mem.count(u8, plain, after_all));
+++        software_surface.driver.store(.windows_software, .release);
+++        const own = try custom_module.compose(testing.allocator, file, skinned, .both);
+++        defer testing.allocator.free(own);
+++        try testing.expectEqual(0, std.mem.count(u8, own, after_all));
+++        try testing.expectEqual(1, std.mem.count(u8, own, before_it));
+++        try testing.expectEqual(1, std.mem.count(u8, own, "    color = zg1_air_smooth(pow("));
+++        const begins = "fn surface(s: Surface)";
+++        const line = std.mem.count(u8, plain[0..std.mem.indexOf(u8, plain, begins).?], "\n");
+++        try testing.expectEqual(line, std.mem.count(u8, own[0..std.mem.indexOf(u8, own, begins).?], "\n"));
+++    }
+++}
+++
+++test "a renderer draws on the driver it was begun on and on no other, and on none before one is named" {
+++    const was = software_surface.driver.load(.acquire);
+++    defer software_surface.driver.store(was, .release);
+++    const all = std.enums.values(software_surface.Driver);
+++    for (all) |now| for (all) |begun| {
+++        software_surface.driver.store(now, .release);
+++        try testing.expectEqual(begun == now and now != .unnamed, software_surface.fits(begun));
+++    };
+++}
++diff --git a/src/gpu/world_renderer.zig b/src/gpu/world_renderer.zig
++index 14b3d6e62..63e21600d 100644
++--- a/src/gpu/world_renderer.zig
+++++ b/src/gpu/world_renderer.zig
++@@ -53,6 +53,7 @@
++ //! gamma-encodes explicitly (`pbr.wgsl`), so the texture holds display-referred
++ //! values — what dvui's own textures hold and what a PNG expects.
++ const std = @import("std");
+++const builtin = @import("builtin");
++ const wgpu = @import("wgpu");
++ const zm = @import("zmath");
++ const math = @import("../math/vec.zig");
++@@ -100,6 +101,7 @@ const small_particles_mod = @import("small_particles.zig");
++ const gpu_particles_mod = @import("gpu_particles.zig");
++ const world_effects = @import("world_effects.zig");
++ const sprite_pipeline_mod = @import("sprite_pipeline.zig");
+++const software_surface = @import("software_surface.zig");
++ const post_pipeline_mod = @import("post_pipeline.zig");
++ const layered_pipeline = @import("layered_pipeline.zig");
++ const light_behind = @import("light_behind.zig");
++@@ -1356,6 +1358,7 @@ pub const WorldRenderer = struct {
++     /// Render with this project's fallback; settings belong to this call so a
++     /// screenshot of another session cannot change the next preview frame.
++     pub fn renderWithSettings(self: *WorldRenderer, world: *const World, camera: Camera, target: *const ColorTarget, time: f32, asked: rendering_settings.Settings) !void {
+++        if (builtin.is_test and !software_surface.fits(self.pipeline.begun_on)) return error.BegunOnAnotherDriver;
++         // Every host's render goes through here: one Tracy zone covers them
++         // all (`util/trace.zig`; nothing at all without `-Dtracy=true`).
++         const zone = trace.zone(@src(), "render");
++diff --git a/src/shaders/pbr_software.diff b/src/shaders/pbr_software.diff
++new file mode 100644
++index 000000000..646531580
++--- /dev/null
+++++ b/src/shaders/pbr_software.diff
++@@ -0,0 +1,234 @@
+++@@ -553,16 +553,17 @@ fn shadow_atlas_map(entry: i32, latest: bool, spot: bool, world_pos: vec3<f32>,
+++ fn shadow_atlas_lit(entry: i32, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
+++     let blend = shadow_atlas.lights[entry].position_blend.w;
+++     let sizes = select(1u, 2u, blend < 1.0);
+++-    var lit: f32 = 1.0;
++++    var now: f32 = 1.0;
++++    var before: f32 = 1.0;
+++     for (var i: u32 = 0u; i < sizes; i = i + 1u) {
+++-        let here = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
++++        let lit = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
+++         if (i == 0u) {
+++-            lit = here;
++++            now = lit;
+++         } else {
+++-            lit = mix(here, lit, blend);
++++            before = lit;
+++         }
+++     }
+++-    return lit;
++++    return select(mix(before, now, blend), now, blend >= 1.0);
+++ }
+++ 
+++ // ─── PBR BRDF Functions ─────────────────────────────────────────────────────
+++@@ -725,11 +726,6 @@ fn light_shadow(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, normal: v
+++ 
+++ /// `light_shadow` with the sun's and spots' tent reach given (`SHADOW_TENT_*`).
+++ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, normal: vec3<f32>, receives_shadows: bool, tent: i32) -> f32 {
+++-    // The clouds stand before every sun, whether or not it has a map. Asked first: after it, the lookup would keep the sun's way for them.
+++-    var clouds: f32 = 1.0;
+++-    if (env.clouds_cover.w > 0.0 && receives_shadows && u32(light.direction_kind.w) == 0u) {
+++-        clouds = env_cloud_shade(world_pos, -normalize(light.direction_kind.xyz));
+++-    }
+++     var shadow_factor: f32 = 1.0;
+++     if (receives_shadows && light.params.z > 0.5) {
+++         let kind = u32(light.direction_kind.w);
+++@@ -762,7 +758,11 @@ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, norm
+++             }
+++         }
+++     }
+++-    return shadow_factor * clouds;
++++    // The clouds stand before every sun, whether or not it has a map.
++++    if (env.clouds_cover.w > 0.0 && receives_shadows && u32(light.direction_kind.w) == 0u) {
++++        shadow_factor = shadow_factor * env_cloud_shade(world_pos, -normalize(light.direction_kind.xyz));
++++    }
++++    return shadow_factor;
+++ }
+++ 
+++ // ─── Cluster Lookup ─────────────────────────────────────────────────────────
+++@@ -1545,8 +1545,9 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
+++     // Unlit: the authored colour and nothing else. No lighting, no tone
+++     // mapping, no shadow lookups — the caller decides how (or whether) to
+++     // clamp/encode it.
++++    let fog = fog_factor(in.world_position);
+++     if (in.unlit > 0.5) {
+++-        return Shaded(albedo + emissive, alpha, true, fog_factor(in.world_position));
++++        return Shaded(albedo + emissive, alpha, true, fog);
+++     }
+++ 
+++     var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
+++@@ -1598,8 +1599,7 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
+++     // a strength above 1 then survives the curve and reads as a glow.
+++     color += emissive;
+++ 
+++-    // Known only now: before the lights they would keep it.
+++-    return Shaded(color, alpha, false, fog_factor(in.world_position));
++++    return Shaded(color, alpha, false, fog);
+++ }
+++ 
+++ // ─── Toon shading (docs/RENDERING.md -> "Toon shading") ──────────────────────
+++@@ -1885,6 +1885,7 @@ fn shade_lights(
+++     var lit_max: f32 = 0.0;
+++     var use_ramp = false;
+++     var face = false;
++++    var dot_size: f32 = 0.0;
+++     var gloss: f32 = 0.0;
+++     var paints_dot = false;
+++     // The rim light: a band along the silhouette, brighter on the lit side.
+++@@ -1896,8 +1897,9 @@ fn shade_lights(
+++             // The map of the face says where it shades itself, so the sun's has to leave it alone: with 1.0's bias it does.
+++             sun_shades_itself = true;
+++         }
++++        dot_size = styles[style_index].rim.w;
+++         gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
+++-        paints_dot = styles[style_index].rim.w > 0.0 && gloss > 0.0;
++++        paints_dot = dot_size > 0.0 && gloss > 0.0;
+++         let rim_width = styles[style_index].shadow_tint.w;
+++         if (rim_width > 0.0) {
+++             let edge = 1.0 - rim_width;
+++@@ -1912,19 +1914,13 @@ fn shade_lights(
+++         let around = min(unpack2x16float(toon_told.w & 0xffffu).x + own * unpack4x8unorm(toon_told.w).z, HALF_MOST);
+++         told_rest = (pack2x16float(vec2<f32>(around, 0.0)) & 0xffffu) | (toon_told.w & 0xffff0000u);
+++     }
+++-    // ⚠ All that a light's own numbers say is worked out before its shadow is looked up: whatever is read of it after that, the lookup
+++-    // keeps, and there every pixel needs the most registers (docs/RENDERING.md -> "What a lit pixel costs").
+++     for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
+++         let light_idx = cluster_light_indices[cluster.offset + i];
+++         let light = lights[light_idx];
+++         var light_dir: vec3<f32>;
+++-        // For a plain surface all that the light gives it.
+++         var radiance: vec3<f32>;
+++-        // And for a toon one: where the light stands in its ramp, or else its band; how much of its painted dot lies here; how many of
+++-        // the map's texels one pixel spans.
+++-        var tells: f32 = 0.0;
+++-        var painted: f32 = 0.0;
+++-        var texels: f32 = 0.0;
++++        var half_lambert: f32 = 0.0;
++++        var band: f32 = 0.0;
+++         var reads = true;
+++         if (toon) {
+++             light_dir = light_direction(light, in.world_position);
+++@@ -1936,13 +1932,12 @@ fn shade_lights(
+++             }
+++             // Half-Lambert: 0 facing away, 0.5 at the terminator, 1 facing the
+++             // light — or the face map's answer for this light's angle.
+++-            var half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
++++            half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
+++             if (face) {
+++                 half_lambert = face_light(style_index, light_dir, in.uv.xy);
+++             }
+++-            tells = half_lambert;
+++             if (!use_ramp) {
+++-                tells = toon_level(style_index, half_lambert);
++++                band = toon_level(style_index, half_lambert);
+++             }
+++             // The bands step the light's angle; a cast shadow is its own crisp
+++             // edge laid over them (`toon_shadow`), so the bands never threshold
+++@@ -1951,27 +1946,7 @@ fn shade_lights(
+++             // Looking it up is most of what a light costs, so only where something
+++             // below reads it: on the shadow side of a hard-stepped surface the
+++             // band is 0 whatever the map says.
+++-            reads = use_ramp || tells > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+++-            // The stylized specular: a painted dot where the half vector nears the
+++-            // normal, its size the share of the lobe painted, its edge as hard as
+++-            // asked — only on the lit side, and only on a glossy surface: grass,
+++-            // rock and fur carry none.
+++-            if (paints_dot) {
+++-                let half_dir = normalize(view_dir + light_dir);
+++-                let n_dot_h = max(dot(normal, half_dir), 0.0);
+++-                let edge = 1.0 - styles[style_index].rim.w * 0.5;
+++-                let soft = mix(0.15, 0.002, styles[style_index].specular.x);
+++-                painted = smoothstep(edge - soft, edge + soft, n_dot_h) * smoothstep(TOON_DOT_FROM, 0.6, half_lambert);
+++-            }
+++-            if (reads) {
+++-                let middle = unpack2x16float(pixel_sides.y);
+++-                let side_x = vec3<f32>(unpack2x16float(pixel_sides.x), middle.x);
+++-                let side_y = vec3<f32>(middle.y, unpack2x16float(pixel_sides.z));
+++-                texels = shadow_texels_per_pixel(side_x, side_y, light_dir, light_shadow_texel(light, light_idx, in.world_position));
+++-            }
+++-        } else {
+++-            // `f0` anew for each light: kept through the loop and the probes' it takes three registers more, and fewer pixels run side by side.
+++-            radiance = calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, mix(vec3<f32>(0.04), albedo, metallic));
++++            reads = use_ramp || band > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+++         }
+++         // ⚠ One lookup for toon and plain surfaces: a toon pipeline shades both,
+++         // and with a loop for each it held all of the lookup twice.
+++@@ -1980,15 +1955,20 @@ fn shade_lights(
+++             shadow = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, select(SHADOW_TENT_PBR, SHADOW_TENT_TOON, toon));
+++         }
+++         if (!toon) {
+++-            color += radiance * shadow;
++++            // `f0` anew for each light: kept through the loop and the probes' it takes three registers more, and fewer pixels run side by side.
++++            color += calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, mix(vec3<f32>(0.04), albedo, metallic)) * shadow;
+++             continue;
+++         }
+++         if (reads) {
++++            let middle = unpack2x16float(pixel_sides.y);
++++            let side_x = vec3<f32>(unpack2x16float(pixel_sides.x), middle.x);
++++            let side_y = vec3<f32>(middle.y, unpack2x16float(pixel_sides.z));
++++            let texels = shadow_texels_per_pixel(side_x, side_y, light_dir, light_shadow_texel(light, light_idx, in.world_position));
+++             shadow = toon_shadow(style_index, shadow, texels);
+++         }
+++         var kept: f32 = 1.0;
+++         // At its lightest a surface has nothing of that tone.
+++-        if (PROBE_LIT && (use_ramp || tells * shadow < 1.0)) {
++++        if (PROBE_LIT && (use_ramp || band * shadow < 1.0)) {
+++             let around_here = unpack2x16float(told_rest & 0xffffu).x;
+++             let rest = unpack4x8unorm(told_rest).zw;
+++             let number = lamp_number(light.params.z);
+++@@ -2012,13 +1992,13 @@ fn shade_lights(
+++         var level: f32;
+++         if (use_ramp) {
+++             // The ramp's tone for the angle, down to its darkest end in shadow.
+++-            let lit_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(tells, 0.5), 0.0).rgb;
++++            let lit_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(half_lambert, 0.5), 0.0).rgb;
+++             let dark_tone = textureSampleLevel(ramp_texture, material_sampler, vec2<f32>(0.0, 0.5), 0.0).rgb;
+++             tone = mix(dark_tone * kept, lit_tone, shadow);
+++-            level = tells * shadow;
++++            level = half_lambert * shadow;
+++         } else {
+++             // A shadow pulls the band down into the shadow tone.
+++-            level = tells * shadow;
++++            level = band * shadow;
+++             tone = mix(styles[style_index].shadow_tint.rgb * (TOON_SHADOW_LEAK * kept), vec3<f32>(1.0), level);
+++         }
+++         lit_max = max(lit_max, level);
+++@@ -2026,8 +2006,16 @@ fn shade_lights(
+++         // surface at full light is as bright as its PBR twin, so the same
+++         // 2.5 sun lights both and a toon scene is not washed out.
+++         color = color + albedo * tone * radiance / PI;
++++        // The stylized specular: a painted dot where the half vector nears the
++++        // normal, its size the share of the lobe painted, its edge as hard as
++++        // asked — only on the lit side, and only on a glossy surface: grass,
++++        // rock and fur carry none.
+++         if (paints_dot) {
+++-            let spot = painted * shadow * gloss;
++++            let half_dir = normalize(view_dir + light_dir);
++++            let n_dot_h = max(dot(normal, half_dir), 0.0);
++++            let edge = 1.0 - dot_size * 0.5;
++++            let soft = mix(0.15, 0.002, styles[style_index].specular.x);
++++            let spot = smoothstep(edge - soft, edge + soft, n_dot_h) * smoothstep(TOON_DOT_FROM, 0.6, half_lambert) * shadow * gloss;
+++             color = color + spot * radiance * mix(vec3<f32>(1.0), albedo, metallic);
+++         }
+++     }
+++@@ -2072,11 +2060,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
+++     sun_normal_see(surf.world_normal, surf.world_position);
+++     sun_see(surf.world_normal, surf.world_position, in.clip_position.xy, sun_tent_of(in.style), in.receive_shadows > 0.5 && in.unlit <= 0.5);
+++     toon_see(surf);
+++-    // What smooths the air's steps (`air_smooth`), so that the lights keep one number and not the pixel's place.
+++-    var smooths: f32 = 0.0;
+++-    if (!air_none()) {
+++-        smooths = air_half_level(in.clip_position.xy);
+++-    }
+++     let shaded = shade(surf);
+++     var color = shaded.color;
+++     // Unlit skipped tone mapping before this refactor and still does; `shade`
+++@@ -2100,7 +2083,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
+++         }
+++         color = air_over_shown(color, in.world_position);
+++     }
+++-    color = pow(saturate(color), vec3<f32>(1.0 / 2.2)) + smooths;
++++    color = air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position);
+++     return vec4<f32>(color, shaded.alpha);
+++ }
+++ 
++diff --git a/src/web/bridge_tests.zig b/src/web/bridge_tests.zig
++index 35f6019d8..cdc529941 100644
++--- a/src/web/bridge_tests.zig
+++++ b/src/web/bridge_tests.zig
++@@ -133,7 +133,7 @@ test "whatever opens a device for a game says what it draws on" {
++         defer allocator.free(source);
++         errdefer std.debug.print("{s} opens a device and never tells gpu/adapter_class.zig on what\n", .{path});
++         try std.testing.expect(std.mem.indexOf(u8, source, "wgpuAdapterRequestDevice(") != null);
++-        try std.testing.expect(std.mem.indexOf(u8, source, "note(.{ .type = info.adapterType") != null or std.mem.indexOf(u8, source, "adapter_class.noteOf(adapter)") != null);
+++        try std.testing.expect(std.mem.indexOf(u8, source, "madeOn(.{ .type = info.adapterType") != null or std.mem.indexOf(u8, source, "adapter_class.noteOf(adapter)") != null);
++     }
++ }
++ 
+diff --git a/pair.sh b/pair.sh
+new file mode 100644
+index 000000000..c897c2276
+--- /dev/null
++++ b/pair.sh
+@@ -0,0 +1,15 @@
++# pair9.sh <side by side> <minutes>: the same starts of two programs in turn on ONE machine, "with" (today's main) and "without" (the same with the mend)
++cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; [ -f with.exe ] && [ -f without.exe ] || { echo "NO PROGRAM"; exit 1; }; echo "on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; mkdir -p w try-out; ends=$((SECONDS + $2 * 60)); : > w/all
++one() { i=$1; k=$2; mkdir -p w/$i; s=$SECONDS; LIT=${LIT:-1} PROBE=1 ./$k.exe --world=w/$i --cache-dir=w/$i/c > w/$i.log 2>&1 & p=$!; last=0; quiet=$SECONDS; how=
++  while kill -0 $p 2>/dev/null; do sleep 3; n=$(wc -c < w/$i.log); [ $n != $last ] && { last=$n; quiet=$SECONDS; }; lim=900; tail -1 w/$i.log | grep -q "PROBE paint\|PROBE w\|PROBE i\|PROBE piece" && lim=300
++    if [ $((SECONDS - quiet)) -gt $lim ]; then w=$(cat /proc/$p/winpid); how=STANDS; echo "[$i] $k silent for $lim s, last: $(tail -1 w/$i.log | tr -d '\r')"; "$cdb" -p $w -pv -c "~*k 40;!runaway;q" > try-out/stacks-$k-$i.txt 2>&1
++      perl -ne 'if (/^([0-9a-f]{8})`([0-9a-f]{8}) \S+\s+0x/) { $lo = hex $2; next } if (defined $lo && /^([0-9a-f]{8})`([0-9a-f]{8}).*ExecuteJIT/) { $n{hex($2) - $lo}++ } $d++ if /Task_Dispatch/; undef $lo; END { print "  pixel programs with a stack of ", join(", ", map { "$_ bytes ($n{$_})" } keys %n), "; compute ", $d + 0, "\n" }' try-out/stacks-$k-$i.txt
++      cp w/$i.log try-out/log-$k-$i.txt; taskkill //F //PID $w > /dev/null; [ $k = without ] && { echo "THE MEND STANDS STILL: no more starts here"; touch w/stop; }; break; fi; done
++  wait $p; x=$?; [ -z "$how" ] && { how=ok; [ $x = 0 ] || { how="ENDED-$x"; cp w/$i.log try-out/log-$k-$i.txt; tail -5 w/$i.log; }; }; grep -a "PROBE begun" w/$i.log | tr -d '\r' | head -1 > w/begun-$k
++  echo "ONE $k $i $how $((SECONDS - s)) s" | tee -a w/all; rm -rf w/$i; }
++# the first start of each half writes down its texts: which one it really has
++for k in with without; do mkdir -p texts-$k; export ZIGAME_SHADER_TEXTS=$(cygpath -m "$PWD")/texts-$k; one first-$k $k; unset ZIGAME_SHADER_TEXTS
++  echo "TEXTS $k: $(ls texts-$k | wc -l) texts, $(grep -l "^fn shade_lights(" texts-$k/* | wc -l) with the surface shader: $(grep -l "All that a light's own numbers say" texts-$k/* | wc -l) in today's order, $(grep -lF "metallic)) * shadow;" texts-$k/* | wc -l) in the older"; done
++[ "$(grep -l "All that a light's own numbers say" texts-without/* | wc -l)" = 0 ] && [ "$(grep -l "All that a light's own numbers say" texts-with/* | wc -l)" != 0 ] || { echo "WRONG TEXTS: nothing is counted"; exit 1; }
++ends=$((SECONDS + $2 * 60)); i=0; while [ $SECONDS -lt $ends ] && [ ! -f w/stop ]; do while [ $(jobs -rp | wc -l) -ge $1 ]; do sleep 1; done; [ $SECONDS -lt $ends ] && [ ! -f w/stop ] || break; i=$((i + 1)); k=with; [ $((i % 2)) = 0 ] && k=without; one $i $k & sleep 15; done; wait
++for k in with without; do echo "RESULT $k (with = main, without = the mend): $(grep -c "^ONE $k " w/all) starts, $(grep -c "^ONE $k .* STANDS " w/all) stood still, $(grep -c "^ONE $k .* ENDED-" w/all) ended early" "($(cat w/begun-$k))"; done; [ ! -f w/stop ]
+diff --git a/pairs.sh b/pairs.sh
+new file mode 100644
+index 000000000..b5ab4858a
+--- /dev/null
++++ b/pairs.sh
+@@ -0,0 +1,4 @@
++# pairs.sh <flags>: builds both programs, then pair.sh
++b() { zig build test:engine -Dtest-filter=probe_paths --summary new -j4 $1; cp "$(ls -t $(find .zig-cache/o -name test.exe) | head -1)" $2; }
++b "$1" with.exe; git apply --ignore-whitespace flip.patch || { echo "FLIP FAILED"; exit 1; }; git diff --stat | tail -1; b "$1" without.exe
++cmp -s with.exe without.exe && { echo "SAME PROGRAM"; exit 1; }; rm -rf .zig-cache/tmp; bash pair.sh 3 105
+diff --git a/src/gpu/d3d12_fxc_frame_tests.zig b/src/gpu/d3d12_fxc_frame_tests.zig
+index abe32753f..98248ee0d 100644
+--- a/src/gpu/d3d12_fxc_frame_tests.zig
++++ b/src/gpu/d3d12_fxc_frame_tests.zig
+@@ -4,6 +4,7 @@
+ const std = @import("std");
+ const wgpu = @import("wgpu");
+ const headless = @import("headless.zig");
++const adapter_class = @import("adapter_class.zig");
+ const passes = @import("passes.zig");
+ const world_renderer = @import("world_renderer.zig");
+ const post_effects = @import("post_effects.zig");
+@@ -120,6 +121,20 @@ fn checkBouncedLight(rig: *fxc.Rig, renderer: *world_renderer.WorldRenderer, wor
+         try renderer.renderWithSettings(world, camera.camera(), &target, 0.25, .{});
+         if (renderer.bounced.live.?.probes.groups_traced > 0) break;
+     }
++    if (std.c.getenv("AFTER")) |text| {
++        const more = std.fmt.parseInt(i64, std.mem.span(text), 10) catch 0;
++        _ = wgpu.wgpuDevicePoll(rig.gpu.device, @intFromBool(true), null);
++        std.debug.print("PROBE frames begin\n", .{});
++        const began = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++        var drawn: usize = 0;
++        while (std.Io.Clock.awake.now(std.testing.io).nanoseconds - began < @as(i96, more) * std.time.ns_per_s) : (drawn += 1) {
++            try renderer.renderWithSettings(world, camera.camera(), &target, 0.25, .{});
++            _ = wgpu.wgpuDevicePoll(rig.gpu.device, @intFromBool(true), null);
++        }
++        std.debug.print("PROBE frames end: {d}\n", .{drawn});
++        checker.close();
++        return;
++    }
+     checker.close();
+     try std.testing.expect(renderer.bounced.live.?.probes.groups_traced > 0);
+ 
+@@ -306,3 +321,73 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
+ 
+     try rig.finish("the frames");
+ }
++
++test "probe_paths: a picture made by following light's paths, in many processes" {
++    const rounds = std.fmt.parseInt(usize, std.mem.span(std.c.getenv("PROBE") orelse return error.SkipZigTest), 10) catch return error.SkipZigTest;
++    const Hear = struct {
++        var said: u32 = 0;
++        fn hear(_: wgpu.WGPULogLevel, message: wgpu.WGPUStringView, _: ?*anyopaque) callconv(.c) void {
++            const all = @as([*]const u8, @ptrCast(message.data))[0..message.length];
++            if (std.mem.indexOf(u8, all, "enerated shader") == null) return;
++            std.debug.print("\nHLSL BEGIN {d}\n{s}\nHLSL END\n", .{ @atomicRmw(u32, &said, .Add, 1, .monotonic), all });
++        }
++    };
++    var rig: fxc.Rig = undefined;
++    try rig.init();
++    defer rig.deinit();
++    const checker = &rig.checker;
++    var renderer: world_renderer.WorldRenderer = undefined;
++    // As in a game: the driver is named before the renderer is begun, in both halves.
++    var info: wgpu.WGPUAdapterInfo = .{};
++    if (wgpu.wgpuAdapterGetInfo(rig.gpu.adapter, &info) != wgpu.WGPUStatus_Success) return error.NoAdapterInfo;
++    defer wgpu.wgpuAdapterInfoFreeMembers(info);
++    const is = adapter_class.Adapter{ .type = info.adapterType, .backend = info.backendType };
++    if (comptime @hasDecl(adapter_class, "madeOn")) adapter_class.madeOn(is) else adapter_class.note(is);
++    rig.start(&renderer);
++    defer renderer.deinit();
++    std.debug.print("PROBE begun on Windows' software driver: {}, lean pipelines: {}\n", .{ is.isWindowsSoftware(), renderer.pipeline.leans });
++    if (std.c.getenv("HLSL") != null) {
++        wgpu.wgpuSetLogCallback(Hear.hear, null);
++        wgpu.wgpuSetLogLevel(wgpu.WGPULogLevel_Trace);
++    }
++    var world = World.init(allocator);
++    defer world.deinit();
++    try frameWorld(&world);
++    var crowds = crowd.Crowds.init(allocator, std.testing.io);
++    defer crowds.deinit();
++    crowds.threads = 1;
++    try crowds.sync(&world);
++    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 8, 8), math.vec3(0, 0, 0));
++    const surroundings = try world.createNamedEntity("Surroundings");
++    try world.setComponent(surroundings, components.Environment, .{ .bounced_light = .off, .air = true, .sky = .atmosphere, .atmosphere_model = .full });
++    try world.setComponent(surroundings, components.PostProcess, .{ .ssr = 1, .ssr_max_roughness = 1 });
++    std.debug.print("PROBE ready\n", .{});
++    if (std.c.getenv("LIT") != null) {
++        world.destroyEntity(surroundings);
++        if (std.c.getenv("KEEP")) |kept| {
++            // Only these of the scene's things.
++            for ([_][]const u8{ "Ground", "Ball", "Pond", "Swarm", "Sparks" }) |name| {
++                if (std.mem.indexOf(u8, std.mem.span(kept), name) != null) continue;
++                var all = world.entityIterator();
++                const entity = while (all.next()) |one| {
++                    if (std.mem.eql(u8, world.getName(one) orelse continue, name)) break one;
++                } else continue;
++                world.destroyEntity(entity);
++            }
++        }
++        try checkBouncedLight(&rig, &renderer, &world, camera);
++        return rig.finish("the lit frame");
++    }
++    for (0..rounds) |round| {
++        checker.open("a path-traced picture", .{});
++        const before = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
++        renderer.path_traced = .{ .samples = 1 };
++        const pixels = try headless.renderToPixels(allocator, &renderer, rig.gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
++        defer allocator.free(pixels);
++        var sum: u64 = 0;
++        for (pixels) |byte| sum += byte;
++        std.debug.print("PROBE round {d}: {d} ms, sum {d}\n", .{ round, @divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds - before, std.time.ns_per_ms), sum });
++        checker.close();
++    }
++    try rig.finish("the paths");
++}
+diff --git a/src/gpu/path_tracer.zig b/src/gpu/path_tracer.zig
+index df35ee09b..d175616c7 100644
+--- a/src/gpu/path_tracer.zig
++++ b/src/gpu/path_tracer.zig
+@@ -233,6 +233,9 @@ pub const PathTracer = struct {
+ 
+     /// Make `picture` and show it in `target`. Answers when it is done.
+     pub fn paint(self: *PathTracer, picture: Picture, target: Target) !void {
++        std.debug.print("PROBE paint begins\n", .{});
++        _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
++        std.debug.print("PROBE what came before it is drawn\n", .{});
+         self.longest_ns = 0;
+         const rows = bandRows(picture);
+         var first_row: u32 = 0;
+@@ -261,6 +264,7 @@ pub const PathTracer = struct {
+         const scene_group = try picture.scene.bindGroup();
+         self.makeRoom(picture.width * rows);
+         if (self.pipeline == null) self.pipeline = trace_pass.pipeline(self.device, "path_tracer", shader, "follow_paths", &.{ self.layout, picture.scene.layout }, &.{.{ .name = "TRACE_SMOOTH", .value = 1 }});
++        std.debug.print("PROBE its pipeline is made\n", .{});
+         const pixels: u64 = @as(u64, picture.width) * rows;
+         return .{
+             .pieces = .{
+@@ -342,8 +346,10 @@ pub const PathTracer = struct {
+             trace_pass.end(pass);
+             if (!submit.submitEncoderChecked(self.queue, encoder, "path_tracer")) continue;
+             // One piece at a time: a queue of them would hold up everything else.
++            std.debug.print("PROBE piece {d},{d} of {d}x{d} is sent\n", .{ frame.corner[0], frame.corner[1], frame.extent[0], frame.extent[1] });
+             _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
+             if (gpu_errors.deviceLost()) break;
++            std.debug.print("PROBE piece done\n", .{});
+             gpu_errors.madeAgain(@intCast(refused));
+             return;
+         }
