@@ -25,6 +25,7 @@ const wgpu = @import("wgpu");
 const adapter_class = @import("adapter_class.zig");
 const headless = @import("headless.zig");
 const passes = @import("passes.zig");
+const software_surface = @import("software_surface.zig");
 const world_renderer = @import("world_renderer.zig");
 const forward = @import("forward_pipeline.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
@@ -40,8 +41,9 @@ pub const Rig = struct {
     gpu: headless.HeadlessDevice,
     checker: Checker,
     guard: std.Io.Future(void),
-    /// The adapter the process drew on before.
+    /// The adapter the process drew on before, and what its device was made on.
     before: adapter_class.Adapter,
+    driver_before: software_surface.Driver,
 
     pub fn init(self: *Rig) !void {
         if (builtin.os.tag != .windows) return error.SkipZigTest;
@@ -56,12 +58,14 @@ pub const Rig = struct {
         // Of a driver with faults the renderer asks less (`misreads_rays`), and here every form has to compile,
         // whatever a test before this one drew on.
         self.before = adapter_class.current();
-        adapter_class.note(.{ .type = wgpu.WGPUAdapterType_Unknown, .backend = wgpu.WGPUBackendType_Undefined });
+        self.driver_before = software_surface.driver.load(.acquire);
+        adapter_class.madeOn(.{ .type = wgpu.WGPUAdapterType_Unknown, .backend = wgpu.WGPUBackendType_Undefined });
     }
 
     pub fn deinit(self: *Rig) void {
         self.guard.cancel(std.testing.io);
         adapter_class.note(self.before);
+        software_surface.driver.store(self.driver_before, .release);
         self.gpu.deinit();
     }
 
@@ -75,14 +79,14 @@ pub const Rig = struct {
         self.checker.close();
     }
 
-    /// From here on `renderer` draws, and is told on what, as in a game: with some
-    /// shaders Windows' software driver never ends a frame.
-    pub fn draw(self: *const Rig, renderer: *world_renderer.WorldRenderer) !void {
+    /// A renderer that draws; the caller ends it. It is begun on the driver there is, as in a game, and not on one of no known kind like
+    /// that of `start`: with some shaders Windows' software driver never ends a frame, and a renderer makes its first as it begins.
+    pub fn draw(self: *Rig, renderer: *world_renderer.WorldRenderer) !void {
         var info: wgpu.WGPUAdapterInfo = .{};
         if (wgpu.wgpuAdapterGetInfo(self.gpu.adapter, &info) != wgpu.WGPUStatus_Success) return error.NoAdapterInfo;
         defer wgpu.wgpuAdapterInfoFreeMembers(info);
-        adapter_class.note(.{ .type = info.adapterType, .backend = info.backendType });
-        renderer.pipeline.misreads_rays = adapter_class.current().isWindowsSoftware();
+        adapter_class.madeOn(.{ .type = info.adapterType, .backend = info.backendType });
+        self.start(renderer);
     }
 
     /// Fail unless every step so far compiled.

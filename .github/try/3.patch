@@ -1,0 +1,59 @@
+diff --git a/slow.sh b/slow.sh
+new file mode 100644
+index 000000000..b976db0de
+--- /dev/null
++++ b/slow.sh
+@@ -0,0 +1,4 @@
++# slow.sh: how long a frame of each template and example takes on Windows in software at 1280x720; the last two counts of 100 seconds
++unset SDL_VIDEO_DRIVER; echo "on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; mkdir -p w try-out t; g=$PWD/zig-out/bin/zigame.exe
++for p in "template empty" "template sandbox3d" "template platformer" "template top_down_2d" "template platformer_game" "example mushroom_forest" "example sky_climb" "example afterimage" "example seedworld" "example swarmfall" "example knockabout"; do n=${p#* }; "$g" new t/$n --${p% *} $n > w/new-$n.log 2>&1 || { echo "NEW $n failed: $(tail -2 w/new-$n.log)"; continue; }
++  "$g" run t/$n --seconds 100 > w/$n.log 2>&1 & i=$!; s=$SECONDS; while kill -0 $i 2>/dev/null && [ $((SECONDS - s)) -lt 170 ]; do sleep 3; done; w=$(cat /proc/$i/winpid 2>/dev/null); kill -0 $i 2>/dev/null && taskkill //F //PID $w > /dev/null; wait $i; echo "SLOW $n ended with $? after $((SECONDS - s)) s"; grep -a TRIAL w/$n.log | tail -3 | tr -d "\r" | cut -c1-200; grep -a "panicked\|emory left\|no window" w/$n.log | sort | uniq -c | head -3; cp w/$n.log try-out/; done; true
+diff --git a/src/gpu/device.zig b/src/gpu/device.zig
+index 04cc054ac..1358b3e19 100644
+--- a/src/gpu/device.zig
++++ b/src/gpu/device.zig
+@@ -400,6 +400,8 @@ pub const GpuDevice = struct {
+     /// presented here first: wgpu refuses a second acquire before the first is
+     /// presented, so the next frame would otherwise abort.
+     pub fn currentTexture(self: *GpuDevice) ?wgpu.WGPUSurfaceTexture {
++        const trial_began = nowNs();
++        defer trial.note(self, trial_began);
+         if (self.acquired != null) self.present();
+         if (comptime @import("builtin").os.tag.isDarwin()) {
+             if (!self.mayAcquire()) return null;
+@@ -545,3 +547,35 @@ test {
+     _ = @import("frame_gate.zig");
+     _ = @import("frame_gate_cover_tests.zig");
+ }
++
++/// TRIAL: what a window drew, got and still waits for, said every ten seconds.
++const trial = struct {
++    var asked: u64 = 0;
++    var given: u64 = 0;
++    var marks: u64 = 0;
++    var done: std.atomic.Value(u64) = .init(0);
++    var said_ns: i96 = 0;
++    var first_ns: i96 = 0;
++    var waited_ns: i96 = 0;
++    var longest_ns: i96 = 0;
++
++    fn finished(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
++        _ = done.fetchAdd(1, .release);
++    }
++
++    fn note(self: *GpuDevice, began: i96) void {
++        asked += 1;
++        if (self.acquired != null) given += 1;
++        _ = wgpu.wgpuQueueOnSubmittedWorkDone(self.queue, .{ .nextInChain = null, .mode = wgpu.WGPUCallbackMode_AllowSpontaneous, .callback = &finished, .userdata1 = null, .userdata2 = null });
++        marks += 1;
++        _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(false), null);
++        const now = GpuDevice.nowNs();
++        if (first_ns == 0) first_ns = began;
++        waited_ns += now - began;
++        longest_ns = @max(longest_ns, now - began);
++        if (now - said_ns < 10 * std.time.ns_per_s) return;
++        said_ns = now;
++        std.debug.print("TRIAL at {d} s: {d} frames asked for an image, {d} got one, {d} frames not drawn yet, waited {d} ms in all and {d} ms at most, {d}x{d}, late {d}\n", .{ @divTrunc(now - first_ns, std.time.ns_per_s), asked, given, marks - done.load(.acquire), @divTrunc(waited_ns, std.time.ns_per_ms), @divTrunc(longest_ns, std.time.ns_per_ms), self.width, self.height, self.timeouts });
++        longest_ns = 0;
++    }
++};

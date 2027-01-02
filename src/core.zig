@@ -563,6 +563,7 @@ test {
     _ = @import("project/shader_check.zig");
     // The module such a shader is compiled in: text, and only the renderer (not in this tier) compiles it.
     _ = @import("gpu/custom_module.zig");
+    _ = @import("gpu/software_surface.zig");
     _ = @import("gpu/shader_steps.zig");
     _ = @import("gpu/sun_asks.zig");
     _ = @import("gpu/wgsl.zig");

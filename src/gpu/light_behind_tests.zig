@@ -478,6 +478,8 @@ test "light_behind: a picture beside the frames waits a second for the light at 
     // From the moment on that it is asked for, before a frame is drawn with it.
     room.turn(.low);
     const made = pipeline_share.counts(renderer.device).made;
+    // The picture before may have taken a slow machine longer than a window that is looked at goes without a frame.
+    room.behind().drawn_at += std.time.ns_per_hour;
     try expect(!light_behind.reaches(renderer, .low));
     const early = try room.asWindow();
     defer early.deinit();

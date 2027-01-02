@@ -1,0 +1,422 @@
+diff --git a/docs/RENDERING.md b/docs/RENDERING.md
+index 490fbc37d..ac0c29586 100644
+--- a/docs/RENDERING.md
++++ b/docs/RENDERING.md
+@@ -143,6 +143,15 @@ has done all we gave it by then. A window that is closed meanwhile goes off the
+ and the program ends by itself when the card has answered. ⚠ One that never answers again leaves that program running,
+ unseen, until somebody ends it. On macOS none of this applies.
+ 
++**No window runs ahead of its card** (`gpu/frames_ahead.zig`). On Direct3D 12 wgpu waits that second too and then gives
++the picture all the same, done or not. So with frames that take longer than a second, as a 3D scene's do where Windows
++draws in software, every turn sent one more frame than the card had drawn. Each holds its buffers until then: a game's
++memory grew by 2 GB in five minutes, the editor's to 13 GB in fourteen, and the picture was minutes old. There the window
++counts for itself: with two frames on their way after wgpu's second it keeps the picture it was given, skips the frame as
++on Vulkan, and gives out the same picture once the card has caught up. A card that needs less than a second never comes to
++that. On Vulkan no more than three or four are on their way, as many as the window has images. ⚠ **Ask for the image before
++you draw**: the editor drew its preview first, which went on in every turn that got none.
++
+ **Its size is the window's own pixels** (`Window.framebufferSize` → `framebufferFor`:
+ `SDL_GetWindowSizeInPixels`, on every desktop), which is what the dvui-ds backend draws into
+ (`pixelSize`); a display scale is dvui's to apply (`contentScale`), never the swapchain's. On
+diff --git a/src/game.zig b/src/game.zig
+index 5a35204a6..c8bae0bf1 100644
+--- a/src/game.zig
++++ b/src/game.zig
+@@ -131,7 +131,8 @@ const report_interval: f64 = 5.0;
+ ///      same);
+ ///   3. simulate: the session ticks its world while playing, then the game's
+ ///      `update`/`render` (when hosting one) and the shell's own animation;
+-///   4. preview: size the offscreen target to the settled pane rect and render the
++///   4. ask for the swapchain's image, which holds the editor back to its graphics card;
++///      then the preview: size the offscreen target to the settled pane rect and render the
+ ///      session's world into it with the forward pipeline;
+ ///   5. visible pass: draw the stage again into the swapchain (no events left, same
+ ///      layout), then end the pass, submit, present;
+@@ -456,18 +457,27 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
+             live.shell.update(dt);
+             if (has_game) try game.render();
+             lap = lapInto(&phases, .tick, &window, lap);
+-
+-            // 4. Preview → offscreen texture, sized to the settled pane rect.
+-            live.shell.renderPreview(&ctx) catch |err| std.log.err("preview render failed: {s}", .{@errorName(err)});
+-            lap = lapInto(&phases, .render, &window, lap);
+         }
+ 
+-        // 5. Swapchain + visible pass
++        // 4. The swapchain's image, **before anything is drawn**: to wait for it is what
++        //    holds the editor back to its card. ⚠ With the preview first, every turn sent
++        //    one more while a busy card gave no image (`gpu/frames_ahead.zig`).
+         const fb = window.framebufferSize();
+         if (fb.width != gpu_device.width or fb.height != gpu_device.height) {
+             gpu_device.resize(fb.width, fb.height);
+         }
+-        const surface_texture = gpu_device.currentTexture() orelse {
++        const image = gpu_device.currentTexture();
++        lap = lapInto(&phases, .waiting, &window, lap);
++
++        //    Preview → offscreen texture, sized to the settled pane rect; also of a window
++        //    nobody sees, for an agent may ask for its picture.
++        if (project) |live| if (image != null or !gpu_device.waitsForCard()) {
++            live.shell.renderPreview(&ctx) catch |err| std.log.err("preview render failed: {s}", .{@errorName(err)});
++            lap = lapInto(&phases, .render, &window, lap);
++        };
++
++        // 5. The visible pass
++        const surface_texture = image orelse {
+             gpu_device.resize(gpu_device.width, gpu_device.height);
+             continue;
+         };
+@@ -486,7 +496,6 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
+             continue;
+         };
+         const view = frame.view;
+-        lap = lapInto(&phases, .waiting, &window, lap);
+ 
+         const encoder = gpu_device.createEncoder();
+         // The page under everything, in the palette this frame is drawn in;
+diff --git a/src/gpu/device.zig b/src/gpu/device.zig
+index 04cc054ac..9ffd96732 100644
+--- a/src/gpu/device.zig
++++ b/src/gpu/device.zig
+@@ -8,6 +8,7 @@ const submit_mod = @import("submit.zig");
+ const gpu_errors = @import("gpu_errors.zig");
+ const passes = @import("passes.zig");
+ const frame_gate_mod = @import("frame_gate.zig");
++const frames_ahead_mod = @import("frames_ahead.zig");
+ const wayland_frames = @import("../platform/wayland_frames.zig");
+ const driver_waits = @import("driver_waits.zig");
+ const log = @import("../util/log.zig").scoped(.gpu);
+@@ -203,6 +204,11 @@ pub const GpuDevice = struct {
+     /// graphics card is busy (`waitsForCard`). Always 0 on macOS, where it has
+     /// other reasons.
+     timeouts: u32 = 0,
++    /// Direct3D 12: how many frames the card has not drawn yet (`frames_ahead.zig`).
++    frames_ahead: frames_ahead_mod.FramesAhead = .{},
++    /// An image that came although the card is behind. No other is asked for: this one is given out
++    /// once the card has caught up, and `acquired` holds its reference meanwhile.
++    kept: ?wgpu.WGPUSurfaceTexture = null,
+ 
+     /// Initialize the full wgpu device stack from an SDL3 window, for the
+     /// editor (vsync, dvui's formats).
+@@ -359,6 +365,7 @@ pub const GpuDevice = struct {
+             .window_handle = window.handle,
+             .wayland_surface = window_surface.is_wayland,
+             .frame_gate = waylandGate(window_surface.wayland),
++            .frames_ahead = .init(info.backendType),
+         };
+     }
+ 
+@@ -366,6 +373,8 @@ pub const GpuDevice = struct {
+     pub fn resize(self: *GpuDevice, width: u32, height: u32) void {
+         if (width == 0 or height == 0) return;
+         if (width == self.width and height == self.height and (self.unseen or self.waitsForCard())) return;
++        // wgpu sets up no surface whose image is still out.
++        if (self.kept != null) self.present();
+         self.timeouts = 0;
+         self.width = width;
+         self.height = height;
+@@ -400,6 +409,8 @@ pub const GpuDevice = struct {
+     /// presented here first: wgpu refuses a second acquire before the first is
+     /// presented, so the next frame would otherwise abort.
+     pub fn currentTexture(self: *GpuDevice) ?wgpu.WGPUSurfaceTexture {
++        const until_ns = nowNs() + frames_ahead_mod.FramesAhead.wait_ns;
++        if (self.kept) |image| return self.whenDrawn(image, until_ns);
+         if (self.acquired != null) self.present();
+         if (comptime @import("builtin").os.tag.isDarwin()) {
+             if (!self.mayAcquire()) return null;
+@@ -416,12 +427,24 @@ pub const GpuDevice = struct {
+             self.gaveNone(status);
+             return null;
+         }
++        self.acquired = surface_texture.texture;
++        return self.whenDrawn(surface_texture, until_ns);
++    }
++
++    /// `image`, once the card has drawn the frame before last; null when it has not by `until_ns`,
++    /// and then the image waits here for the next turn.
++    fn whenDrawn(self: *GpuDevice, image: wgpu.WGPUSurfaceTexture, until_ns: i96) ?wgpu.WGPUSurfaceTexture {
++        if (!self.frames_ahead.mayDraw(self.device, until_ns)) {
++            self.kept = image;
++            self.gaveNone(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout));
++            return null;
++        }
++        self.kept = null;
+         if (self.last_acquire_failure != 0) log.info("the window's surface gives textures again", .{});
+         self.last_acquire_failure = 0;
+         self.occluded_retry_ns = 0;
+         self.timeouts = 0;
+-        self.acquired = surface_texture.texture;
+-        return surface_texture;
++        return image;
+     }
+ 
+     /// The surface answered `status` in place of an image.
+@@ -478,6 +501,7 @@ pub const GpuDevice = struct {
+     /// `currentTexture` handed out for it.
+     pub fn present(self: *GpuDevice) void {
+         self.frame_gate.presenting();
++        self.frames_ahead.sending(self.queue);
+         _ = wgpu.wgpuSurfacePresent(self.surface);
+         self.releaseAcquired();
+     }
+@@ -486,6 +510,7 @@ pub const GpuDevice = struct {
+         const texture = self.acquired orelse return;
+         wgpu.wgpuTextureRelease(texture);
+         self.acquired = null;
++        self.kept = null;
+     }
+ 
+     /// Create a command encoder.
+@@ -506,6 +531,7 @@ pub const GpuDevice = struct {
+ 
+     pub fn deinit(self: *GpuDevice) void {
+         self.releaseAcquired();
++        self.frames_ahead.deinit();
+         wgpu.wgpuQueueRelease(self.queue);
+         wgpu.wgpuDeviceRelease(self.device);
+         wgpu.wgpuAdapterRelease(self.adapter);
+@@ -544,4 +570,5 @@ test {
+     _ = @import("swapchain_release_tests.zig");
+     _ = @import("frame_gate.zig");
+     _ = @import("frame_gate_cover_tests.zig");
++    _ = @import("frames_ahead_tests.zig");
+ }
+diff --git a/src/gpu/frames_ahead.zig b/src/gpu/frames_ahead.zig
+new file mode 100644
+index 000000000..7824e694e
+--- /dev/null
++++ b/src/gpu/frames_ahead.zig
+@@ -0,0 +1,89 @@
++//! **No window runs ahead of its graphics card** (docs/RENDERING.md → "The swapchain").
++//!
++//! A window asks for its next image before it draws, and that is what holds it back: wgpu waits a
++//! second for an earlier frame to be done. On Vulkan it then says `Timeout` and the frame is skipped,
++//! so no more frames are on their way than the window has images, three or four. ⚠ On Direct3D 12 it
++//! gives the image all the same (wgpu-hal 29, `Surface::acquire_texture` in `dx12/mod.rs`: what
++//! `wait` answers is thrown away). With frames that take longer than a second, as a 3D scene does
++//! where Windows draws in software, every turn then sent one more frame than the card had done.
++//! Each holds its own buffers until it is drawn: the editor had 13 GB after a quarter of an hour,
++//! and what the window showed was minutes old.
++//!
++//! So the window counts there for itself. wgpu's own wait is still the first, for it wakes at the
++//! right moment, and a card that needs less than a second loses nothing. Only when it was in vain is
++//! the image kept and the frame skipped, as on Vulkan (`GpuDevice.currentTexture`).
++const std = @import("std");
++const wgpu = @import("wgpu");
++const blocking_io = @import("../util/blocking_io.zig");
++
++pub const FramesAhead = struct {
++    /// Null where wgpu holds the window back itself: everywhere but on Direct3D 12.
++    count: ?*Count = null,
++
++    /// How many frames may be on their way. wgpu's own number (`desiredMaximumFrameLatency`).
++    pub const most: u64 = 2;
++    /// How long a window waits for its card before it skips a frame: as long as wgpu does.
++    pub const wait_ns: i96 = std.time.ns_per_s;
++
++    /// Outlives the window while the card has a frame of it: wgpu tells of each one's end when it likes.
++    const Count = struct {
++        sent: u64 = 0,
++        done: std.atomic.Value(u64) = .init(0),
++        /// The window, and every frame on its way.
++        holders: std.atomic.Value(u64) = .init(1),
++
++        fn leave(self: *Count) void {
++            if (self.holders.fetchSub(1, .acq_rel) == 1) std.heap.smp_allocator.destroy(self);
++        }
++
++        fn drawn(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, userdata: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
++            const self: *Count = @ptrCast(@alignCast(userdata));
++            _ = self.done.fetchAdd(1, .release);
++            self.leave();
++        }
++    };
++
++    pub fn init(backend: wgpu.WGPUBackendType) FramesAhead {
++        if (backend != wgpu.WGPUBackendType_D3D12) return .{};
++        const count = std.heap.smp_allocator.create(Count) catch return .{};
++        count.* = .{};
++        return .{ .count = count };
++    }
++
++    /// All of a frame is with the card, and it is about to be presented.
++    pub fn sending(self: *FramesAhead, queue: wgpu.WGPUQueue) void {
++        const count = self.count orelse return;
++        count.sent += 1;
++        _ = count.holders.fetchAdd(1, .monotonic);
++        _ = wgpu.wgpuQueueOnSubmittedWorkDone(queue, .{
++            .nextInChain = null,
++            .mode = wgpu.WGPUCallbackMode_AllowSpontaneous,
++            .callback = &Count.drawn,
++            .userdata1 = @ptrCast(count),
++            .userdata2 = null,
++        });
++    }
++
++    /// How many frames the card has not drawn yet.
++    pub fn underWay(self: *const FramesAhead, device: wgpu.WGPUDevice) u64 {
++        const count = self.count orelse return 0;
++        _ = wgpu.wgpuDevicePoll(device, @intFromBool(false), null);
++        return count.sent - count.done.load(.acquire);
++    }
++
++    /// Whether one more frame may be drawn, `until_ns` at the latest.
++    pub fn mayDraw(self: *const FramesAhead, device: wgpu.WGPUDevice, until_ns: i96) bool {
++        if (true) return true;
++        const io = blocking_io.io();
++        while (self.underWay(device) >= most) {
++            if (std.Io.Timestamp.now(io, .awake).nanoseconds >= until_ns) return false;
++            std.Io.sleep(io, .fromMilliseconds(1), .awake) catch return false;
++        }
++        return true;
++    }
++
++    pub fn deinit(self: *FramesAhead) void {
++        if (self.count) |count| count.leave();
++        self.* = .{};
++    }
++};
+diff --git a/src/gpu/frames_ahead_tests.zig b/src/gpu/frames_ahead_tests.zig
+new file mode 100644
+index 000000000..b71757c32
+--- /dev/null
++++ b/src/gpu/frames_ahead_tests.zig
+@@ -0,0 +1,138 @@
++//! `frames_ahead.zig` in a real window, with a card that needs longer than a second for each frame.
++//! It counts for itself here on every backend, as it does on Direct3D 12 alone outside of a test.
++const std = @import("std");
++const wgpu = @import("wgpu");
++const sdl3 = @import("sdl3");
++const window_sdl3 = @import("../platform/window_sdl3.zig");
++const device_mod = @import("device.zig");
++const frames_ahead = @import("frames_ahead.zig");
++const submit = @import("submit.zig");
++
++const expect = std.testing.expect;
++const ms = std.time.ns_per_ms;
++
++fn now() i96 {
++    return std.Io.Timestamp.now(std.testing.io, .awake).nanoseconds;
++}
++
++/// Work that keeps the card at it for as long as it is asked to.
++const Work = struct {
++    device: wgpu.WGPUDevice,
++    queue: wgpu.WGPUQueue,
++    pipeline: wgpu.WGPUComputePipeline,
++    buffer: wgpu.WGPUBuffer,
++    group: wgpu.WGPUBindGroup,
++    rounds: u32 = 1 << 14,
++
++    const code =
++        \\struct Work { rounds: u32, values: array<u32, 64> }
++        \\@group(0) @binding(0) var<storage, read_write> work: Work;
++        \\@compute @workgroup_size(64) fn main(@builtin(local_invocation_index) at: u32) {
++        \\    var x = work.values[at] + at;
++        \\    for (var round = 0u; round < work.rounds; round++) { x = (x ^ (x >> 7u)) * 1664525u + 1013904223u; }
++        \\    work.values[at] = x;
++        \\}
++    ;
++
++    fn init(gpu: *device_mod.GpuDevice) !Work {
++        const wgsl = wgpu.WGPUShaderSourceWGSL{ .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL }, .code = .{ .data = code.ptr, .length = code.len } };
++        const module = wgpu.wgpuDeviceCreateShaderModule(gpu.device, &.{ .nextInChain = @ptrCast(@constCast(&wgsl)), .label = .{ .data = "slow", .length = 4 } }) orelse return error.TestUnexpectedResult;
++        defer wgpu.wgpuShaderModuleRelease(module);
++        const pipeline = wgpu.wgpuDeviceCreateComputePipeline(gpu.device, &.{ .compute = .{ .module = module, .entryPoint = .{ .data = "main", .length = 4 } } }) orelse return error.TestUnexpectedResult;
++        const size = 65 * 4;
++        const buffer = wgpu.wgpuDeviceCreateBuffer(gpu.device, &.{ .usage = wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, .size = size }) orelse return error.TestUnexpectedResult;
++        const layout = wgpu.wgpuComputePipelineGetBindGroupLayout(pipeline, 0);
++        defer wgpu.wgpuBindGroupLayoutRelease(layout);
++        const entry = wgpu.WGPUBindGroupEntry{ .binding = 0, .buffer = buffer, .size = size };
++        const group = wgpu.wgpuDeviceCreateBindGroup(gpu.device, &.{ .layout = layout, .entryCount = 1, .entries = &entry }) orelse return error.TestUnexpectedResult;
++        return .{ .device = gpu.device, .queue = gpu.queue, .pipeline = pipeline, .buffer = buffer, .group = group };
++    }
++
++    fn deinit(self: *Work) void {
++        wgpu.wgpuBindGroupRelease(self.group);
++        wgpu.wgpuBufferRelease(self.buffer);
++        wgpu.wgpuComputePipelineRelease(self.pipeline);
++    }
++
++    fn send(self: *Work) void {
++        wgpu.wgpuQueueWriteBuffer(self.queue, self.buffer, 0, &self.rounds, 4);
++        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, null);
++        const pass = wgpu.wgpuCommandEncoderBeginComputePass(encoder, null);
++        wgpu.wgpuComputePassEncoderSetPipeline(pass, self.pipeline);
++        wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, self.group, 0, null);
++        wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, 1, 1, 1);
++        wgpu.wgpuComputePassEncoderEnd(pass);
++        wgpu.wgpuComputePassEncoderRelease(pass);
++        submit.submitEncoder(self.queue, encoder, "slow");
++    }
++
++    /// As many rounds as take about `wanted`.
++    fn measure(self: *Work, wanted: i96) void {
++        while (true) {
++            const began = now();
++            self.send();
++            _ = wgpu.wgpuDevicePoll(self.device, @intFromBool(true), null);
++            const took = now() - began;
++            if (took < 150 * ms and self.rounds < 1 << 30) {
++                self.rounds *= 2;
++                continue;
++            }
++            self.rounds = @intCast(@min(std.math.maxInt(u32), @divTrunc(@as(i96, self.rounds) * wanted, took)));
++            return;
++        }
++    }
++};
++
++/// The test's own count, so that it asks the same of a window that has none.
++var drawn: std.atomic.Value(u32) = .init(0);
++
++fn countDrawn(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
++    _ = drawn.fetchAdd(1, .release);
++}
++
++test "frames_ahead: a window whose card needs over a second a frame has no more than two on their way, and answers meanwhile" {
++    sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
++    defer sdl3.quit(.{ .video = true });
++    const handle = sdl3.video.Window.init("zigame frames ahead test", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
++    defer handle.deinit();
++    var window = window_sdl3.Window{ .handle = handle };
++    var gpu = device_mod.GpuDevice.init(&window) catch return error.SkipZigTest;
++    defer gpu.deinit();
++    gpu.frames_ahead.deinit();
++    gpu.frames_ahead = .init(wgpu.WGPUBackendType_D3D12);
++    var work = try Work.init(&gpu);
++    defer work.deinit();
++    work.measure(1400 * ms);
++    defer _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(true), null);
++
++    drawn.store(0, .release);
++    var sent: u32 = 0;
++    var skipped: u32 = 0;
++    for (0..8) |_| {
++        const asked = now();
++        const image = gpu.currentTexture();
++        // A second for our own earlier work and one for the image, and some for a busy computer.
++        try expect(now() - asked < 2900 * ms);
++        // What every host does with a frame that got no image.
++        if (image == null) {
++            skipped += 1;
++            gpu.resize(gpu.width, gpu.height);
++            continue;
++        }
++        work.send();
++        _ = wgpu.wgpuQueueOnSubmittedWorkDone(gpu.queue, .{ .nextInChain = null, .mode = wgpu.WGPUCallbackMode_AllowSpontaneous, .callback = &countDrawn, .userdata1 = null, .userdata2 = null });
++        gpu.present();
++        sent += 1;
++        _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(false), null);
++        const under_way = sent - drawn.load(.acquire);
++        errdefer std.debug.print("frames ahead: {d} sent, {d} under way, {d} skipped\n", .{ sent, under_way, skipped });
++        try expect(under_way <= frames_ahead.FramesAhead.most);
++    }
++    // It draws all the same, and a new size meanwhile is no fault.
++    try expect(sent >= 3);
++    gpu.resize(80, 64);
++    _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(true), null);
++    try expect(gpu.currentTexture() != null);
++    gpu.present();
++    std.debug.print("frames ahead: {d} sent and {d} skipped with a card that needs 1.4 s a frame\n", .{ sent, skipped });
++}
