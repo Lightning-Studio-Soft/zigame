@@ -21,10 +21,12 @@ commits; the next release lists the commits since that tag.
 
 ## [Unreleased]
 
-## [1.1.0-rc.4] - 2027-01-01
+## [1.1.0-rc.4] - 2027-01-03
 
 This candidate has everything of the three before it and of 1.0.3, whose sections follow; it is not said
 again here. What a game made with 1.0 notices once you upgrade it is at the end of **Changed**.
+
+**Known fault, to be mended before 1.1.0:** on a Windows computer without a graphics driver, a scene that needs longer than about a second for each picture takes up more and more memory while it is open, in the editor about 1 GB a minute. Version 1.0.3 has this fault too.
 
 ### Added
 
@@ -45,8 +47,8 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 
 #### Graphics and effects
 
-- **Bounced light:** `bounced_light` on the `Environment` (`low`, `medium`, `high`). Sun, lamps, sky and glowing materials light a surface by way of others, so a red wall colours the white one beside it. Nothing is placed or baked: it follows what moves, opens or goes on. It is off until you turn it on: then rooms get darker, because the light they had was never there, and a frame takes some milliseconds longer. `zigame screenshot --path-traced` draws the exact picture to hold it against. <!-- e0e7c1410 0eec8997b 6d1177305 beca3fe19 04119df71 55d5f9ac0 728e7ca5e b3dd21994 c86b25a8b 3597a9438 a6f06f4cd d0b4b2c49 90a121c18 28f9bee86 3c3b2847b 82b34bf3f 3409c556b c863cd277 73063ca88 db53f0505 47baf90f3 8b2411a94 -->
-- **Water one sees into:** `Water.clarity` gives depth, bent light, foam at the shore, wet sand and a view from below. Boats ride its waves (`Buoyancy.follow_water`), there are tides and currents, and whoever wades makes rings and splashes. `Water.shader` gives it a look or waves of your own. Water from before looks the same. <!-- a5e2f3f78 b99ab1481 3370c4364 6d1dcf3c3 e0712e709 -->
+- **Bounced light:** `bounced_light` on the `Environment` (`low`, `medium`, `high`). Sun, lamps, sky and glowing materials light a surface by way of others, so a red wall colours the white one beside it. Nothing is placed or baked: it follows what moves, opens or goes on. It is off until you turn it on: then rooms get darker, because the light they had was never there, and a frame takes some milliseconds longer. `zigame screenshot --path-traced` draws the exact picture to hold it against. <!-- e0e7c1410 0eec8997b 6d1177305 beca3fe19 04119df71 55d5f9ac0 728e7ca5e b3dd21994 c86b25a8b 3597a9438 a6f06f4cd d0b4b2c49 90a121c18 28f9bee86 3c3b2847b 82b34bf3f 3409c556b c863cd277 73063ca88 db53f0505 47baf90f3 8b2411a94 8a3d4ee59 37b09bb6e fbdbabb54 66b7f902f -->
+- **Water one sees into:** `Water.clarity` gives depth, bent light, foam at the shore, wet sand and a view from below. Boats ride its waves (`Buoyancy.follow_water`), there are tides and currents, and whoever wades makes rings and splashes. `Water.shader` gives it a look or waves of your own. Water from before looks the same. <!-- a5e2f3f78 b99ab1481 3370c4364 6d1dcf3c3 e0712e709 616905188 -->
 - **Fur on a mesh that scripts can change:** put `Fur` on a `MeshRenderer`, still or skinned, and hair grows on it, long or a few millimetres short. It moves with the wind, and `zigame.fur` changes its length, direction and colour while the game runs, also through a pattern from a picture. `check_creature` marks holes, loose skin and bald spots of a model. <!-- 3b75de970 358486e80 a1f049cf7 fb053345d 531acf3f8 2a300b449 f55b60ef6 4a1793034 fb02cdf43 -->
 - **Light in the air and a full sky:** shafts of sun through a window, cones under lamps and mist in one place (`air` on the Environment, `FogVolume`), and a sky with dawn, dusk, moon and stars (`atmosphere_model: full`). Off until you turn them on. <!-- 320b8fc4b 055445df9 710746ec5 -->
 - **Clouds and weather:** clouds that drift and throw shadows; rain, snow, fog, sandstorms and storms with thunder (`Weather`, `/weather storm --in 10`). The ground gets wet or white, a roof keeps dry what is under it, and the wind moves cloth, smoke, grass and trees. Weather is saved, replayed and the same for everybody in a match. <!-- 0e304b510 -->
@@ -120,7 +122,7 @@ again here. What a game made with 1.0 notices once you upgrade it is at the end 
 #### Graphics and speed
 
 - **Big scenes cost much less:** what did not change is not worked out again, what something else hides is not drawn, and characters nobody sees are not posed. It costs a little more memory for each object. <!-- 951d9ed43 -->
-- **Shadows cost less:** they are drawn again only where something changed, and a sun with a soft edge (`shadow_softness`) takes a fraction of the time it did. `shadow_memory` on the Environment (128 MB by default) limits the extra memory. <!-- c7e06e3dc 8bc6d61a5 -->
+- **Shadows cost less:** they are drawn again only where something changed, and a sun with a soft edge (`shadow_softness`) takes a fraction of the time it did. `shadow_memory` on the Environment (128 MB by default) limits the extra memory. A small 3D game can take a little longer for each picture than with 1.1.0-rc.3. In the three games measured at 1920x1080 it was up to about 13 percent or 0.12 milliseconds on a Radeon or a GeForce, and about 4 percent or 0.45 milliseconds on an Apple M5; on a Windows PC that has only Direct3D 12 it can be about 20 percent. <!-- c7e06e3dc 8bc6d61a5 27b43fb53 8278d5a00 473688711 -->
 - **Textures load what the picture needs**, within 2 GB of graphics memory (`rendering.textures.budget_mb`, Settings → Rendering), so a large level shows sooner. Compressed ones come a little closer to their picture. A picture file that gives two sizes is refused. <!-- 614de45f3 19ede9350 -->
 - **Voxel ground is solid wherever something moves**, at its finest, wherever the camera looks, and is built on several threads. A new `Planet` or `TerrainVolume` is drawn as one surface where detail levels meet (`seamless`), about twice the work while the camera moves; old scenes keep theirs. <!-- be9d775ff -->
 - **On a Windows PC without a Vulkan driver** (Direct3D 12) a game makes only what its first scene shows before the first picture, and the rest behind the frames. The price: something new in the first seconds can halt the picture for some seconds. The window goes on answering Windows meanwhile, and a match keeps that player for up to a minute. <!-- 51c7d67db -->
@@ -196,6 +198,7 @@ What would change a finished game has a switch and stands in the list above.
 #### Graphics and ground
 
 - When the graphics card has no memory left for a part of a picture, zigame goes on and draws it in the next frame; 1.0 ended. A screenshot, a film or a player's photo is taken again, or is an error that says what to do, never a black picture. <!-- e13c10b37 -->
+- Where zigame draws with Vulkan, as it does on Windows and Linux whenever the graphics driver has it, it no longer ends when the graphics card answers late because something else keeps it busy, and neither do the games made with it. The picture stands still until the card answers, and the window can still be closed. A game packaged with an earlier version has the same fault: build it again. <!-- 289e5fc86 -->
 - Several digs in a row no longer load the scene again, stop Play and lose unsaved work. <!-- be9d775ff -->
 - Before Play and in a screenshot, a crowd on hills stands on the ground, not inside it. <!-- 80dd449de -->
 - A crowd that a script takes away and makes again is drawn, a morphing mesh keeps its painted colours and outline, and a mesh that two skins wear is whole on both. <!-- e78e68e9c 4cd30330b -->
