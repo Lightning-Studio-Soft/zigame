@@ -1,0 +1,191 @@
+diff --git a/src/gpu/device.zig b/src/gpu/device.zig
+index 9ffd96732..2a12b3556 100644
+--- a/src/gpu/device.zig
++++ b/src/gpu/device.zig
+@@ -374,7 +374,7 @@ pub const GpuDevice = struct {
+         if (width == 0 or height == 0) return;
+         if (width == self.width and height == self.height and (self.unseen or self.waitsForCard())) return;
+         // wgpu sets up no surface whose image is still out.
+-        if (self.kept != null) self.present();
++        if (self.acquired != null) self.present();
+         self.timeouts = 0;
+         self.width = width;
+         self.height = height;
+@@ -418,7 +418,9 @@ pub const GpuDevice = struct {
+             if (!self.mayAcquire()) return null;
+         }
+         var surface_texture: wgpu.WGPUSurfaceTexture = undefined;
++        const r1025_began = nowNs();
+         wgpu.wgpuSurfaceGetCurrentTexture(self.surface, &surface_texture);
++        frames_ahead_mod.FramesAhead.asked_ns += nowNs() - r1025_began;
+         if (surface_texture.status != wgpu.WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal and
+             surface_texture.status != wgpu.WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
+         {
+@@ -428,6 +430,12 @@ pub const GpuDevice = struct {
+             return null;
+         }
+         self.acquired = surface_texture.texture;
++        // r1025, for a trial only: give an image back at once in place of keeping it; wgpu's own wait is then the only one.
++        if (std.c.getenv("R1025_GIVE_BACK") != null and self.frames_ahead.underWay(self.device) >= frames_ahead_mod.FramesAhead.most) {
++            self.releaseAcquired();
++            self.gaveNone(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout));
++            return null;
++        }
+         return self.whenDrawn(surface_texture, until_ns);
+     }
+ 
+diff --git a/src/gpu/frames_ahead.zig b/src/gpu/frames_ahead.zig
+index bd977da97..9a7e6b87e 100644
+--- a/src/gpu/frames_ahead.zig
++++ b/src/gpu/frames_ahead.zig
+@@ -71,12 +71,20 @@ pub const FramesAhead = struct {
+         return count.sent - count.done.load(.acquire);
+     }
+ 
++    /// r1025, for a trial only: how often and how long a window slept here, and how long it was in wgpu's own wait.
++    pub var slept: u32 = 0;
++    pub var slept_ns: i96 = 0;
++    pub var asked_ns: i96 = 0;
++
+     /// Whether one more frame may be drawn, `until_ns` at the latest.
+     pub fn mayDraw(self: *const FramesAhead, device: wgpu.WGPUDevice, until_ns: i96) bool {
+         const io = blocking_io.io();
+         while (self.underWay(device) >= most) {
+             if (std.Io.Timestamp.now(io, .awake).nanoseconds >= until_ns) return false;
++            const r1025_began = std.Io.Timestamp.now(io, .awake).nanoseconds;
+             std.Io.sleep(io, .fromMilliseconds(1), .awake) catch return false;
++            slept += 1;
++            slept_ns += std.Io.Timestamp.now(io, .awake).nanoseconds - r1025_began;
+         }
+         return true;
+     }
+diff --git a/src/gpu/frames_ahead_tests.zig b/src/gpu/frames_ahead_tests.zig
+index b71757c32..305d8f04a 100644
+--- a/src/gpu/frames_ahead_tests.zig
++++ b/src/gpu/frames_ahead_tests.zig
+@@ -136,3 +136,116 @@ test "frames_ahead: a window whose card needs over a second a frame has no more
+     gpu.present();
+     std.debug.print("frames ahead: {d} sent and {d} skipped with a card that needs 1.4 s a frame\n", .{ sent, skipped });
+ }
++
++/// A hidden window that counts for itself whatever it draws with, and work for its card.
++const Trial = struct {
++    window: window_sdl3.Window,
++    gpu: device_mod.GpuDevice,
++    work: Work,
++
++    fn init(self: *Trial, wanted: i96) !void {
++        sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
++        self.window = .{ .handle = sdl3.video.Window.init("zigame frames ahead trial", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest };
++        self.gpu = device_mod.GpuDevice.init(&self.window) catch return error.SkipZigTest;
++        self.gpu.frames_ahead.deinit();
++        self.gpu.frames_ahead = .init(wgpu.WGPUBackendType_D3D12);
++        self.work = try Work.init(&self.gpu);
++        self.work.measure(wanted);
++    }
++
++    /// One turn as a host does it; whether it drew.
++    fn turn(self: *Trial) bool {
++        if (self.gpu.currentTexture() == null) {
++            self.gpu.resize(self.gpu.width, self.gpu.height);
++            return false;
++        }
++        self.work.send();
++        self.gpu.present();
++        return true;
++    }
++
++    /// Until an image is held back for a card that is behind.
++    fn fallBehind(self: *Trial) !void {
++        for (0..12) |_| if (!self.turn() and self.gpu.kept != null) return;
++        return error.NeverBehind;
++    }
++
++    fn end(self: *Trial) void {
++        self.work.deinit();
++        self.gpu.deinit();
++        self.window.handle.deinit();
++        sdl3.quit(.{ .video = true });
++    }
++};
++
++test "r1025_resize: a new size while an image is held back" {
++    var trial: Trial = undefined;
++    try trial.init(1400 * ms);
++    defer trial.end();
++    try trial.fallBehind();
++    for ([_]u32{ 96, 80, 112 }) |width| {
++        trial.gpu.resize(width, 64);
++        try expect(trial.gpu.kept == null and trial.gpu.acquired == null);
++        const image = trial.gpu.currentTexture() orelse continue;
++        try std.testing.expectEqual(width, wgpu.wgpuTextureGetWidth(image.texture));
++        trial.gpu.present();
++    }
++    for (0..3) |_| _ = trial.turn();
++    std.debug.print("R1025 resize: fine\n", .{});
++}
++
++test "r1025_close: a window closes while an image is held back and two frames are under way" {
++    for (0..2) |_| {
++        var trial: Trial = undefined;
++        try trial.init(1400 * ms);
++        errdefer trial.end();
++        try trial.fallBehind();
++        const began = now();
++        trial.end();
++        std.debug.print("R1025 close: gone after {d} ms\n", .{@divTrunc(now() - began, ms)});
++    }
++}
++
++test "r1025_after: what holds a window back once its card has been late" {
++    for ([_]i96{ 5, 30 }) |each| try after(each);
++}
++
++fn after(each: i96) !void {
++    var trial: Trial = undefined;
++    try trial.init(each * ms);
++    defer trial.end();
++    const F = frames_ahead.FramesAhead;
++    const quick = trial.work.rounds;
++    const late_by: u64 = @intCast(@divTrunc(1500, each));
++    for ([_][]const u8{ "before", "after one late time", "after a second late time" }, 0..) |when, late| {
++        if (late > 0) {
++            trial.work.rounds = @intCast(@min(std.math.maxInt(u32), @as(u64, quick) * late_by));
++            for (0..6) |_| _ = trial.turn();
++            trial.work.rounds = quick;
++            _ = wgpu.wgpuDevicePoll(trial.gpu.device, @intFromBool(true), null);
++            for (0..4) |_| _ = trial.turn();
++        }
++        F.slept = 0;
++        F.slept_ns = 0;
++        F.asked_ns = 0;
++        const began = now();
++        var drew: u32 = 0;
++        for (0..100) |_| drew += @intFromBool(trial.turn());
++        const took = now() - began;
++        std.debug.print("R1025 give back {}, frames of {d} ms, {s}: {d} of 100 drawn, {d} us a turn; in wgpu's wait {d} ms; slept {d} times, {d} us each\n", .{
++            std.c.getenv("R1025_GIVE_BACK") != null, each,                                           when, drew, @divTrunc(took, 100 * 1000), @divTrunc(F.asked_ns, ms),
++            F.slept,                                 @divTrunc(F.slept_ns, @max(1, F.slept) * 1000),
++        });
++    }
++}
++
++test "r1025_abandoned: a new size after a frame that took an image and could not be drawn" {
++    var trial: Trial = undefined;
++    try trial.init(5 * ms);
++    defer trial.end();
++    try expect(trial.turn());
++    try expect(trial.gpu.currentTexture() != null);
++    trial.gpu.resize(96, 64);
++    try expect(trial.turn());
++    std.debug.print("R1025 abandoned: fine\n", .{});
++}
+--- /dev/null
++++ b/after.sh
+@@ -0,0 +1,6 @@
++# after.sh: what holds a window back once its card has been late, both forms in turn on one machine
++unset SDL_VIDEO_DRIVER; echo "on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; mkdir -p try-out
++for n in 1 2; do
++  for form in keep give; do [ $form = give ] && export R1025_GIVE_BACK=1 || unset R1025_GIVE_BACK
++    zig build test:engine --summary none -j3 -Dtest-filter=r1025_after -Dtest-times=$PWD/t-$form-$n $FLAGS > try-out/$form-$n.log 2>&1; echo "AFTER $form $n ended with $?"; grep -a "^R1025\|R1025 give\|' failed" try-out/$form-$n.log; done; done
++unset R1025_GIVE_BACK; zig build test:engine --summary none -j3 -Dtest-filter=r1025_resize -Dtest-filter=r1025_close -Dtest-filter=r1025_abandoned -Dtest-times=$PWD/t-ways $FLAGS > try-out/ways.log 2>&1; echo "AFTER ways ended with $?"; grep -a "R1025\|' failed\|panic" try-out/ways.log; true

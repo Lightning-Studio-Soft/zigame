@@ -139,15 +139,25 @@ leaked one of each every frame until 2026-09-26, and `headless.CensusGuard` now 
 buffers (docs/TESTING.md).
 
 **A graphics card that is busy is asked again, not given up** (`GpuDevice.waitsForCard`). With a render or another game
-beside it a card can take seconds to give the window its next picture. wgpu waits a second for it and then says `Timeout`
-(zwgpu's `native/README.md`: until our own build of wgpu-native it counted the card as lost, and zigame ended). That frame
-is skipped, the loop goes round to its events, and the next one asks again. ⚠ `resize` at the same size does nothing
-meanwhile, though every host calls it after a frame with no picture: it sets the surface up anew, which waits for the card
-with no limit, and the window stood still and answered nobody. A new size still sets it up at once, so a window whose edge
-is dragged meanwhile does stand still. So does the same size after 30 such frames (half a minute to a minute), if the card
-has done all we gave it by then. A window that is closed meanwhile goes off the screen at once (`standalone.endsLater`),
+beside it a card can take seconds to give the window its next picture. On Vulkan wgpu waits a second for it and then
+says `Timeout` (zwgpu's `native/README.md`: until our own build of wgpu-native it counted the card as lost, and zigame
+ended); on Direct3D 12 it says nothing, and the window finds out for itself (below). That frame is skipped, the loop
+goes round to its events, and the next one asks again. ⚠ `resize` at the same size does nothing meanwhile, though every
+host calls it after a frame with no picture: it sets the surface up anew, which waits for the card with no limit, and
+the window stood still and answered nobody. A new size still sets it up at once, so a window whose edge is dragged
+meanwhile does stand still. So does the same size after 30 such frames (half a minute to a minute), if the card has
+done all we gave it by then. A window that is closed meanwhile goes off the screen at once (`standalone.endsLater`),
 and the program ends by itself when the card has answered. ⚠ One that never answers again leaves that program running,
 unseen, until somebody ends it. On macOS none of this applies.
+
+**No window runs ahead of its card** (`gpu/frames_ahead.zig`). On Direct3D 12 wgpu waits that second too and then gives
+the picture all the same, done or not. So with frames that take longer than a second, as a 3D scene's do where Windows
+draws in software, every turn sent one more frame than the card had drawn. Each holds its buffers until then: a game's
+memory grew by 2 GB in five minutes, the editor's to 13 GB in fourteen, and the picture was minutes old. There the window
+counts for itself: with two frames on their way after wgpu's second it keeps the picture it was given, skips the frame as
+on Vulkan, and gives out the same picture once the card has caught up. A card that needs less than a second never comes to
+that. On Vulkan no more than three or four are on their way, as many as the window has images. ⚠ **Ask for the image before
+you draw**: the editor drew its preview first, which went on in every turn that got none.
 
 **Its size is the window's own pixels** (`Window.framebufferSize` → `framebufferFor`:
 `SDL_GetWindowSizeInPixels`, on every desktop), which is what the dvui-ds backend draws into
