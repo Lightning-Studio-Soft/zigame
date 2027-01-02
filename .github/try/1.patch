@@ -1,0 +1,12 @@
+diff --git a/src/gpu/device.zig b/src/gpu/device.zig
+index fe686075a..fd253b31a 100644
+--- a/src/gpu/device.zig
++++ b/src/gpu/device.zig
+@@ -372,7 +372,6 @@ pub const GpuDevice = struct {
+         if (width == self.width and height == self.height and (self.unseen or self.waitsForCard())) return;
+         // wgpu sets up no surface whose image is still out, as after a frame that took one and could
+         // not draw: that ended the program.
+-        if (self.acquired != null) self.present();
+         self.timeouts = 0;
+         self.width = width;
+         self.height = height;
