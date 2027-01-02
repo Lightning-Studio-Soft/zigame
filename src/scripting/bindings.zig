@@ -2028,6 +2028,11 @@ fn luaRequire(lua: *Lua) i32 {
         // Lua's own copy of the name comes first: making it can raise, and a
         // file read before it would be lost.
         _ = lua.pushString(candidate);
+        // A module that is loaded is given back without a look at its file: a
+        // `require` inside `on_update` comes here in every step.
+        lua.pushValue(-1);
+        if (lua.getTableRaw(modules_idx) != .nil) return 1;
+        lua.pop(1);
         if (self.readScript(candidate)) |bytes| {
             source = bytes;
             @memcpy(resolved_buf[0..candidate.len], candidate);
@@ -2044,14 +2049,7 @@ fn luaRequire(lua: *Lua) i32 {
         raise(lua, "zigame.require: module \"{s}\" not found", .{raw_name});
     const key = resolved_buf[0..resolved_len];
 
-    // Cache hit? The name is on the stack.
-    const cached_type = lua.getTableRaw(modules_idx);
-    if (cached_type != .nil) {
-        self.allocator.free(bytes);
-        lua.remove(modules_idx);
-        return 1;
-    }
-    lua.pop(1); // pop nil
+    lua.pop(1); // its name
 
     // Cycle check.
     for (0..self.require_depth) |d| {
