@@ -819,6 +819,13 @@ const PROBE_FAR_PROBES: vec2<f32> = vec2<f32>(512.0, 33.0);
 // How many of its rays a place keeps that nothing glowing was close to, once a light beside it leaps: they know the light of before, and with all
 // of them the wall under the roof over a sign was too dark for half a second after it came on. With none it came back in patches where it blinks.
 const PROBE_FAR_KEPT: f32 = 24.0;
+// Of how much of a place beside something that glows its memory has to have been in sight to count in full. What was beyond an edge was brighter.
+const PROBE_FAR_IN_SIGHT: f32 = 0.95;
+// And how many rays a place knows at most then of which half was in sight, and the more of it was the more.
+const PROBE_FAR_HALF_SEEN: f32 = 6.0;
+// Seen more aslant than this, as the cosine to what it faces, each texel of a wall there counts by where it is alone. ⚠ Not one seen from the front, as the
+// jamb of a door down a corridor: a texel of it is centimetres wide, and without how many rays each has its light was in bands.
+const PROBE_FAR_ASLANT: f32 = 0.8;
 // Outdoors by how many metres smaller the part of a surface gets that a place has its light from: at so many all of it is new. That is
 // the ground more than a wall, and in a small picture more than in a large one: a wall in the shade needs what it knows on the way too.
 const PROBE_FAR_SMALLER: f32 = 0.15;
@@ -950,30 +957,104 @@ struct ProbeFarBefore {
     counts: f32,
 };
 
+// How much one of the picture before is of the surface through `there`.
+fn probe_far_belongs(cell: vec2<i32>, there: vec3<f32>, faces: vec3<f32>) -> f32 {
+    if (any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(textureDimensions(probe_far_known_before)))) {
+        return 0.0;
+    }
+    let line = textureLoad(probe_far_known_before, cell, 0).x;
+    // In a row with the floor behind a door is the foot of the wall beside it, a few centimetres above its plane.
+    if (line <= 0.0 || !probe_far_alike(textureLoad(probe_far_tests_before, cell, 0).y, faces)) {
+        return 0.0;
+    }
+    return probe_far_along(dot(probe_far_was(cell, line) - there, faces), length(there));
+}
+
 // The one left or right (`side` 0 or 1) of `x` in that row, for the surface through `there`.
 fn probe_far_before(x: f32, row: i32, side: i32, there: vec3<f32>, faces: vec3<f32>) -> ProbeFarBefore {
-    let screen = probe_far_view.before.screen;
-    let across = select(x, (x - f32(row & 1)) * 0.5, screen.z > 0.5);
+    let across = select(x, (x - f32(row & 1)) * 0.5, probe_far_view.before.screen.z > 0.5);
     let cell = vec2<i32>(i32(floor(across)) + side, row);
-    var before = ProbeFarBefore(cell, 0.0);
-    if (all(cell >= vec2<i32>(0)) && all(cell < vec2<i32>(textureDimensions(probe_far_known_before)))) {
-        let line = textureLoad(probe_far_known_before, cell, 0).x;
-        // In a row with the floor behind a door is the foot of the wall beside it, a few centimetres above its plane.
-        if (line > 0.0 && probe_far_alike(textureLoad(probe_far_tests_before, cell, 0).y, faces)) {
-            let was = probe_far_was(cell, line);
-            before.counts = saturate(1.0 - abs(across - f32(cell.x))) * probe_far_along(dot(was - there, faces), length(there));
+    return ProbeFarBefore(cell, saturate(1.0 - abs(across - f32(cell.x))) * probe_far_belongs(cell, there, faces));
+}
+
+// So many rays a place beside something that glows knows then, by those it has its light from (`sure`, of which in the sum over them `unsure` is the
+// part that each leaves open): as sure as the one that knows least lets it be, and where only `shown` of it was in sight of no more than so many. ⚠ That not where
+// the light only goes on from the picture before (`cs_probe_far_pick`), nor where the surface ends on both sides (no part of it `beyond` the two texels the
+// place lies between): half of something a texel across is out of sight in every picture, and the lit edge of something far away fell into light and dark
+// pieces. ⚠ And it is a limit, never so much less each time: a strip two texels wide knew nothing any more after a few pictures.
+fn probe_far_sure(sure: f32, unsure: f32, shown: f32, beyond: f32, gathers: bool) -> f32 {
+    let sight = min(shown / PROBE_FAR_IN_SIGHT, 1.0);
+    let most = PROBE_FAR_HALF_SEEN * sight / max(1.0 - sight, 1.0e-5);
+    return min(sure / max(unsure, 1.0e-6), select(1.0e6, most, gathers && beyond > 0.5));
+}
+
+// `probe_far_remembered` for a wall beside something that glows. One sees it aslant, and from side to side one texel of it is decimetres from the next:
+// so here the two rows it lies between, and four in each of them. ⚠ With two the glow got wider in every picture while one ran, for between two of them
+// it is never as light as halfway from one to the other: a metre from a torch a wall went from 173 to 220 of 255, and came back a second later.
+// One seen from the front (`PROBE_FAR_ASLANT`) is mixed of two, each by how many rays it has. ⚠ Here and not as everything else is: where neighbours went
+// two ways a graphics card took both, for nearly twice as much.
+fn probe_far_remembered_aside(seen: vec2<f32>, there: vec3<f32>, faces: vec3<f32>, anew: bool, gathers: bool) -> vec4<f32> {
+    let first = i32(floor(seen.y));
+    let below = seen.y - f32(first);
+    let aslant = abs(dot(there, faces)) < PROBE_FAR_ASLANT * length(there);
+    var of_two = vec4<f32>(0.0);
+    var unsure = 0.0;
+    var of_four = vec3<f32>(0.0);
+    var fewest = 1.0;
+    var beyond = 0.0;
+    var shown = vec2<f32>(0.0);
+    for (var row = first; row < first + 2; row++) {
+        let share = select(1.0 - below, below, row > first);
+        let across = select(seen.x, (seen.x - f32(row & 1)) * 0.5, probe_far_view.before.screen.z > 0.5);
+        let on = across - floor(across);
+        let off = 1.0 - on;
+        let plain = vec4<f32>(0.0, off, on, 0.0);
+        let level = vec4<f32>(0.0, off * off * (1.0 + 2.0 * on), on * on * (1.0 + 2.0 * off), 0.0);
+        let slope = vec4<f32>(0.0, 0.0, on * off * off, -on * on * off);
+        var last = vec3<f32>(0.0);
+        var rose = vec3<f32>(0.0);
+        for (var side = 0; side < 4; side++) {
+            let cell = vec2<i32>(i32(floor(across)) + side - 1, row);
+            let belongs = probe_far_belongs(cell, there, faces);
+            var light = vec3<f32>(0.0);
+            var counts = 0.0;
+            if (belongs > 0.0) {
+                let was = textureLoad(probe_far_lit_before, cell, 0);
+                let rays = select(abs(was.w), max(was.w, min(-was.w, PROBE_FAR_KEPT)), anew);
+                let part = select(rays, min(rays, 1.0), aslant);
+                let weighs = belongs * plain[side] * share;
+                of_two += vec4<f32>(was.rgb, 1.0) * (weighs * part);
+                unsure += weighs * part / max(rays, 1.0e-6);
+                let shows = belongs * plain[side] * part;
+                shown += select(vec2<f32>(shows, 0.0), vec2<f32>(0.0, shows), row > first);
+                light = was.rgb;
+                counts = belongs * part;
+            }
+            fewest = min(fewest, counts);
+            beyond = max(beyond, select(belongs, 0.0, side == 1 || side == 2));
+            let rises = light - last;
+            let steep = select(vec3<f32>(0.0), 2.0 * rose * rises / (rose + rises), rose * rises > vec3<f32>(0.0));
+            of_four += (light * level[side] + steep * slope[side]) * share;
+            rose = select(rises, vec3<f32>(0.0), side == 0);
+            last = light;
         }
     }
-    return before;
+    // What is a texel high, as a step or the front of a shelf, lies in one of the two rows alone: as far as that one shows it it was in sight. ⚠ Not the
+    // better of two that both show some: at `low` they don't lie below each other, and the strip that a pillar uncovers was too light again.
+    let sight = select(of_two.w, max(shown.x, shown.y), min(shown.x, shown.y) <= 0.0);
+    return vec4<f32>(select(of_two.rgb / max(of_two.w, 1.0e-6), max(of_four, vec3<f32>(0.0)), aslant && fewest >= 0.9), probe_far_sure(of_two.w, unsure, sight, beyond, aslant && gathers));
 }
 
 // The light a place had in the picture before, and .w of how many rays that is: no more than `PROBE_FAR_KEPT` with `anew`, where nothing that
-// glows was close to it then.
-fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, anew: bool) -> vec4<f32> {
+// glows was close to it then. `glows` where something that does is close, and `gathers` where the light is put together anew with that, turn or not.
+fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, glows: bool, anew: bool, gathers: bool) -> vec4<f32> {
     let there = place + probe_far_view.moved.xyz;
     let seen = probe_far_seen(there);
     if (seen.z <= 0.0) {
         return vec4<f32>(0.0);
+    }
+    if (glows && abs(faces.y) < 0.5) {
+        return probe_far_remembered_aside(seen.xy, there, faces, anew, gathers);
     }
     // Far away one row of a floor is metres behind the next, and while one walks, turns or looks up a place lies between two of
     // them in every picture. Mixed of those two each time its light ran on from row to row, and the floor behind a door took on
@@ -987,8 +1068,10 @@ fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, anew: bool) -> vec4<
     let slope = vec4<f32>(0.0, 0.0, on * off * off, -on * on * off);
     var of_two = vec4<f32>(0.0);
     var weights = 0.0;
+    var unsure = 0.0;
     var of_four = vec3<f32>(0.0);
     var fewest = 1.0;
+    var beyond = 0.0;
     var last = vec3<f32>(0.0);
     var rose = vec3<f32>(0.0);
     for (var row = 0; row < 4; row++) {
@@ -998,8 +1081,15 @@ fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, anew: bool) -> vec4<
             let before = probe_far_before(seen.x, first + row - 1, side, there, faces);
             if (before.counts > 0.0) {
                 let was = textureLoad(probe_far_lit_before, before.cell, 0);
-                held += before.counts * vec4<f32>(was.rgb, 1.0) * select(abs(was.w), max(was.w, min(-was.w, PROBE_FAR_KEPT)), anew);
+                let rays = select(abs(was.w), max(was.w, min(-was.w, PROBE_FAR_KEPT)), anew);
+                // ⚠ Close to something that glows each counts by where it is alone. By its rays as well a strip of wall beside a torch that a pillar had just
+                // uncovered, and which knew few, was given its brighter neighbour's light anew in every picture: it was 80 of 255 too light. What has less
+                // than one ray knows its light from other surfaces, and counts as much less.
+                let part = select(rays, min(rays, 1.0), glows);
+                held += before.counts * vec4<f32>(was.rgb, 1.0) * part;
+                unsure += before.counts * plain[row] * part / max(rays, 1.0e-6);
                 counts += before.counts;
+                beyond = max(beyond, f32(row == 0 || row == 3));
             }
         }
         of_two += held * plain[row];
@@ -1013,7 +1103,10 @@ fn probe_far_remembered(place: vec3<f32>, faces: vec3<f32>, anew: bool) -> vec4<
         rose = select(rises, vec3<f32>(0.0), row == 0);
         last = light;
     }
-    let rays = of_two.w / max(weights, 1.0e-6);
+    var rays = of_two.w / max(weights, 1.0e-6);
+    if (glows) {
+        rays = probe_far_sure(of_two.w, unsure, of_two.w, beyond, gathers);
+    }
     return vec4<f32>(select(of_two.rgb / max(of_two.w, 1.0e-6), max(of_four, vec3<f32>(0.0)), fewest >= 0.9), rays);
 }
 
@@ -1337,7 +1430,7 @@ fn cs_probe_far_pick(@builtin(global_invocation_id) id: vec3<u32>, @builtin(work
     var knows = false;
     if (over && asks && knew.weights > 0.0) {
         let glows = is_close || is_leapt;
-        let lit = probe_far_remembered(place, own.faces, glows && probe_far_leapt(place));
+        let lit = probe_far_remembered(place, own.faces, glows, glows && probe_far_leapt(place), false);
         knows = lit.w > 0.0;
         let age = probe_far_age(place, own.faces, own.line, reach * mix(1.0, PROBE_FAR_WIDER, probe_far_open(sky, own.faces)), probe_far_within(kind) || probe_far_is_close(kind));
         let goes_on = probe_far_rounded(vec4<f32>(lit.rgb, lit.w * (1.0 - select(max(age.newest, age.comes), 0.0, glows))), cell, probe_far_view.now.x);
@@ -1573,7 +1666,7 @@ fn cs_probe_far_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let within = probe_far_within(first.x);
     let due_every = (due_since & 0xffffu) * (1u + (probe_far_share_of(first.x, probe_far[0].z, probe_far[0].w) << 16u));
     // What was close to nothing that glows knows the light of before, and a light beside it has just leapt.
-    let known = probe_far_remembered(place, own.faces, has_leapt && glows);
+    let known = probe_far_remembered(place, own.faces, glows, has_leapt && glows, true);
     let due = due_every & 0xffffu;
     let every = due_every >> 16u;
     // Two rays of one picture may meet the same small thing, and the second got past what holds the first back: the ground far down
@@ -1747,7 +1840,11 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     let is_near = !probe_far_on(cell, place, own.faces) || mine.w < PROBE_FAR_ENOUGH;
     // Seen from indoors what hasn't is asked as far around as the others.
     let keeps_near = is_near && !within;
-    let step = i32(round(select(mix(PROBE_FAR_APART.x, PROBE_FAR_APART.y, open), 3.0, keeps_near)));
+    // Beside something that glows those right beside it where it is too narrow for that, as what shows between two posts: nobody else would answer for the
+    // few rays it has, and single rows of a garage were up to 60 of 255 too dark for a picture.
+    let narrow = is_close && keeps_near && !(cell.x >= 3 && probe_far_on(cell - vec2<i32>(3, 0), place, own.faces))
+        && !(cell.x + 3 < sides.x && probe_far_on(cell + vec2<i32>(3, 0), place, own.faces));
+    let step = select(i32(round(select(mix(PROBE_FAR_APART.x, PROBE_FAR_APART.y, open), 3.0, keeps_near))), 1, narrow);
     let heard = reach * select(mix(PROBE_FAR_HEARD.x, PROBE_FAR_HEARD.y, open), 1.0, keeps_near);
     for (var turn = 0; turn < turns; turn += 2) {
         let by = vec2<i32>(turn % 5, turn / 5) - 2;
@@ -1818,6 +1915,14 @@ fn cs_probe_far_show(@builtin(global_invocation_id) id: vec3<u32>) {
     if (within) {
         let count = max(rays, min(rays * PROBE_FAR_WITHIN_COUNTS.x, PROBE_FAR_WITHIN_COUNTS.y));
         enough = count * (times - 1.0 - log(times)) / PROBE_FAR_WITHIN_CHANCE;
+    }
+    // ⚠ Beside something that glows the first ray counts in full: what the probes have is several times too much there, and the wall that a pillar uncovered
+    // beside a torch began with it. ⚠ Not where the surface is narrow: an edge a texel wide is lost and found again in every picture of a turn, and one ray
+    // that found little made it dark. And what is lighter than they say is believed at once anywhere, also where it is only known from beside it: in a lit
+    // garage they have far too little, and every second row that a post uncovered was dark, by up to 129 of 255. Not of other surfaces, which count a
+    // little (`PROBE_FAR_OTHERS`) and have another light.
+    if (is_close) {
+        enough = max(enough, select(select(rays, 0.0, narrow), smoothstep(0.1, 0.5, counted), times >= 1.0));
     }
     let share = told.takes.x * of_its_own * saturate(enough);
     // And from one to the other by how many times as light, not by how much: of what is a thousand times too light a tenth is
