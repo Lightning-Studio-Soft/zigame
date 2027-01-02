@@ -38,10 +38,8 @@ pub const Making = struct {
     soft: @FieldType(forward.CustomPipelines, "soft"),
     made: forward.CustomPipelines = undefined,
 
-    /// Whether threads have a scope each for what goes wrong, or share one, what
-    /// one of them did wrong is in some answer: `end` hears them all.
     pub fn make(self: *Making) void {
-        forward.ShaderAnswer.push(self.owner.device);
+        self.answer.push(self.owner.device);
         self.made = self.owner.createCustomKinds(self.shader, self.shape, self.kinds, self.mirrors);
         self.made.soft = self.soft;
         self.answer.pop(self.owner.device, null);
@@ -96,7 +94,7 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
             if (soft) |held| renderer.allocator.free(held.source);
             continue;
         };
-        forward.ShaderAnswer.push(renderer.device);
+        answer.push(renderer.device);
         const shader = renderer.pipeline.createCustomModule(arena, source, ask.skinned) catch null;
         answer.pop(renderer.device, null);
         if (shader == null or shader.?.module == null or !answer.isIn() or answer.problem() != null) {
@@ -110,20 +108,14 @@ pub fn begin(renderer: *WorldRenderer, arena: std.mem.Allocator, asks: []const A
     return makings.items;
 }
 
-/// Whether the compiler refused any, or what was made beside them.
-pub fn anyRefused(makings: []const Making) bool {
-    for (makings) |making| if (!making.answer.isIn() or making.answer.problem() != null) return true;
-    return false;
-}
-
-/// All of `makings` are made: draw with them, or, when any was `refused`,
-/// with none, since only the draw that asks for one alone learns which it was.
-/// True if a warmed shader can mirror the screen.
-pub fn end(renderer: *WorldRenderer, makings: []Making, refused: bool) bool {
+/// All of `makings` are made: draw with each that the compiler takes. The draw that asks for
+/// another one makes it again, and tells of it. True if a warmed shader can mirror the screen.
+pub fn end(renderer: *WorldRenderer, makings: []Making) bool {
     var mirrors = false;
     for (makings) |*making| {
+        const is_taken = making.answer.isIn() and making.answer.problem() == null;
         making.answer.release();
-        if (refused) {
+        if (!is_taken) {
             making.drop();
             continue;
         }

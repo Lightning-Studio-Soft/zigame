@@ -23,6 +23,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const adapter_class = @import("adapter_class.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const headless = @import("headless.zig");
 const passes = @import("passes.zig");
 const software_surface = @import("software_surface.zig");
@@ -196,8 +197,9 @@ const Recorder = struct {
 
     fn onError(_: [*c]const wgpu.WGPUDevice, _: wgpu.WGPUErrorType, message: wgpu.WGPUStringView, userdata1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
         const self: *Recorder = @ptrCast(@alignCast(userdata1));
-        if (self.count.fetchAdd(1, .acq_rel) != 0) return;
         const text: []const u8 = if (message.data) |data| data[0..message.length] else "(no message)";
+        if (gpu_errors.Aside.heard(text)) return;
+        if (self.count.fetchAdd(1, .acq_rel) != 0) return;
         self.len = @min(text.len, self.text.len);
         @memcpy(self.text[0..self.len], text[0..self.len]);
     }

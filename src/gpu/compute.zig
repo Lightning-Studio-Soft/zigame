@@ -313,9 +313,10 @@ pub fn bufferBindGroupEntry(binding: u32, buffer: wgpu.WGPUBuffer, size: u64) wg
 /// ```
 ///
 /// `editor/chrome_tests.zig` keeps its own copy for the capacity probe it was
-/// written for; this one is the shared door for everything else, tests and
-/// production alike (`procgen/gpu/sdf_compute.zig` builds the user's shader
-/// inside one so a typo in their WGSL is an error value, not a dead process).
+/// written for; this one is the shared door for everything else.
+///
+/// For a test or a tool: it hears what every thread of the device does wrong
+/// (`pipeline_share.pushScope`). A game or the editor asks `gpu_errors.Aside`.
 pub const ErrorScope = struct {
     device: wgpu.WGPUDevice,
     instance: wgpu.WGPUInstance,

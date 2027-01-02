@@ -27,6 +27,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
+const gpu_errors = @import("gpu_errors.zig");
 const meanwhile = @import("meanwhile.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const whole_file = @import("../util/whole_file.zig");
@@ -591,15 +592,24 @@ fn isPipeline(kind: Kind) bool {
 /// Runs before a pipeline is compiled, on the thread that will: how a test has
 /// one that takes long.
 pub var before_compile: ?*const fn (label: []const u8) void = null;
+/// The same before a shader's text is parsed, in the lock: it must ask nothing of the share.
+pub var before_parse: ?*const fn (label: []const u8) void = null;
+/// The same while a new pipeline is asked whether wgpu made it, in the lock (`isSound`).
+pub var in_question: ?*const fn () void = null;
 
 fn createRaw(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
     const Work = struct {
         device: wgpu.WGPUDevice,
         descriptor: @TypeOf(descriptor),
         made: Handle(kind) = null,
+        /// Who hears what goes wrong, though a helper may make it (`meanwhile.apart`).
+        listener: ?*gpu_errors.Aside,
 
         pub fn run(self: *@This()) void {
+            const own = gpu_errors.Aside.lend(self.listener);
+            defer _ = gpu_errors.Aside.lend(own);
             if (builtin.is_test and isPipeline(kind)) if (before_compile) |hold| if (self.descriptor.label.data) |name| hold(name[0..self.descriptor.label.length]);
+            if (builtin.is_test and kind == .shader_module) if (before_parse) |hold| if (self.descriptor.label.data) |name| hold(name[0..self.descriptor.label.length]);
             self.made = switch (kind) {
                 .shader_module => wgpu.wgpuDeviceCreateShaderModule(self.device, self.descriptor),
                 .bind_group_layout => wgpu.wgpuDeviceCreateBindGroupLayout(self.device, self.descriptor),
@@ -609,7 +619,7 @@ fn createRaw(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) 
             };
         }
     };
-    var work: Work = .{ .device = device, .descriptor = descriptor };
+    var work: Work = .{ .device = device, .descriptor = descriptor, .listener = gpu_errors.Aside.listening() };
     if (!isPipeline(kind) or ordered or alone) {
         work.run();
         return work.made;
@@ -644,8 +654,11 @@ fn addRef(kind: Kind, handle: *anyopaque) void {
 
 /// **The scopes that catch a device's errors are one pile for all its threads**
 /// (wgpu-native 29): an error goes to the one on top, whoever laid it there.
-/// Every scope is laid on it and taken off in the lock, so none comes between
-/// the share's own and what that is to catch.
+/// So none may lie there while another thread works: a project's shader that is
+/// refused on a thread of its own was then told of one that is right. Natively each
+/// thread hears its own errors instead (`gpu_errors.Aside`). This is for a browser,
+/// which has one thread, and for a test or a tool with a device to itself. The share
+/// lays its own in the lock, and asks again when what it hears is another's.
 pub fn pushScope(device: wgpu.WGPUDevice, filter: wgpu.WGPUErrorFilter) void {
     lock();
     defer unlock();
@@ -782,17 +795,27 @@ pub fn isRefused(device: wgpu.WGPUDevice, pipeline: wgpu.WGPURenderPipeline) boo
 }
 
 /// Whether wgpu made `pipeline`: one that it refused is a handle all the same,
-/// and has no layout to give. For one with bind groups, in the lock.
+/// and has no layout to give. For one with bind groups, in the lock. Pipelines are
+/// compiled outside of it, so the scope here may hear of another thread's: wgpu's
+/// words name the call that was wrong, and only this one's own are an answer.
 fn isSound(comptime kind: Kind, device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance, pipeline: Handle(kind)) bool {
-    wgpu.wgpuDevicePushErrorScope(device, wgpu.WGPUErrorFilter_Validation);
-    const layout = switch (kind) {
-        .render_pipeline => wgpu.wgpuRenderPipelineGetBindGroupLayout(pipeline, 0),
-        .compute_pipeline => wgpu.wgpuComputePipelineGetBindGroupLayout(pipeline, 0),
-        else => comptime unreachable,
-    };
-    const clean = popClean(device, instance);
-    if (layout != null) wgpu.wgpuBindGroupLayoutRelease(layout);
-    return clean;
+    for (0..1000) |_| {
+        wgpu.wgpuDevicePushErrorScope(device, wgpu.WGPUErrorFilter_Validation);
+        if (builtin.is_test) if (in_question) |hold| hold();
+        const layout = switch (kind) {
+            .render_pipeline => wgpu.wgpuRenderPipelineGetBindGroupLayout(pipeline, 0),
+            .compute_pipeline => wgpu.wgpuComputePipelineGetBindGroupLayout(pipeline, 0),
+            else => comptime unreachable,
+        };
+        const heard = popHeard(device, instance);
+        if (layout != null) wgpu.wgpuBindGroupLayoutRelease(layout);
+        switch (heard) {
+            .nothing => return true,
+            .refusal => return false,
+            .other => {},
+        }
+    }
+    return false;
 }
 
 /// Whether wgpu made the pipeline of a thread that is `alone`.
@@ -824,19 +847,28 @@ fn keep(kind: Kind, entry: *Device, key: []const u8, handle: *anyopaque) error{O
     return object;
 }
 
-/// Pop one error scope; true when it caught nothing. A scope that does not
-/// settle counts as an error, so nothing unsure is kept.
+/// Pop one error scope; true when it caught nothing.
 fn popClean(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance) bool {
-    const Reply = struct { settled: bool = false, clean: bool = false };
+    return popHeard(device, instance) == .nothing;
+}
+
+/// What a scope around `isSound`'s question caught: that the pipeline was refused, or what
+/// another thread did wrong meanwhile.
+const Heard = enum { nothing, refusal, other };
+
+/// Pop one error scope. One that does not settle counts as a refusal, so nothing unsure is kept.
+fn popHeard(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance) Heard {
+    const Reply = struct { settled: bool = false, heard: Heard = .refusal };
     var reply: Reply = .{};
     _ = wgpu.wgpuDevicePopErrorScope(device, .{
         .nextInChain = null,
         .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
         .callback = &struct {
-            fn popped(status: wgpu.WGPUPopErrorScopeStatus, kind: wgpu.WGPUErrorType, _: wgpu.WGPUStringView, userdata1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+            fn popped(status: wgpu.WGPUPopErrorScopeStatus, kind: wgpu.WGPUErrorType, words: wgpu.WGPUStringView, userdata1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
                 const out: *Reply = @ptrCast(@alignCast(userdata1));
                 out.settled = true;
-                out.clean = status == wgpu.WGPUPopErrorScopeStatus_Success and kind == wgpu.WGPUErrorType_NoError;
+                if (status != wgpu.WGPUPopErrorScopeStatus_Success) return;
+                if (kind == wgpu.WGPUErrorType_NoError) out.heard = .nothing else if (std.mem.indexOf(u8, textOf(words), "GetBindGroupLayout") == null) out.heard = .other;
             }
         }.popped,
         .userdata1 = @ptrCast(&reply),
@@ -844,7 +876,7 @@ fn popClean(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance) bool {
     });
     var polls: u32 = 0;
     while (!reply.settled and polls < 4096) : (polls += 1) wgpu.wgpuInstanceProcessEvents(instance);
-    return reply.settled and reply.clean;
+    return reply.heard;
 }
 
 fn textOf(view: wgpu.WGPUStringView) []const u8 {

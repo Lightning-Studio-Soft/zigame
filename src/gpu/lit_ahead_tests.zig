@@ -13,12 +13,14 @@ const decal_pipeline = @import("decal_pipeline.zig");
 const first_use = @import("first_use_render_tests.zig");
 const forward = @import("forward_pipeline.zig");
 const frame_costs = @import("frame_costs.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const headless = @import("headless.zig");
 const lit_ahead = @import("lit_ahead.zig");
 const meanwhile = @import("meanwhile.zig");
 const measured_frame = @import("measured_frame.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const pipeline_share = @import("pipeline_share.zig");
+const screen_pass = @import("screen_pass.zig");
 const sun_asks = @import("sun_asks.zig");
 const sun_asks_tests = @import("sun_asks_tests.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
@@ -26,6 +28,7 @@ const surface_render = @import("surface_render_tests.zig");
 const water_pipeline = @import("water_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
+const log = @import("../util/log.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
 
@@ -918,6 +921,229 @@ test "water that is refused takes nothing with it that was made beside it" {
     // The engine's stands in for the one that is refused.
     try window.frame();
     try sameAsStill(&window);
+}
+
+test "water made beside a surface that is refused is in the first picture of a run that is measured" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    renderer.measured = true;
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/refused.wgsl", .data = "override strength: f32;\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(in.base_color * strength, 1.0); }\n" });
+    var look = gray;
+    look.setShader("assets/refused.wgsl");
+    try window.slab.wear(look);
+    try pond(&window, "Pond", 0, "");
+    renderer.warmScene(&window.slab.world, &window.prefabs, .{}, true);
+    const level = @backingInt(water_pipeline.Look.of(&renderer.pipeline).detail);
+    for (renderer.pipeline.water.sides.values) |levels| try expect(levels[level][0][0][0].pipeline != null);
+    try window.frame();
+    try expectEqual(1, renderer.custom_failures);
+    try sameAsStill(&window);
+}
+
+/// Another thread has a pipeline refused each time something named `beside` is made, and with
+/// `questions` each second time that the share asks of a pipeline whether wgpu made it. It hears
+/// of that itself, and nobody else is to.
+const Neighbour = struct {
+    var beside: []const u8 = "";
+    var refused: usize = 0;
+    var asked: usize = 0;
+    var device: wgpu.WGPUDevice = null;
+    var module: wgpu.WGPUShaderModule = null;
+
+    fn begin(name: []const u8, questions: bool) !void {
+        device = (try headless.sharedDevice()).device;
+        // Made before: what parses a text holds the share's lock.
+        module = forward.createShaderModule(device, "neighbour", "override unsaid: f32;\n@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(unsaid); }\n");
+        beside = name;
+        refused = 0;
+        asked = 0;
+        pipeline_share.before_compile = &made;
+        pipeline_share.before_parse = &made;
+        if (questions) pipeline_share.in_question = &question;
+    }
+
+    fn end() void {
+        pipeline_share.before_compile = null;
+        pipeline_share.before_parse = null;
+        pipeline_share.in_question = null;
+        if (module != null) pipeline_share.releaseShaderModule(module);
+        module = null;
+    }
+
+    fn made(name: []const u8) void {
+        if (std.mem.eql(u8, name, beside)) refuse();
+    }
+
+    fn question() void {
+        if (@atomicRmw(usize, &asked, .Add, 1, .acq_rel) % 2 == 0) refuse();
+    }
+
+    fn refuse() void {
+        const thread = std.Thread.spawn(.{}, ask, .{}) catch return;
+        thread.join();
+    }
+
+    fn ask() void {
+        var aside: gpu_errors.Aside = .{};
+        aside.begin();
+        defer aside.end();
+        var descriptor = std.mem.zeroes(wgpu.WGPURenderPipelineDescriptor);
+        descriptor.label = screen_pass.label("neighbour");
+        descriptor.vertex = .{ .module = module, .entryPoint = screen_pass.label("vs") };
+        descriptor.primitive = .{ .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = wgpu.WGPUCullMode_None };
+        descriptor.multisample = .{ .count = 1, .mask = 0xFFFF_FFFF };
+        if (wgpu.wgpuDeviceCreateRenderPipeline(device, &descriptor)) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+        _ = @atomicRmw(usize, &refused, .Add, 1, .acq_rel);
+    }
+};
+
+/// A material that the compiler takes, each `number` of it another text: the share has what an
+/// earlier test made of the same one, and then nothing is made here.
+fn writeWhole(window: *Window, number: usize) !void {
+    var buffer: [256]u8 = undefined;
+    const text = try std.fmt.bufPrint(&buffer, "// A neighbour's {d}.\nfn surface(in: Surface) -> vec4<f32> {{ return vec4<f32>(pbr_lighting(in), in.alpha); }}\n", .{number});
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/plain.wgsl", .data = text });
+}
+
+test "a material is drawn with its shader though another thread's is refused while it is made" {
+    for ([_]bool{ false, true }) |sparing| {
+        var window: Window = undefined;
+        try window.initOn(sparing);
+        defer window.deinit();
+        const renderer = &window.slab.renderer;
+        try writeWhole(&window, if (sparing) 1 else 0);
+        var look = gray;
+        look.setShader("assets/plain.wgsl");
+        try window.slab.wear(look);
+        try Neighbour.begin("custom_material", false);
+        defer Neighbour.end();
+        // The material is a file too, and a quick driver's first frame does not wait for it.
+        try window.settle();
+        const entry = renderer.custom_pipelines.get("assets/plain.wgsl").?;
+        try expect(!entry.failed);
+        try expect(Neighbour.refused > 0);
+        // The other kind of picture, which a slow driver is asked for later.
+        const before = Neighbour.refused;
+        const made = &entry.variant(false, false).*.?.pipelines;
+        renderer.pipeline.ensureCustom(made, true);
+        try expect(made.kinds[0] != null and made.kinds[1] != null);
+        try expectEqual(sparing, Neighbour.refused > before);
+        try expectEqual(0, renderer.custom_failures);
+        Neighbour.end();
+        try sameAsStill(&window);
+    }
+}
+
+test "water of a file is drawn by it though another thread's is refused while it is made" {
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    renderer.measured = true;
+    const own = "assets/lava.wgsl";
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = own, .data = "fn water(in: Water) -> vec4<f32> { return vec4<f32>(water_shaded(in).rgb + vec3<f32>(0.3, 0.06, 0.0), select(0.0, 1.0, in.met)); }\n" });
+    try pond(&window, "Lava", 0, own);
+    try Neighbour.begin("water_own", true);
+    defer Neighbour.end();
+    try window.frame();
+    try expect(!renderer.water_shaders.files.gaveUp(own));
+    try expectEqual(0, renderer.custom_failures);
+    try expect(Neighbour.refused > 2 and Neighbour.asked > 1);
+    Neighbour.end();
+    try sameAsStill(&window);
+}
+
+test "a material that is refused is magenta and told with its own reason, whatever is made or refused beside it" {
+    const Case = struct { file: []const u8, text: []const u8, begins: []const u8, says: []const u8 };
+    const cases = [_]Case{
+        // The compiler takes the one's module and no pipeline of it, and not the other's module.
+        .{ .file = "assets/refused.wgsl", .text = "override strength: f32;\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(in.base_color * strength, 1.0); }\n", .begins = "assets/refused.wgsl: ", .says = "strength" },
+        .{ .file = "assets/broken.wgsl", .text = "// Two lines.\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(nothing, 1.0); }\n", .begins = "assets/broken.wgsl:2: ", .says = "nothing" },
+    };
+    const Way = struct { sparing: bool = false, measured: bool = false, neighbour: bool = false, answers: bool = false };
+    for (cases, 0..) |case, number| for ([_]Way{ .{}, .{ .sparing = true }, .{ .neighbour = true }, .{ .sparing = true, .neighbour = true, .answers = true }, .{ .sparing = true, .neighbour = true, .measured = true } }, 0..) |way, turn| {
+        var window: Window = undefined;
+        try window.initOn(way.sparing);
+        defer window.deinit();
+        const renderer = &window.slab.renderer;
+        renderer.measured = way.measured;
+        // A thread with a window has a helper make what it waits for.
+        const Answer = struct {
+            fn nothing() void {}
+        };
+        const hook = meanwhile.hook;
+        defer meanwhile.hook = hook;
+        if (way.answers) meanwhile.hook = &Answer.nothing;
+        try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = case.file, .data = case.text });
+        try writeWhole(&window, 10 * (number + 1) + turn);
+        for ([_][]const u8{ case.file, "assets/plain.wgsl" }, [_]f32{ -0.5, 0.5 }) |path, x| {
+            var look = gray;
+            look.setShader(path);
+            _ = try window.cube(path, math.vec3(x, 0.2, 0), look);
+        }
+        var buffer: [1024]u8 = undefined;
+        _ = log.last.take(&buffer);
+        Neighbour.refused = 0;
+        if (way.neighbour) try Neighbour.begin("custom_material", true);
+        defer Neighbour.end();
+        try window.frame();
+        const line = log.last.take(&buffer);
+        errdefer std.debug.print("{}: logged: {s}\n", .{ way, line });
+        try expect(std.mem.startsWith(u8, line, case.begins) and std.mem.endsWith(u8, line, "drawing magenta"));
+        try expect(std.mem.indexOf(u8, line, case.says) != null and std.mem.indexOf(u8, line, "neighbour") == null);
+        try expect(renderer.custom_pipelines.get(case.file).?.failed);
+        try expect(!renderer.custom_pipelines.get("assets/plain.wgsl").?.failed);
+        try expectEqual(1, renderer.custom_failures);
+        try expectEqual(way.neighbour, Neighbour.refused > 0);
+        Neighbour.end();
+        const shown = try window.shown();
+        defer shown.deinit();
+        var magenta: usize = 0;
+        for (0..shown.pixels.len / 4) |index| {
+            const pixel = shown.pixels[index * 4 ..][0..3];
+            magenta += @intFromBool(pixel[0] > 240 and pixel[1] < 15 and pixel[2] > 240);
+        }
+        try expect(magenta > 20);
+        try sameAsStill(&window);
+    };
+}
+
+test "water of a file that is refused is told with its own reason, though another scope heard it first" {
+    // As while the share asks something in its lock, on another thread.
+    const Lying = struct {
+        var device: wgpu.WGPUDevice = null;
+        var tried: usize = 0;
+
+        fn hold(name: []const u8) void {
+            if (!pipeline_share.alone or !std.mem.eql(u8, name, "water")) return;
+            tried += 1;
+            if (tried == 1) pipeline_share.pushScope(device, wgpu.WGPUErrorFilter_Validation);
+            if (tried == 2) pipeline_share.popScope(device, .{ .nextInChain = null, .mode = wgpu.WGPUCallbackMode_AllowProcessEvents, .callback = &heard, .userdata1 = null, .userdata2 = null });
+        }
+
+        fn heard(_: wgpu.WGPUPopErrorScopeStatus, _: wgpu.WGPUErrorType, _: wgpu.WGPUStringView, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {}
+    };
+    var window: Window = undefined;
+    try window.initOn(true);
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    renderer.measured = true;
+    try window.slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/refused.wgsl", .data = "override strength: f32;\nfn water(in: Water) -> vec4<f32> { return vec4<f32>(in.color * strength, 1.0); }\n" });
+    try pond(&window, "Refused", 0, "assets/refused.wgsl");
+    Lying.device = (try headless.sharedDevice()).device;
+    Lying.tried = 0;
+    pipeline_share.before_compile = &Lying.hold;
+    defer pipeline_share.before_compile = null;
+    var buffer: [1024]u8 = undefined;
+    _ = log.last.take(&buffer);
+    try window.frame();
+    const line = log.last.take(&buffer);
+    errdefer std.debug.print("tried {d} times, logged: {s}\n", .{ Lying.tried, line });
+    try expect(std.mem.startsWith(u8, line, "assets/refused.wgsl:1: ") and std.mem.indexOf(u8, line, "strength") != null);
+    try expectEqual(1, renderer.custom_failures);
+    try expectEqual(2, Lying.tried);
 }
 
 /// The window's last frame against the same world drawn by a renderer that has
