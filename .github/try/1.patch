@@ -1,0 +1,45 @@
+diff --git a/old103.sh b/old103.sh
+new file mode 100644
+index 000000000..8287ef2f2
+--- /dev/null
++++ b/old103.sh
+@@ -0,0 +1,9 @@
++# old103.sh: does the published 1.0.3 run ahead of a slow card too: a crowd in its window, the processor free and busy
++unset SDL_VIDEO_DRIVER; echo "on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; mkdir -p w try-out; g=$PWD/w/zigame.exe; curl -sfL -o "$g" https://github.com/Lightning-Studio-Soft/zigame/releases/download/v1.0.3/zigame-windows-x86_64.exe || exit 1; "$g" version; "$g" check old103 | tail -5
++mem() { powershell -NoProfile -Command "\$p = Get-Process -Id $1 -ErrorAction SilentlyContinue; if (\$p) { [int](\$p.PrivateMemorySize64 / 1MB) }" | tr -d '\r'; }
++watch() { # <name> <seconds> <pid>
++  s=$SECONDS; n=0; while kill -0 $3 2>/dev/null; do sleep 10; w=$(cat /proc/$3/winpid 2>/dev/null) || break; m=$(mem $w); n=$((n + 1)); [ $((n % 3)) = 1 ] && echo "MEM $1 $((SECONDS - s)) s: $m MB; $(grep -a "TRIAL" w/$1.log | tail -1 | tr -d '\r' | cut -c1-190)"; [ "${m:-0}" -gt 13000 ] && { echo "MEM $1: $m MB, ended by me"; taskkill //F //PID $w > /dev/null; }; [ $((SECONDS - s)) -gt $2 ] && { echo "TIME $1: $2 s are over"; taskkill //F //PID $w > /dev/null; break; }; done; wait $3; echo "ENDED $1 with $? after $((SECONDS - s)) s; $(grep -a "panicked\|emory left\|kind:\|no texture" w/$1.log | sort | uniq -c | head -4 | tr -d '\r' | cut -c1-200 | paste -sd';')"; grep -av "TRIAL" w/$1.log | head -25 | cut -c1-200; cp w/$1.log try-out/; }
++busy() { for i in $(seq $1); do (while :; do :; done) & b="$b $!"; done; }
++calm() { kill $b 2>/dev/null; b=; }
++"$g" run old103 --seconds 400 > w/game.log 2>&1 & watch game 330 $!
++busy 24; "$g" run old103 --seconds 600 > w/game-busy.log 2>&1 & watch game-busy 420 $!; "$g" editor old103 --demo > w/editor-busy.log 2>&1 & watch editor-busy 420 $!; calm; true
+diff --git a/old103/project.json b/old103/project.json
+new file mode 100644
+index 000000000..6b787f26e
+--- /dev/null
++++ b/old103/project.json
+@@ -0,0 +1 @@
++{ "name": "lone-crowd", "engine": "1.0.3", "default_scene": "scenes/main.json" }
+diff --git a/old103/scenes/main.json b/old103/scenes/main.json
+new file mode 100644
+index 000000000..047132e38
+--- /dev/null
++++ b/old103/scenes/main.json
+@@ -0,0 +1,17 @@
++{
++  "zigame_scene": 1,
++  "entities": [
++    { "id": 0, "name": "Camera", "parent": null, "components": {
++      "Transform": { "position": [0, 8, 8], "rotation": [-0.38268343, 0, 0, 0.9238795], "scale": [1, 1, 1] },
++      "Camera": { "mode": "perspective", "fov": 60, "active": true },
++      "PostProcess": { "enabled": true, "ssr": 1, "ssr_max_roughness": 1 } } },
++    { "id": 1, "name": "Sun", "parent": null, "components": {
++      "Transform": { "position": [0, 10, 0], "rotation": [-0.5646425, 0, 0, 0.8253356], "scale": [1, 1, 1] },
++      "Light": { "kind": "directional", "intensity": 3, "shadow_softness": 0.5 } } },
++    { "id": 2, "name": "Surroundings", "parent": null, "components": {
++      "Environment": { "sky": "atmosphere" } } },
++    { "id": 3, "name": "Swarm", "parent": null, "components": {
++      "Transform": { "position": [-3, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] },
++      "Crowd": { "capacity": 256, "spawn_at_start": 32, "spawn_radius": 2, "region_size": 40, "radius": 0.4, "unit_height": 1, "material": "red" } } }
++  ]
++}
