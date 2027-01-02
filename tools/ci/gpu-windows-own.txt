@@ -9,6 +9,7 @@ gpu.headless_tests
 gpu.device_tests
 gpu.surface_format_tests
 gpu.surface_present_tests
+gpu.frames_ahead_tests
 gpu.swapchain_release_tests
 gpu.overlay_surface_tests
 editor.window_icon_tests
