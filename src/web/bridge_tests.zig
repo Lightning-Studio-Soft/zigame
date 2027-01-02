@@ -133,7 +133,7 @@ test "whatever opens a device for a game says what it draws on" {
         defer allocator.free(source);
         errdefer std.debug.print("{s} opens a device and never tells gpu/adapter_class.zig on what\n", .{path});
         try std.testing.expect(std.mem.indexOf(u8, source, "wgpuAdapterRequestDevice(") != null);
-        try std.testing.expect(std.mem.indexOf(u8, source, "note(.{ .type = info.adapterType") != null or std.mem.indexOf(u8, source, "adapter_class.noteOf(adapter)") != null);
+        try std.testing.expect(std.mem.indexOf(u8, source, "madeOn(.{ .type = info.adapterType") != null or std.mem.indexOf(u8, source, "adapter_class.noteOf(adapter)") != null);
     }
 }
 
