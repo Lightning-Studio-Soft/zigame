@@ -6,6 +6,7 @@
 //! (`wgpuDeviceGetAdapterInfo` is not there).
 const std = @import("std");
 const wgpu = @import("wgpu");
+const software_surface = @import("software_surface.zig");
 
 /// An adapter's kind and what drives it.
 pub const Adapter = struct {
@@ -21,8 +22,9 @@ pub const Adapter = struct {
 
     /// Whether a hard sun is drawn faster without a soft one's rays in the shader (`LitVariant.lean`). On an M5 a toon surface took a
     /// twentieth longer without them, and a plain one as long.
+    /// Windows in software has the surface shader from before those (`software_surface.zig`), and no second one beside it.
     pub fn gainsByLean(self: Adapter) bool {
-        return self.backend != wgpu.WGPUBackendType_Metal;
+        return self.backend != wgpu.WGPUBackendType_Metal and !self.isWindowsSoftware();
     }
 
     /// Windows drawing in software: a processor that plays a card for Direct3D. A page is told that it is
@@ -41,7 +43,14 @@ pub const Adapter = struct {
 var kind = std.atomic.Value(wgpu.WGPUAdapterType).init(wgpu.WGPUAdapterType_Unknown);
 var driver = std.atomic.Value(wgpu.WGPUBackendType).init(wgpu.WGPUBackendType_Undefined);
 
-/// A device was made on this adapter.
+/// A device was made on this adapter: what whoever opens one says, before the first renderer on it.
+pub fn madeOn(adapter: Adapter) void {
+    software_surface.driver.store(if (adapter.isWindowsSoftware()) .windows_software else .other, .release);
+    note(adapter);
+}
+
+/// From now on everything is chosen as for this adapter, but for the surface shader: that goes by what the device was made on.
+/// So a test sees what another one is given.
 pub fn note(adapter: Adapter) void {
     kind.store(adapter.type, .release);
     driver.store(adapter.backend, .release);
@@ -52,7 +61,7 @@ pub fn noteOf(adapter: wgpu.WGPUAdapter) void {
     var info: wgpu.WGPUAdapterInfo = .{};
     if (wgpu.wgpuAdapterGetInfo(adapter, &info) != wgpu.WGPUStatus_Success) return;
     defer wgpu.wgpuAdapterInfoFreeMembers(info);
-    note(.{ .type = info.adapterType, .backend = info.backendType });
+    madeOn(.{ .type = info.adapterType, .backend = info.backendType });
 }
 
 /// The adapter this process draws on; one of no known kind while nobody has said, and in a page that
@@ -130,10 +139,13 @@ test "only a card of its own counts as one" {
     }
 }
 
-test "all but Apple's cards gain by a lean shader" {
+test "all but Apple's cards gain by a lean shader, and Windows in software has none" {
     for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_Vulkan, wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_WebGPU, wgpu.WGPUBackendType_Metal }, [_]bool{ true, true, true, false }) |backend, gains| {
         const card = Adapter{ .type = wgpu.WGPUAdapterType_IntegratedGPU, .backend = backend };
         try std.testing.expectEqual(gains, card.gainsByLean());
+    }
+    for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_WebGPU }) |backend| {
+        try std.testing.expect(!(Adapter{ .type = wgpu.WGPUAdapterType_CPU, .backend = backend }).gainsByLean());
     }
 }
 

@@ -210,7 +210,9 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
     extractor.deinit();
     checker.close();
 
-    try rig.draw(&renderer);
+    var painter: world_renderer.WorldRenderer = undefined;
+    try rig.draw(&painter);
+    defer painter.deinit();
     // One frame: the outline, the crowd's passes and the GPU particles.
     var world = World.init(allocator);
     defer world.deinit();
@@ -221,13 +223,13 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
     try crowds.sync(&world);
     const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 8, 8), math.vec3(0, 0, 0));
     checker.open("a frame with an outline, a crowd and GPU particles", .{});
-    const pixels = try headless.renderToPixels(allocator, &renderer, rig.gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
+    const pixels = try headless.renderToPixels(allocator, &painter, rig.gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
     allocator.free(pixels);
     checker.close();
 
     // The views of what a picture costs, over one of everything there is to draw.
     checker.open("the views of what a picture costs", .{});
-    const drawn = view_tests.drawThroughEveryPipeline(&renderer);
+    const drawn = view_tests.drawThroughEveryPipeline(&painter);
     checker.close();
     try drawn;
 
@@ -235,7 +237,7 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
     // move in new ways (the crowd's layout is the frame's above), and where
     // what has no surface changed.
     checker.open("the motion vectors and the layers' change", .{});
-    velocity.warmUp(renderer.pipeline.joint_bind_group_layout, renderer.crowd_draw.render_layout.?, renderer.pipeline.material_bind_group_layout);
+    velocity.warmUp(painter.pipeline.joint_bind_group_layout, painter.crowd_draw.render_layout.?, painter.pipeline.material_bind_group_layout);
     var meshes = mesh_velocity.MeshVelocity.init(rig.gpu.device, rig.gpu.queue);
     defer meshes.deinit();
     var layers = layer_change.LayerChange.init(rig.gpu.device, rig.gpu.queue);
@@ -250,15 +252,15 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
     defer temporal.deinit();
     var small = small_particles.SmallParticles.init(rig.gpu.device, rig.gpu.queue);
     defer small.deinit();
-    small.warmUp(&renderer.particle_pipeline);
+    small.warmUp(&painter.particle_pipeline);
     checker.close();
 
     // What lays out the draws that are kept, and leaves out the hidden ones.
     checker.open("frames of kept draws, some of them hidden", .{});
-    try kept_tests.drawThroughEveryPipeline(&renderer);
+    try kept_tests.drawThroughEveryPipeline(&painter);
     checker.close();
 
-    try checkBouncedLight(&rig, &renderer, &world, camera);
+    try checkBouncedLight(&rig, &painter, &world, camera);
     // What falls, each way it is shown: with the scene, over a picture smoothed
     // over time, over one that was enlarged and over one that was rebuilt; as
     // light and as what the screen shows. And the ground it lies on.
@@ -291,7 +293,7 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
         var settings = way[1];
         settings.weather_quality = .high;
         checker.open("{s} {s}", .{ what[0], way[0] });
-        for (0..3) |frame| try renderer.renderWithSettings(&world, camera.camera(), &window, 0.3 + @as(f32, @floatFromInt(frame)) / 60.0, settings);
+        for (0..3) |frame| try painter.renderWithSettings(&world, camera.camera(), &window, 0.3 + @as(f32, @floatFromInt(frame)) / 60.0, settings);
         checker.close();
     };
 
@@ -301,7 +303,7 @@ test "on Direct3D 12 through FXC the passes and the frames of a world with every
     try world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .intensity = 5, .cast_shadows = true });
     world.getComponentMut(sky, components.Environment).?.air = true;
     checker.open("the lit air", .{});
-    try renderer.renderWithSettings(&world, camera.camera(), &window, 0.4, .{});
+    try painter.renderWithSettings(&world, camera.camera(), &window, 0.4, .{});
     checker.close();
 
     try rig.finish("the frames");

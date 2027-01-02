@@ -6764,6 +6764,7 @@ changing a pixel:
 
   An M5 gains nothing by it. With the lean pipelines a toon surface even cost more there (Afterimage's main pass 3.69 ms in the
   place of 3.49), so on Metal none is made, and both games take as long as before.
+  Windows' software driver has neither: it draws with the surface shader from before all of this (→ "Traps").
 
 And one thing the other way round: **a short loop with few turns is written out** (`sun_tent`,
 `sample_spot_shadow`, the painterly rows). A Radeon's compiler unrolls it by itself (no change there). On an M5, writing
@@ -8949,13 +8950,23 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   those rays (`light_picture.findsFar`), as it gets no surface with everything at once (`surface_pipeline.isDrawnFlat`). A hang or a wrong
   picture that only this driver has says nothing about a graphics card. One has been tried through Direct3D 12, an NVIDIA RTX 4080 SUPER:
   it ran these rays right, in an earlier state of their shader and with a limit on every loop, which none of them reached.
+- ⚠ **Windows' software driver may never come to the end of a pixel of the surface shader as it is now.** Since that works out all
+  that a light says before it looks up its shadow (→ "What a lit pixel costs"), 27 of 670 starts of a program stood still there within
+  its first frames with light that bounces, all in the same program for pixels and on every kind of processor, and three more ended
+  with a fault. With the order before that none of 311 did. Nothing in the text says why, and the picture is the same. So that
+  driver alone is given the older order (`gpu/software_surface.zig`), and no lean pipelines: `shaders/pbr_software.diff` is the way
+  there from `pbr.wgsl`, as `git diff` writes it, and is carried out as a module is made. What a device was made on decides it
+  (`adapter_class.madeOn`, said before the first renderer) and not what a test says it draws on (`note`); a renderer of a test that was
+  begun before that, or on another driver, gives an error in place of a frame. Whoever changes a line of `pbr.wgsl` that stands in the
+  diff changes it in both: `software_surface_tests` fails until they fit again. Only many starts tell whether the driver comes to the end
+  of a new form: one in twenty-five is what you look for, so a hundred without one is the least.
 - ⚠ **Windows' software driver can't draw a large shader of water one sees into.** The picture is there without the water, the frame never
   ends, or the program is gone (a segmentation fault in `d3d10warp.dll`), now this and now that. What counts here is how many instructions
   FXC makes of it (`D3DDisassemble` calls them slots): four forms with 7,246 to 8,606 were right in every round, and those from 8,608 on
   were not, with 51 or 52 registers all of them. So one more line in any function of it can take it over, and a soft sun (about 1,700) or
   light that bounces (about 1,050) does. Version 10.0.26100 of the driver does that, which Windows Server 2025 has; Microsoft's newest,
   1.0.23, draws the larger ones too. So Windows' software driver gets the smallest whatever the frame asks for, and under a hard sun
-  (`water_pipeline.Look`): 6,856, or 7,435 with light that bounces. `water_detail_render_tests.zig` draws it under both suns and in both lights.
+  (`water_pipeline.Look`): 7,995, or 8,574 with light that bounces, which is close. `water_detail_render_tests.zig` draws it under both suns and in both lights.
   A page whose browser draws in software gets the same: it learns that much and not whose driver it is.
 - ⚠ **Metal has no sum of a structure's whole `vec3<i32>`.** Such a field lies packed in its
   structure, wgpu writes `+`, `-` and `*` with it as ones of `as_type<uint3>`, and Metal's compiler
