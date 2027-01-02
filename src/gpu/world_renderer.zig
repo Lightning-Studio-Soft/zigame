@@ -53,6 +53,7 @@
 //! gamma-encodes explicitly (`pbr.wgsl`), so the texture holds display-referred
 //! values — what dvui's own textures hold and what a PNG expects.
 const std = @import("std");
+const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
@@ -100,6 +101,7 @@ const small_particles_mod = @import("small_particles.zig");
 const gpu_particles_mod = @import("gpu_particles.zig");
 const world_effects = @import("world_effects.zig");
 const sprite_pipeline_mod = @import("sprite_pipeline.zig");
+const software_surface = @import("software_surface.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const light_behind = @import("light_behind.zig");
@@ -1356,6 +1358,7 @@ pub const WorldRenderer = struct {
     /// Render with this project's fallback; settings belong to this call so a
     /// screenshot of another session cannot change the next preview frame.
     pub fn renderWithSettings(self: *WorldRenderer, world: *const World, camera: Camera, target: *const ColorTarget, time: f32, asked: rendering_settings.Settings) !void {
+        if (builtin.is_test and !software_surface.fits(self.pipeline.begun_on)) return error.BegunOnAnotherDriver;
         // Every host's render goes through here: one Tracy zone covers them
         // all (`util/trace.zig`; nothing at all without `-Dtracy=true`).
         const zone = trace.zone(@src(), "render");

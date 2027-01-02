@@ -15,6 +15,7 @@
 //! `surface/shader_names.zig`.
 const std = @import("std");
 const shader_check = @import("../project/shader_check.zig");
+const software_surface = @import("software_surface.zig");
 const sun_asks = @import("sun_asks.zig");
 const wgsl = @import("wgsl.zig");
 
@@ -67,11 +68,14 @@ pub fn compose(allocator: Allocator, file: []const u8, skinned: bool, suns: sun_
     return composeWith(allocator, .material(file, skinned, suns), file);
 }
 
-pub fn composeWith(allocator: Allocator, engine: Engine, file: []const u8) error{OutOfMemory}![]u8 {
+pub fn composeWith(allocator: Allocator, given: Engine, file: []const u8) error{OutOfMemory}![]u8 {
     const source = wgsl.withoutByteOrderMark(file);
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    // Before any name is changed: the way to that driver's shader goes by whole lines of ours.
+    var engine = given;
+    if (software_surface.ofDriver(arena, given.before)) |before| engine.before = before;
 
     var in_engine: std.ArrayList(wgsl.Rename) = .empty;
     var in_file: std.ArrayList(wgsl.Rename) = .empty;
