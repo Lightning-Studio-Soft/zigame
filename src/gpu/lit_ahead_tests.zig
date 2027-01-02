@@ -28,6 +28,7 @@ const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -560,6 +561,69 @@ test "no time that a bench tells holds what is made between two of its pictures"
     try expectEqual(0, result.render_ms_per_frame);
 }
 
+test "a window closes while pipelines are made behind its frames" {
+    // A worker that has one of them in hand until the window tells it to stop, and then for longer than the rest of closing takes.
+    const Worker = struct {
+        const io = std.testing.io;
+        var builder: *pipeline_builder.Builder = undefined;
+        var holds: std.atomic.Value(bool) = .init(false);
+        var at_work: std.atomic.Value(u32) = .init(0);
+        var ended: std.atomic.Value(u32) = .init(0);
+
+        fn hold(label: []const u8) void {
+            if (!holds.load(.acquire) or !pipeline_share.ordered or !std.mem.eql(u8, label, "main")) return;
+            _ = at_work.fetchAdd(1, .acq_rel);
+            var patience: Patience = .start(io, "the window to close");
+            while (!isTold()) {
+                _ = patience.due();
+                std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+            }
+            std.Io.sleep(io, .fromMilliseconds(300), .awake) catch {};
+            _ = ended.fetchAdd(1, .acq_rel);
+        }
+
+        fn isTold() bool {
+            const workers = builder.workers.?;
+            workers.mutex.lockUncancelable(workers.io);
+            defer workers.mutex.unlock(workers.io);
+            return workers.stopping;
+        }
+    };
+    const shared = try headless.sharedDevice();
+    pipeline_share.before_compile = &Worker.hold;
+    defer pipeline_share.before_compile = null;
+    for ([_]bool{ true, false }) |sparing| {
+        // Pipelines are kept here as in a game, but none from another window: that one is there at once, and no worker has it in hand.
+        pipeline_share.disable(shared.device);
+        try pipeline_share.enable(shared.device, shared.instance);
+        Worker.at_work.store(0, .release);
+        Worker.ended.store(0, .release);
+        {
+            var window: Window = undefined;
+            try window.initOn(sparing);
+            defer window.deinit();
+            defer Worker.holds.store(false, .release);
+            // What the scene's first frame waits for is none of them.
+            try window.frame();
+            const builder = &window.slab.renderer.pipeline.builder;
+            Worker.builder = builder;
+            Worker.holds.store(true, .release);
+            // How many frames it takes depends on how long the workers have something else in hand.
+            var patience: Patience = .start(std.testing.io, "a worker to begin with one of them");
+            while (Worker.at_work.load(.acquire) == 0) {
+                _ = patience.due();
+                try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+                try window.frame();
+            }
+            try expect(builder.ahead > 0);
+            try expectEqual(0, Worker.ended.load(.acquire));
+        }
+        // The window was gone only once they had put it down.
+        try expect(Worker.ended.load(.acquire) > 0);
+        try expectEqual(Worker.at_work.load(.acquire), Worker.ended.load(.acquire));
+    }
+}
+
 test "what a worker has in hand a frame waits for, and nothing is made twice" {
     var window: Window = undefined;
     try window.initOn(true);
@@ -656,19 +720,6 @@ test "a hard sun's lean pipelines are begun once the workers have had nothing el
     try expectEqual(0, pipeline.builder.ahead);
     try window.frame();
     try expectEqual(1, pipeline.builder.ahead);
-}
-
-test "a window closes while pipelines are made behind its frames" {
-    for ([_]bool{ true, false }) |sparing| {
-        var window: Window = undefined;
-        try window.initOn(sparing);
-        defer window.deinit();
-        // Whether a worker is done with the first of them or not.
-        try window.frame();
-        if (sparing) try window.frame() else try window.rest();
-        const ahead = window.slab.renderer.pipeline.builder.ahead;
-        try expect(if (sparing) ahead > 0 else ahead == 1);
-    }
 }
 
 test "a screenshot by such a card is the same picture to the byte, from fewer pipelines" {
