@@ -1,0 +1,167 @@
+diff --git a/src/gpu/frames_ahead.zig b/src/gpu/frames_ahead.zig
+index 7a9775e6a..c56799e6e 100644
+--- a/src/gpu/frames_ahead.zig
++++ b/src/gpu/frames_ahead.zig
+@@ -31,6 +31,8 @@ pub const FramesAhead = struct {
+     /// Outlives the window while the card has a frame of it: wgpu tells of each one's end when it likes.
+     const Count = struct {
+         sent: u64 = 0,
++        /// How many images were shown after a wait in vain.
++        spare: u64 = 0,
+         done: std.atomic.Value(u64) = .init(0),
+         /// The window, and every frame on its way.
+         holders: std.atomic.Value(u64) = .init(1),
+@@ -74,12 +76,31 @@ pub const FramesAhead = struct {
+         return count.sent - count.done.load(.acquire);
+     }
+ 
++    /// r1025, for a trial only. `catch_up`: after wgpu's wait the card gets the time to finish, as if it had been done a moment after.
++    pub var catch_up: bool = false;
++
+     /// Whether the image that just came, after `waited_ns`, came although the card has not drawn the
+     /// frame before last.
+     pub fn cameTooSoon(self: *const FramesAhead, device: wgpu.WGPUDevice, waited_ns: i96) bool {
++        if (catch_up) _ = wgpu.wgpuDevicePoll(device, @intFromBool(true), null);
++        if (std.c.getenv("R1025_SPARE") != null) return self.spares(device, waited_ns >= in_vain_ns);
+         return self.count != null and waited_ns >= in_vain_ns and self.underWay(device) >= most;
+     }
+ 
++    /// r1025's form: an image that is shown after a wait in vain leaves one count too many (`spare`), and the next
++    /// image that comes in time while two frames are on their way takes it back.
++    fn spares(self: *const FramesAhead, device: wgpu.WGPUDevice, in_vain: bool) bool {
++        const count = self.count orelse return false;
++        if (self.underWay(device) < most) {
++            if (in_vain) count.spare += 1;
++            return false;
++        }
++        if (in_vain) return true;
++        if (count.spare == 0) return false;
++        count.spare -= 1;
++        return true;
++    }
++
+     pub fn deinit(self: *FramesAhead) void {
+         if (self.count) |count| count.leave();
+         self.* = .{};
+diff --git a/src/gpu/frames_ahead_tests.zig b/src/gpu/frames_ahead_tests.zig
+index 5dbf7ea10..fb7646b52 100644
+--- a/src/gpu/frames_ahead_tests.zig
++++ b/src/gpu/frames_ahead_tests.zig
+@@ -167,3 +167,109 @@ test "frames_ahead: a window whose card needs over a second a frame has no more
+     gpu.present();
+     std.debug.print("frames ahead: {d} sent and {d} skipped with a card that needs 1.4 s a frame\n", .{ sent, skipped });
+ }
++
++test "r1025_moment: frames that are done a moment after wgpu's wait ran out, and then a card that is slow again" {
++    sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
++    defer sdl3.quit(.{ .video = true });
++    const handle = sdl3.video.Window.init("zigame frames ahead trial", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
++    defer handle.deinit();
++    var window = window_sdl3.Window{ .handle = handle };
++    var gpu = device_mod.GpuDevice.init(&window) catch return error.SkipZigTest;
++    defer gpu.deinit();
++    if (gpu.frames_ahead.count == null) return error.SkipZigTest;
++    var work = try Work.init(&gpu);
++    defer work.deinit();
++    defer _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(true), null);
++    const spares = std.c.getenv("R1025_SPARE") != null;
++    work.measure(20 * ms);
++    const quick = work.rounds;
++    try rounds(&gpu, &work, spares, "quick, before", 100);
++    for (0..3) |again| {
++        // Two slow frames, and the third image comes after a wait in vain, a moment before the card is done.
++        work.rounds = quick * 75;
++        for (0..2) |_| _ = turn(&gpu, &work);
++        FramesAhead.catch_up = true;
++        _ = turn(&gpu, &work);
++        FramesAhead.catch_up = false;
++        _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(true), null);
++        std.debug.print("R1025 moment {d}\n", .{again + 1});
++    }
++    work.rounds = quick * 75;
++    try rounds(&gpu, &work, spares, "slow, after three such moments", 14);
++    _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(true), null);
++    work.rounds = quick;
++    try rounds(&gpu, &work, spares, "quick, after them", 100);
++}
++
++fn turn(gpu: *device_mod.GpuDevice, work: *Work) bool {
++    const image = gpu.currentTexture() orelse {
++        gpu.resize(gpu.width, gpu.height);
++        return false;
++    };
++    work.send();
++    clear(gpu, image.texture);
++    gpu.present();
++    return true;
++}
++
++fn rounds(gpu: *device_mod.GpuDevice, work: *Work, spares: bool, what: []const u8, turns: u32) !void {
++    var drew: u32 = 0;
++    var most_ahead: u64 = 0;
++    var sum: u64 = 0;
++    const began = now();
++    for (0..turns) |_| {
++        if (!turn(gpu, work)) continue;
++        drew += 1;
++        const ahead = gpu.frames_ahead.underWay(gpu.device);
++        most_ahead = @max(most_ahead, ahead);
++        sum += ahead;
++    }
++    std.debug.print("R1025 spare {}, {s}: {d} of {d} turns drawn, {d} us a turn, at most {d} on their way, {d} of 100 on average\n", .{
++        spares, what, drew, turns, @divTrunc(now() - began, turns * 1000), most_ahead, @divTrunc(sum * 100, @max(1, drew)),
++    });
++}
++
++test "r1025_images: how many frames are on their way where the driver holds the window back" {
++    sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
++    defer sdl3.quit(.{ .video = true });
++    const handle = sdl3.video.Window.init("zigame frames ahead trial", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
++    defer handle.deinit();
++    var window = window_sdl3.Window{ .handle = handle };
++    var gpu = device_mod.GpuDevice.init(&window) catch return error.SkipZigTest;
++    defer gpu.deinit();
++    var work = try Work.init(&gpu);
++    defer work.deinit();
++    defer _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(true), null);
++    work.measure(1400 * ms);
++    gpu.frames_ahead.deinit();
++    gpu.frames_ahead = .{};
++    drawn.store(0, .release);
++    var sent: u32 = 0;
++    var most_ahead: u32 = 0;
++    for (0..22) |_| {
++        const image = gpu.currentTexture() orelse {
++            gpu.resize(gpu.width, gpu.height);
++            continue;
++        };
++        work.send();
++        clear(&gpu, image.texture);
++        _ = wgpu.wgpuQueueOnSubmittedWorkDone(gpu.queue, .{ .nextInChain = null, .mode = wgpu.WGPUCallbackMode_AllowSpontaneous, .callback = &countDrawn, .userdata1 = null, .userdata2 = null });
++        gpu.present();
++        sent += 1;
++        _ = wgpu.wgpuDevicePoll(gpu.device, @intFromBool(false), null);
++        most_ahead = @max(most_ahead, sent - drawn.load(.acquire));
++    }
++    std.debug.print("R1025 images: {d} sent in 22 turns, at most {d} on their way, mode {d}\n", .{ sent, most_ahead, gpu.surface_config.presentMode });
++}
++
++/// Draw into the window's image, as every real frame does last.
++fn clear(gpu: *device_mod.GpuDevice, texture: wgpu.WGPUTexture) void {
++    const view = wgpu.wgpuTextureCreateView(texture, null);
++    defer wgpu.wgpuTextureViewRelease(view);
++    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(gpu.device, null);
++    const colour = wgpu.WGPURenderPassColorAttachment{ .view = view, .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = wgpu.WGPULoadOp_Clear, .storeOp = wgpu.WGPUStoreOp_Store, .clearValue = .{ .r = 0, .g = 0.2, .b = 0, .a = 1 } };
++    const pass = wgpu.wgpuCommandEncoderBeginRenderPass(encoder, &.{ .colorAttachmentCount = 1, .colorAttachments = &colour });
++    wgpu.wgpuRenderPassEncoderEnd(pass);
++    wgpu.wgpuRenderPassEncoderRelease(pass);
++    gpu.submit(encoder);
++}
+--- /dev/null
++++ b/moment.sh
+@@ -0,0 +1,5 @@
++# moment.sh: frames that are done a moment after wgpu's wait ran out, both forms in turn on one machine
++unset SDL_VIDEO_DRIVER; echo "on $(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2)"; mkdir -p try-out
++for n in 1 2 3; do
++  for form in mine spare; do [ $form = spare ] && export R1025_SPARE=1 || unset R1025_SPARE
++    zig build test:engine --summary none -j3 -Dtest-filter=r1025_moment -Dtest-times=$PWD/t-$form-$n $FLAGS > try-out/$form-$n.log 2>&1; echo "MOMENT $form $n ended with $?"; grep -a "R1025\|' failed\|panic\|error: " try-out/$form-$n.log | cut -c1-240; done; done; true

@@ -8,6 +8,7 @@ const submit_mod = @import("submit.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
 const frame_gate_mod = @import("frame_gate.zig");
+const frames_ahead_mod = @import("frames_ahead.zig");
 const wayland_frames = @import("../platform/wayland_frames.zig");
 const driver_waits = @import("driver_waits.zig");
 const log = @import("../util/log.zig").scoped(.gpu);
@@ -203,6 +204,8 @@ pub const GpuDevice = struct {
     /// graphics card is busy (`waitsForCard`). Always 0 on macOS, where it has
     /// other reasons.
     timeouts: u32 = 0,
+    /// Direct3D 12: how many frames the card has not drawn yet (`frames_ahead.zig`).
+    frames_ahead: frames_ahead_mod.FramesAhead = .{},
 
     /// Initialize the full wgpu device stack from an SDL3 window, for the
     /// editor (vsync, dvui's formats).
@@ -359,6 +362,7 @@ pub const GpuDevice = struct {
             .window_handle = window.handle,
             .wayland_surface = window_surface.is_wayland,
             .frame_gate = waylandGate(window_surface.wayland),
+            .frames_ahead = .init(info.backendType),
         };
     }
 
@@ -366,6 +370,9 @@ pub const GpuDevice = struct {
     pub fn resize(self: *GpuDevice, width: u32, height: u32) void {
         if (width == 0 or height == 0) return;
         if (width == self.width and height == self.height and (self.unseen or self.waitsForCard())) return;
+        // wgpu sets up no surface whose image is still out, as after a frame that took one and could
+        // not draw: that ended the program.
+        if (self.acquired != null) self.present();
         self.timeouts = 0;
         self.width = width;
         self.height = height;
@@ -407,6 +414,7 @@ pub const GpuDevice = struct {
             if (!self.mayAcquire()) return null;
         }
         var surface_texture: wgpu.WGPUSurfaceTexture = undefined;
+        const asked_ns = nowNs();
         wgpu.wgpuSurfaceGetCurrentTexture(self.surface, &surface_texture);
         if (surface_texture.status != wgpu.WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal and
             surface_texture.status != wgpu.WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
@@ -416,11 +424,17 @@ pub const GpuDevice = struct {
             self.gaveNone(status);
             return null;
         }
+        self.acquired = surface_texture.texture;
+        if (self.frames_ahead.cameTooSoon(self.device, nowNs() - asked_ns)) {
+            // Given back undrawn, and wgpu waits for the same image again in the next turn.
+            self.releaseAcquired();
+            self.gaveNone(@intCast(wgpu.WGPUSurfaceGetCurrentTextureStatus_Timeout));
+            return null;
+        }
         if (self.last_acquire_failure != 0) log.info("the window's surface gives textures again", .{});
         self.last_acquire_failure = 0;
         self.occluded_retry_ns = 0;
         self.timeouts = 0;
-        self.acquired = surface_texture.texture;
         return surface_texture;
     }
 
@@ -478,6 +492,7 @@ pub const GpuDevice = struct {
     /// `currentTexture` handed out for it.
     pub fn present(self: *GpuDevice) void {
         self.frame_gate.presenting();
+        self.frames_ahead.sending(self.queue);
         _ = wgpu.wgpuSurfacePresent(self.surface);
         self.releaseAcquired();
     }
@@ -506,6 +521,7 @@ pub const GpuDevice = struct {
 
     pub fn deinit(self: *GpuDevice) void {
         self.releaseAcquired();
+        self.frames_ahead.deinit();
         wgpu.wgpuQueueRelease(self.queue);
         wgpu.wgpuDeviceRelease(self.device);
         wgpu.wgpuAdapterRelease(self.adapter);
@@ -544,4 +560,5 @@ test {
     _ = @import("swapchain_release_tests.zig");
     _ = @import("frame_gate.zig");
     _ = @import("frame_gate_cover_tests.zig");
+    _ = @import("frames_ahead_tests.zig");
 }

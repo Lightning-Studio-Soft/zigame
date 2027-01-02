@@ -156,3 +156,19 @@ test "Wayland: a window the compositor never draws takes no image after its firs
     try std.testing.expect(waited_ms >= frames * frame_gate.FrameGate.wait_ms / 2);
     if (bench.clockVerdict().trusted) try std.testing.expect(waited_ms < frames * frame_gate.FrameGate.wait_ms * 10);
 }
+
+test "a frame that took an image and drew nothing, and then a new size" {
+    sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
+    defer sdl3.quit(.{ .video = true });
+    const handle = sdl3.video.Window.init("zigame swapchain test", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
+    defer handle.deinit();
+    var window = window_sdl3.Window{ .handle = handle };
+    var gpu = device_mod.GpuDevice.init(&window) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    frame(&gpu);
+    // ⚠ wgpu ended the program here: "`SurfaceOutput` must be dropped before a new `Surface` is made".
+    if (gpu.currentTexture() == null) return;
+    gpu.resize(96, 64);
+    try std.testing.expect(gpu.acquired == null and gpu.width == 96);
+    frame(&gpu);
+}
