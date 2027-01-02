@@ -5702,11 +5702,26 @@ is the same as if every texel asked**, and four things see to that:
 - ⚠ **What was there before is asked which way it faced.** In a row of the picture with the floor behind a door is the
   foot of the wall beside it, a few centimetres above its plane. While one walked past, that floor took on the wall's
   light, a little more with each picture.
+- ⚠ **Close to something that glows a place gets what it knew by where it lies alone**, not by how many rays each of the texels
+  around it had. A strip of wall beside a torch that a pillar has just uncovered knows few rays and its brighter neighbour
+  many: counted by those it was given the neighbour's light anew in every picture, and was 80 of 255 too light. It counts as
+  many rays as the one that has fewest lets it, and where half of it was out of sight for no more than six
+  (`PROBE_FAR_HALF_SEEN`). ⚠ That only where its light is gathered, and as a limit: with so many fewer in each picture a strip
+  two texels wide, of which half is always out of sight, soon knew nothing. ⚠ Nor where the surface ends on both sides, or is a
+  texel high, as a step or the front of a shelf: such an edge never knew more than six rays, and fell into light and dark pieces.
+  ⚠ One with less than a ray counts as much less: it knows its light from other surfaces.
 - ⚠ **It is read from four rows, not from two** (`probe_far_remembered`). Down there one row of a floor is metres behind the
   next. While one walks up to it, turns or looks up, a place lies between two of them in every picture. Mixed of those two
   each time, the light ran from row to row: at 60 degrees a second the floor behind a door went from 32 to 47 of 255, and
   took three seconds to come back. Between two rows the light goes the way it comes and leaves there, and never past either:
   a sharper curve made that floor too dark. Where one of the four shows something else, two have to do.
+- ⚠ **A wall beside something that glows is read from four of each row as well** (`probe_far_remembered_aside`, of the two rows it
+  lies between). One sees it aslant, so from side to side a texel of it is decimetres from the next, and between two of them it is
+  never as light as halfway from one to the other. Mixed straight in every picture, the glow of a torch grew while one ran up to
+  it: a metre away the wall went from 173 to 220 of 255, and came back a second later. ⚠ Only a wall that one sees
+  aslant (`PROBE_FAR_ASLANT`). From the front a texel of it is centimetres wide. There it is mixed of two, each by how many rays
+  it has: by place alone the jamb of a door down a corridor had bands. Both go the same way through the shader: where
+  neighbours went two ways a graphics card took both, for nearly twice as much.
 - ⚠ **One that doesn't ask has what the nearest one beside it found** (`probe_far_beside_on`), of those that show its surface.
   The first that did was the next one of the row, and along a wall seen from the side that is metres farther on, too far to
   count: the wall beside a lit garage had the garage's light in a line a texel wide, also where every texel asks.
@@ -5735,7 +5750,14 @@ is the same as if every texel asked**, and four things see to that:
   of the light it takes 32. Those that the texel itself sends in one picture don't count for that, because they all leave from
   one place, and between two twigs that cross that is a gap where none of them finds anything. All others count that its mean
   is of, so a wall is sooner sure than a twig. And it goes over by how many times as light one is, not by how much: a tenth of
-  what is a thousand times too light still shows.
+  what is a thousand times too light still shows. ⚠ Close to something that glows one ray of its own is enough: what the probes have
+  is several times too much there, and a wall that a pillar uncovered beside a torch began with it. And what is lighter than
+  they say is believed at once, also where the place knows it only from the texels beside it: in a lit garage they have far
+  too little, and every second row of a strip that a post uncovered was dark, by up to 129 of 255. ⚠ Where that surface isn't
+  there three cells to either side two things differ. Its light is smoothed with the cells right beside it: farther off nobody
+  answers for its few rays, and single rows of such a strip were up to 60 of 255 too dark for a picture. And one ray that found
+  less isn't enough: the edge of a far door is lost and found again in every picture of a turn, and up to four tenths of it were
+  dark.
 - **A lucky find lights nothing up that has just come into view.** At night the side of a post, seen from its front, is a texel
   wide now and then, and has nobody beside it. One or two of its eight rays found the lamp of a garage, and it was as bright
   as that for a picture. So the two that found most count there for no more than all the others and what the probes have. And
