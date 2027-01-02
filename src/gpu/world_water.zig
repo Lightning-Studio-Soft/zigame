@@ -142,7 +142,7 @@ pub fn isReady(self: *WorldRenderer, water: *const components.Water, surface: ?*
     // It comes over what stood in for it, which is to be blended by then.
     if (!isOnItsWay(self, surface) or !surface.?.coming.getPtrConst(.over).solid) return true;
     const blended = standInOf(owner, hdr, false);
-    if (owner.lit.standing(blended) != null) return true;
+    if (owner.lit.drawn(blended) != null) return true;
     lit_ahead.expect(owner, blended);
     return false;
 }

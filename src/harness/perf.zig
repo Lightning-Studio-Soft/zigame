@@ -209,6 +209,9 @@ pub const RenderStats = struct {
     /// from `Session.workClock`. Null: it never waits (a window), so `ns` is
     /// all of it.
     encode_ns: ?u64 = null,
+    /// What the host made for later pictures before it began this one (`gpu/lit_ahead.zig`), on `Session.perfClock`:
+    /// whoever times the whole call takes it off, since in a game it is made beside the frames.
+    aside_ns: u64 = 0,
     /// Draw commands the renderer issued for the scene: one per mesh draw, one
     /// per sprite run and one per particle emitter run (shadow and
     /// post-processing passes are not counted).

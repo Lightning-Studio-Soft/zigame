@@ -214,6 +214,8 @@ pub const Behind = struct {
     shown: Wanted = .off,
     /// `pipeline_share.now` when the renderer began: what others drew with is not its own.
     since: u64 = 0,
+    /// Whether its device's pipelines are kept (`pipeline_share.isKept`), which a host says before its renderer begins.
+    kept: bool = false,
     /// Milliseconds a scene's first picture waits for it; null: for as long as it takes,
     /// which is for whoever shows a recording, and for a test.
     patience: ?u32 = patience_ms,
@@ -264,7 +266,7 @@ pub const Behind = struct {
 fn follows(renderer: *const WorldRenderer) bool {
     if (comptime !lit_ahead.possible) return false;
     if (renderer.assets.loading != .background or renderer.measured or renderer.readback or renderer.path_traced != null) return false;
-    return !renderer.pipeline.builder.alone and pipeline_share.isKept(renderer.device);
+    return !renderer.pipeline.builder.alone and renderer.bounced.behind.kept;
 }
 
 /// What the picture that `renderer` draws next shows of the light that a scene asks for.
@@ -413,7 +415,9 @@ pub fn end(renderer: *WorldRenderer) void {
     const coming = self.coming orelse return;
     const builder = &renderer.pipeline.builder;
     if (!renderer.pipeline.watched or !builder.beside or builder.busy()) return;
-    const most = lit_ahead.mostAhead(builder.crew()) -| builder.inHand();
+    // A hard sun's lean pipeline, which no frame waits for, takes no place of the light's.
+    const unasked = if (renderer.pipeline.soft_sun or !renderer.pipeline.hasLean()) 0 else builder.ahead;
+    const most = lit_ahead.mostAhead(builder.crew()) -| (builder.inHand() -| unasked);
     coming.handPasses(renderer, most);
     coming.handTwins(renderer, most);
 }

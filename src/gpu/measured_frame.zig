@@ -36,8 +36,11 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     };
     if (host.target.* == null) host.target.* = try ColorTarget.create(host.world.device, width, height);
     const target = &host.target.*.?;
+    const outer = session.perfClock();
+    const asked = outer.now();
     host.world.pipeline.builder.catchUp();
     lit_ahead.catchUp(&host.world.pipeline);
+    const aside = outer.now() - asked;
     const clock = session.workClock();
     const began = clock.now();
     const timers = &host.world.frame_clock;
@@ -61,6 +64,7 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     const stats = host.world.frameStats();
     return .{
         .encode_ns = @intCast(@max(encoded, 0)),
+        .aside_ns = @intCast(@max(aside, 0)),
         .made = frame_costs.madeBy(host.world),
         .work = host.world.work.times,
         .gpu = timers.latest(),

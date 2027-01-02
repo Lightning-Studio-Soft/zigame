@@ -13,6 +13,7 @@ const forward = @import("forward_pipeline.zig");
 const frame_costs = @import("frame_costs.zig");
 const headless = @import("headless.zig");
 const height_map = @import("../terrain/height_map.zig");
+const lit_ahead = @import("lit_ahead.zig");
 const Scene = @import("measured_scene_fixture.zig").Scene;
 const light_picture = @import("light_picture.zig");
 const light_probes = @import("light_probes.zig");
@@ -105,6 +106,8 @@ pub const Window = struct {
         // However long the light that bounces takes: what a window does without is for `light_behind_tests.zig`.
         self.slab.renderer.bounced.behind.patience = null;
         self.slab.renderer.pipeline.sparing = sparing;
+        // Whatever the card here gains by them.
+        self.slab.renderer.pipeline.leans = true;
         self.slab.renderer.warmUp();
     }
 
@@ -140,6 +143,21 @@ pub const Window = struct {
             try std.Io.sleep(io, .fromMilliseconds(1), .awake);
         }
         return error.NeverLoaded;
+    }
+
+    /// Frames until the workers have had nothing to do for so long that a hard sun's lean pipelines are begun.
+    pub fn rest(self: *Window) !void {
+        for (0..lit_ahead.quiet_frames) |_| try self.frame();
+    }
+
+    /// Frames until those are there for all that is drawn.
+    fn settleLean(self: *Window) !void {
+        for (0..20_000) |_| {
+            if (isSettled(&self.slab.renderer.pipeline)) return;
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+            try self.frame();
+        }
+        return error.NeverMade;
     }
 
     /// What the last frame shows.
@@ -425,6 +443,7 @@ fn askedByFrames(light: components.EnvironmentBouncedLight, then: components.Env
     for (0..20) |_| try window.frame();
     _ = try window.cube("Pane", math.vec3(0.5, 0.2, 0.2), .{ .alpha = 0.4 });
     for (0..4) |_| try window.frame();
+    try window.settleLean();
     const first = askedOf(renderer.device) - warm;
     if (light != .off) {
         try expect(renderer.bounced.live.?.probes.groups_traced > 0);
@@ -436,6 +455,7 @@ fn askedByFrames(light: components.EnvironmentBouncedLight, then: components.Env
     renderer.warmScene(world, &window.prefabs, window.settings, true);
     const again = askedOf(renderer.device);
     for (0..20) |_| try window.frame();
+    try window.settleLean();
     return .{ warm - before, first, askedOf(renderer.device) - again };
 }
 
@@ -888,6 +908,284 @@ test "first use: a game that starts under a soft sun has its pipelines made in t
     light.shadow_softness = 4;
     renderer.warmUpFor(&window.slab.world, .{});
     try expect(made[0] != null);
+}
+
+test "first use: a scene under a soft sun has its soft edges in its first picture, though one under a hard sun went before it" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    _ = try window.cube("Above", math.vec3(0.1, 0.9, 0), gray);
+    // Nothing is made behind the frames.
+    const pipeline = &window.slab.renderer.pipeline;
+    try hold(&pipeline.builder);
+    try window.open();
+    const hard = try window.shown();
+    defer hard.deinit();
+
+    const built = pipeline.lit.built;
+    window.asked = 0;
+    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 4;
+    window.slab.renderer.warmed = .{};
+    try window.frame();
+    // And that picture waited for nothing.
+    try expectEqual(built, pipeline.lit.built);
+    try expectEqual(0, window.asked);
+    const soft = try window.shown();
+    defer soft.deinit();
+    const still = try window.still();
+    defer still.deinit();
+    std.debug.print("first use: a scene's first picture under a soft sun is {d} from the last under a hard one, {d} from a screenshot\n", .{ soft.furthest(hard), soft.furthest(still) });
+    try expect(soft.furthest(hard) > 20);
+    try expectEqual(0, soft.furthest(still));
+}
+
+/// What a hard sun shines on while its lean pipelines are made behind the frames.
+const Shone = enum {
+    clear,
+    /// The green thing starts to fade in the middle of it.
+    fades,
+    lamps,
+    rain,
+    graded,
+    bounced,
+
+    /// One thing of each plain kind, and the sky, lamp or camera of this one. The things, in the order of `plain_looks`.
+    fn set(self: Shone, window: *Window) ![plain_looks.len]Entity {
+        const world = &window.slab.world;
+        var things: [plain_looks.len]Entity = undefined;
+        for (plain_looks, &things, 0..) |look, *thing, index| {
+            const turn = @as(f32, @floatFromInt(index)) * std.math.tau / plain_looks.len;
+            thing.* = try window.cube("Thing", math.vec3(0.6 * @cos(turn), 0.25, 0.6 * @sin(turn)), look);
+        }
+        const other = try world.createNamedEntity("Other");
+        switch (self) {
+            .clear, .fades => {},
+            .lamps => for ([_]components.LightKind{ .point, .spot }) |kind| {
+                const lamp = try world.createNamedEntity("Lamp");
+                try world.setComponent(lamp, Transform, Transform.ident.translate(math.vec3(if (kind == .spot) -0.5 else 0.5, 1.5, 0.2)));
+                try world.setComponent(lamp, components.LightComponent, .{ .kind = kind, .color = .{ 1, 0.5, 0.2, 1 }, .intensity = 6, .range = 6 });
+            },
+            .rain => {
+                window.settings = .{ .weather_quality = .high };
+                try world.setComponent(other, components.Environment, .{});
+                try world.setComponent(other, components.Weather, .{ .kind = .rain, .begun = true, .heading = .rain, .change = 1, .wetness = 0.8, .snow_depth = 0.02 });
+            },
+            .graded => {
+                try world.setComponent(other, components.CameraComponent, .{ .active = true });
+                try world.setComponent(other, components.PostProcess, .{ .exposure = 0.5 });
+            },
+            .bounced => try world.setComponent(other, components.Environment, .{ .bounced_light = .low }),
+        }
+        return things;
+    }
+
+    /// `after` frames of a window over it from its first on. With `taken` the lean pipelines come one by one, each between two
+    /// of these frames; else none ever does.
+    fn film(self: Shone, taken: bool, comptime after: usize) ![after]Shot {
+        var window: Window = undefined;
+        try window.init();
+        defer window.deinit();
+        const pipeline = &window.slab.renderer.pipeline;
+        const things = try self.set(&window);
+        // What its first picture waits for, its light too, and from then on nothing.
+        window.slab.renderer.warmScene(&window.slab.world, &window.prefabs, window.settings, true);
+        try hold(&pipeline.builder);
+        try window.open();
+        try window.rest();
+        try expectEqual(1, pipeline.builder.ahead);
+        try expectEqual(0, leanOnes(pipeline));
+        try expectEqual(self == .rain, pipeline.weathered != .none);
+        try expectEqual(self == .bounced, pipeline.probes);
+        try expectEqual(self == .graded, pipeline.picture_hdr);
+        const waited = pipeline.builder.waited_for;
+        var shots: [after]Shot = undefined;
+        var count: usize = 0;
+        errdefer for (shots[0..count]) |shot| shot.deinit();
+        while (count < after) : (count += 1) {
+            if (taken and count > 0) try makeOneLean(pipeline);
+            if (self == .fades and count == 3) window.slab.world.getComponentMut(things[2], Material).?.alpha_mode = .cutout;
+            if (self == .fades and count >= 3) window.slab.world.getComponentMut(things[2], Material).?.alpha = 0.9 - 0.1 * @as(f32, @floatFromInt(count - 3));
+            try window.frame();
+            shots[count] = try window.shown();
+        }
+        try expectEqual(0, window.asked);
+        // One for each look that is drawn, and none for what only may come: a wall that fades, something that moves by bones.
+        const drawn = plain_looks.len + @as(usize, @intFromBool(self == .fades));
+        try expectEqual(if (taken) drawn else 0, leanOnes(pipeline));
+        if (taken) try expect(isSettled(pipeline));
+        if (!taken) try expectEqual(waited, pipeline.builder.waited_for);
+        return shots;
+    }
+};
+
+const plain_looks = [_]Material{
+    .{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9 },
+    .{ .base_color = .{ 0.8, 0.3, 0.2, 1 }, .model = .toon },
+    .{ .base_color = .{ 0.2, 0.7, 0.3, 1 }, .roughness = 0.3, .double_sided = true },
+    .{ .base_color = .{ 0.7, 0.7, 0.2, 1 }, .alpha = 0.9, .alpha_mode = .cutout, .alpha_cutoff = 0.5 },
+    .{ .base_color = .{ 0.2, 0.3, 0.9, 1 }, .alpha = 0.5, .alpha_mode = .blend },
+};
+
+/// Whether nothing is made behind the frames, nor will be for what they show.
+fn isSettled(pipeline: *const forward.ForwardPipeline) bool {
+    return pipeline.builder.ahead == 0 and pipeline.ahead.next(&pipeline.lit, pipeline.weathered, pipeline.probes, pipeline.soft_sun, pipeline.picture_hdr) == null;
+}
+
+/// How many of a hard sun's lean pipelines there are.
+pub fn leanOnes(pipeline: *const forward.ForwardPipeline) usize {
+    var count: usize = 0;
+    for (0..lit_ahead.Set.bit_length) |place| {
+        const variant = lit_ahead.variantAt(place);
+        count += @intFromBool(variant.lean and pipeline.lit.get(variant) != null);
+    }
+    return count;
+}
+
+/// What a worker has in hand of the lit ones is made now, if that is any: which it is.
+fn makeInHand(pipeline: *forward.ForwardPipeline) !?forward.LitVariant {
+    var places = pipeline.ahead.making.iterator(.{});
+    const variant = lit_ahead.variantAt(places.next() orelse return null);
+    // One at a time, with one worker.
+    try expectEqual(null, places.next());
+    pipeline.builder.waitAhead(variant);
+    return variant;
+}
+
+/// The same, and it is a hard sun's lean one.
+fn makeOneLean(pipeline: *forward.ForwardPipeline) !void {
+    if (try makeInHand(pipeline)) |variant| try expect(variant.lean);
+}
+
+test "first use: no frame waits for a hard sun's lean pipelines, and none shows that they have come" {
+    for (std.enums.values(Shone)) |scene| {
+        errdefer std.debug.print("under a hard sun: {s}\n", .{@tagName(scene)});
+        const count = plain_looks.len + 3;
+        const before = try scene.film(false, count);
+        defer for (before) |shot| shot.deinit();
+        const taken = try scene.film(true, count);
+        defer for (taken) |shot| shot.deinit();
+        for (before, taken, 0..) |one, other, index| {
+            errdefer std.debug.print("frame {d} is {d} from the one without them\n", .{ index, one.furthest(other) });
+            try std.testing.expectEqualSlices(u8, one.pixels, other.pixels);
+        }
+    }
+}
+
+test "first use: a frame that makes nothing waits for no worker that parses a shader" {
+    for (std.enums.values(Shone)) |scene| {
+        errdefer std.debug.print("in the scene {s}\n", .{@tagName(scene)});
+        var window: Window = undefined;
+        try window.init();
+        defer window.deinit();
+        _ = try scene.set(&window);
+        try window.open();
+        try window.settle();
+        try window.settleLean();
+        for (0..8) |_| try window.frame();
+        const before = pipeline_share.locks;
+        for (0..lit_ahead.quiet_frames) |_| try window.frame();
+        try expectEqual(before, pipeline_share.locks);
+    }
+}
+
+test "first use: a sun that gets a size, a weather or another scene finds all it needs while a hard sun's lean pipeline is in hand" {
+    const Then = enum { soft, soft_scene, weather, closes };
+    for (std.enums.values(Then)) |then| {
+        errdefer std.debug.print("then: {s}\n", .{@tagName(then)});
+        var window: Window = undefined;
+        try window.init();
+        defer window.deinit();
+        const pipeline = &window.slab.renderer.pipeline;
+        _ = try Shone.clear.set(&window);
+        try hold(&pipeline.builder);
+        try window.open();
+        try window.rest();
+        const hard = try window.shown();
+        defer hard.deinit();
+        try expectEqual(1, pipeline.builder.ahead);
+        const light = window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?;
+        switch (then) {
+            .soft => light.shadow_softness = 4,
+            .soft_scene => {
+                light.shadow_softness = 4;
+                window.slab.renderer.warmed = .{};
+            },
+            .weather => {
+                const sky = try window.slab.world.createNamedEntity("Sky");
+                try window.slab.world.setComponent(sky, components.Environment, .{});
+                try window.slab.world.setComponent(sky, components.Weather, .{ .kind = .snow, .begun = true, .heading = .snow, .change = 1, .snow_depth = 0.2 });
+            },
+            .closes => continue,
+        }
+        // It is ready in that very frame.
+        try makeOneLean(pipeline);
+        const built = pipeline.lit.built;
+        try window.frame();
+        // That one is taken over, and nothing else was made for the sun.
+        if (then != .weather) try expectEqual(built + 1, pipeline.lit.built);
+        for (0..3) |_| {
+            const shown = try window.shown();
+            defer shown.deinit();
+            const still = try window.still();
+            defer still.deinit();
+            errdefer std.debug.print("{d} from the picture before, {d} from a screenshot\n", .{ shown.furthest(hard), shown.furthest(still) });
+            try expect(shown.furthest(hard) > 20);
+            try expectEqual(0, shown.furthest(still));
+            // What a soft sun's own shaders hold more comes behind the frames, and nothing of a hard one's any more.
+            if (try makeInHand(pipeline)) |variant| try expectEqual(then != .weather, variant.soft_sun and !variant.lean);
+            try window.frame();
+        }
+        try expectEqual(@as(usize, if (then == .weather) 4 else 1), leanOnes(pipeline));
+    }
+}
+
+test "first use: a screenshot by a window's own renderer waits for no lean pipeline, and pictures that are measured have them made between two" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const renderer = &window.slab.renderer;
+    _ = try Shone.clear.set(&window);
+    try hold(&renderer.pipeline.builder);
+    try window.open();
+    try window.rest();
+    const built = renderer.pipeline.lit.built;
+    const shown = try window.shown();
+    defer shown.deinit();
+    const shot = try window.readBack(renderer);
+    defer shot.deinit();
+    try expectEqual(0, shot.furthest(shown));
+    try expectEqual(built, renderer.pipeline.lit.built);
+    try expectEqual(0, leanOnes(&renderer.pipeline));
+
+    renderer.measured = true;
+    defer renderer.measured = false;
+    try window.frame();
+    try expectEqual(built, renderer.pipeline.lit.built);
+    lit_ahead.catchUp(&renderer.pipeline);
+    try expectEqual(plain_looks.len, leanOnes(&renderer.pipeline));
+    const measured = renderer.pipeline.lit.built;
+    try window.frame();
+    try expectEqual(measured, renderer.pipeline.lit.built);
+    const last = try window.shown();
+    defer last.deinit();
+    try expectEqual(0, last.furthest(shown));
+}
+
+test "first use: where no thread is to be had a sun that turns soft has its soft edges at once" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    _ = try window.cube("Above", math.vec3(0.1, 0.9, 0), gray);
+    try window.open();
+    window.slab.renderer.pipeline.builder.finish();
+    window.slab.renderer.pipeline.builder.alone = true;
+    window.slab.world.getComponentMut(window.slab.sun, components.LightComponent).?.shadow_softness = 4;
+    try window.frame();
+    const soft = try window.shown();
+    defer soft.deinit();
+    const still = try window.still();
+    defer still.deinit();
+    try expectEqual(0, soft.furthest(still));
 }
 
 test "first use: what comes later is made beside the frames, which go on without it and keep what they had" {

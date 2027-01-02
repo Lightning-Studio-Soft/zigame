@@ -567,11 +567,30 @@ test "what a toon pixel costs: a light's shadow is looked up only where the pict
     const start = std.mem.find(u8, pbr, "fn shade_lights(").?;
     const toon = pbr[start..std.mem.findPos(u8, pbr, start, "\n}\n").?];
     const reach = std.mem.find(u8, toon, "all(radiance == vec3<f32>(0.0))") orelse return error.LightOutOfReachIsLookedUp;
-    const reads = std.mem.find(u8, toon, "reads = use_ramp || band > 0.0 ||") orelse return error.ShadowSideIsLookedUp;
+    const reads = std.mem.find(u8, toon, "reads = use_ramp || tells > 0.0 ||") orelse return error.ShadowSideIsLookedUp;
     const lookup = std.mem.find(u8, toon, "light_shadow_tent(").?;
     try std.testing.expect(reach < reads and reads < lookup);
     // Nor is the 128-byte style copied into every pixel's registers.
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, pbr, "style: StyleParams"));
+}
+
+test "what a lit pixel costs: what a light's own numbers say is worked out before its shadow is looked up" {
+    // Whatever is read of a light after the lookup the lookup keeps, and there a pixel needs the most registers. A GPU runs the fewer
+    // pixels side by side the more they need: with all of the light kept, a toon game's main pass took a tenth longer.
+    const count = std.mem.count;
+    const pbr = @embedFile("../shaders/pbr.wgsl");
+    const start = std.mem.find(u8, pbr, "fn shade_lights(").?;
+    const loop = pbr[start..std.mem.findPos(u8, pbr, start, "\n}\n").?];
+    const lookup = std.mem.find(u8, loop, "light_shadow_tent(").?;
+    for ([_][]const u8{ "calculate_light_pbr(", "light_direction(", "light_radiance(", "light_shadow_texel(", "toon_level(", "styles[style_index].rim.w * 0.5" }) |name| {
+        errdefer std.debug.print("\n[lit shader] {s}) is asked after the shadow\n", .{name});
+        try std.testing.expectEqual(@as(usize, 1), count(u8, loop[0..lookup], name));
+        try std.testing.expectEqual(@as(usize, 0), count(u8, loop[lookup..], name));
+    }
+    // And the clouds before the sun's map.
+    const tent = std.mem.find(u8, pbr, "fn light_shadow_tent(").?;
+    const inside = pbr[tent..std.mem.findPos(u8, pbr, tent, "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, inside, "env_cloud_shade(").? < std.mem.find(u8, inside, "sample_sun_shadow_tent(").?);
 }
 
 test "what a lit shader costs to compile: one copy of the shadow lookup, and one of the atlas in it" {
