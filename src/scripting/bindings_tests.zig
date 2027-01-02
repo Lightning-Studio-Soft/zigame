@@ -1263,3 +1263,35 @@ test "zigame.require takes a module with the longest name it allows" {
     harness.runtime.update(0);
     try harness.expectNoErrors();
 }
+
+test "zigame.require in every step reads the file of a module once, and again when it has changed" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/lib.lua", "return { answer = 42 }\n");
+    try harness.write("scripts/reader.lua",
+        \\function on_update(self)
+        \\  local lib = zigame.require("scripts/lib.lua")
+        \\  assert(lib == zigame.require("lib"))
+        \\  self:set("Spinner", { degrees_per_second = lib.answer })
+        \\end
+        \\
+    );
+    const entity = try harness.spawnScript("Reader", "scripts/reader.lua");
+    try harness.world.setComponent(entity, Spinner, .{});
+    harness.runtime.update(0.016);
+    try harness.expectNoErrors();
+
+    // Without the file, only what is loaded can answer.
+    try harness.tmp.dir.deleteFile(std.testing.io, "scripts/lib.lua");
+    harness.runtime.update(0.016);
+    try harness.expectNoErrors();
+    try expectEqual(@as(f32, 42), harness.world.getComponent(entity, Spinner).?.degrees_per_second);
+
+    // Somebody saves the file while the game runs.
+    try harness.write("scripts/lib.lua", "return { answer = 43 }\n");
+    harness.runtime.reloadPath("scripts/lib.lua");
+    harness.runtime.update(0.016);
+    try harness.expectNoErrors();
+    try expectEqual(@as(f32, 43), harness.world.getComponent(entity, Spinner).?.degrees_per_second);
+}
