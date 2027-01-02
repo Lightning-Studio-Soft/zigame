@@ -132,7 +132,8 @@ const report_interval: f64 = 5.0;
 ///   3. simulate: the session ticks its world while playing, then the game's
 ///      `update`/`render` (when hosting one) and the shell's own animation;
 ///   4. preview: size the offscreen target to the settled pane rect and render the
-///      session's world into it with the forward pipeline;
+///      session's world into it with the forward pipeline; then ask for the swapchain's
+///      image, which holds the editor back to its graphics card (first, once that is late);
 ///   5. visible pass: draw the stage again into the swapchain (no events left, same
 ///      layout), then end the pass, submit, present;
 ///   6. if the welcome sheet picked a project, start its runtime.
@@ -456,18 +457,38 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             live.shell.update(dt);
             if (has_game) try game.render();
             lap = lapInto(&phases, .tick, &window, lap);
-
-            // 4. Preview → offscreen texture, sized to the settled pane rect.
-            live.shell.renderPreview(&ctx) catch |err| std.log.err("preview render failed: {s}", .{@errorName(err)});
-            lap = lapInto(&phases, .render, &window, lap);
         }
 
-        // 5. Swapchain + visible pass
+        // 4. The swapchain's image, which holds the editor back to its card, and the preview.
+        //    The preview goes first, so that the card has it to do while the image is waited
+        //    for. ⚠ Not once the card is late (`GpuDevice.late`): every turn that got no image
+        //    sent it one more (`gpu/frames_ahead.zig`).
         const fb = window.framebufferSize();
         if (fb.width != gpu_device.width or fb.height != gpu_device.height) {
             gpu_device.resize(fb.width, fb.height);
         }
-        const surface_texture = gpu_device.currentTexture() orelse {
+        const image_first = gpu_device.late;
+        var image = if (image_first) gpu_device.currentTexture() else null;
+        lap = lapInto(&phases, .waiting, &window, lap);
+
+        //    Preview → offscreen texture, sized to the settled pane rect; also of a window
+        //    nobody sees, for an agent may ask for its picture.
+        if (project) |live| {
+            if (!image_first or image != null or !gpu_device.waitsForCard()) {
+                live.shell.renderPreview(&ctx) catch |err| std.log.err("preview render failed: {s}", .{@errorName(err)});
+            } else {
+                // The steps it took are a frame all the same (`PreviewPane.drawFrame`).
+                live.shell.preview.endFrame();
+            }
+            lap = lapInto(&phases, .render, &window, lap);
+        }
+        if (!image_first) {
+            image = gpu_device.currentTexture();
+            lap = lapInto(&phases, .waiting, &window, lap);
+        }
+
+        // 5. The visible pass
+        const surface_texture = image orelse {
             gpu_device.resize(gpu_device.width, gpu_device.height);
             continue;
         };
@@ -486,7 +507,6 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             continue;
         };
         const view = frame.view;
-        lap = lapInto(&phases, .waiting, &window, lap);
 
         const encoder = gpu_device.createEncoder();
         // The page under everything, in the palette this frame is drawn in;
